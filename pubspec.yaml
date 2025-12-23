@@ -1,0 +1,49 @@
+name: tiprow
+description: "Tiprow - Modern Terminal Application"
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # HTTP requests
+  http: ^1.2.0
+  # Local storage for auth tokens
+  shared_preferences: ^2.2.2
+  # State management
+  provider: ^6.1.1
+  # Terminal emulator
+  xterm: ^4.0.0
+  # PTY for terminal
+  flutter_pty: ^0.4.1
+  # File paths
+  path_provider: ^2.1.1
+  # Google fonts for terminal look
+  google_fonts: ^6.1.0
+  # Google Sign In
+  google_sign_in: ^6.2.1
+  # Open URL for Discord OAuth
+  url_launcher: ^6.2.2
+  # Cryptography for secure data transmission
+  crypto: ^3.0.3
+  # SSH client
+  dartssh2: ^2.9.0
+  # MySQL client
+  mysql_client: ^0.0.27
+  # PostgreSQL client
+  postgres: ^3.1.1
+  # File picker for file transfer
+  file_picker: ^8.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
