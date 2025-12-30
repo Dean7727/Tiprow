@@ -1253,6 +1253,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void initState() {
     super.initState();
     _defaultTerminal = Terminal(maxLines: 10000);
+    _defaultTerminal.setCursorBlinkMode(true);  // 啟用游標閃爍
     _defaultTerminalController = TerminalController();
 
     // 創建第一個終端分頁
@@ -1375,10 +1376,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
   TerminalTab _createNewTerminalTab() {
     final tabId = DateTime.now().millisecondsSinceEpoch.toString();
     final tabIndex = _terminalTabs.length + 1;
+    final terminal = Terminal(maxLines: 10000);
+    terminal.setCursorBlinkMode(true);  // 啟用游標閃爍
     final tab = TerminalTab(
       id: tabId,
       name: 'Terminal $tabIndex',
-      terminal: Terminal(maxLines: 10000),
+      terminal: terminal,
       controller: TerminalController(),
       focusNode: FocusNode(),
     );
@@ -1658,16 +1661,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
           }
 
           groupMap.putIfAbsent(groupName, () => []);
-          // 如果伺服器密碼為空，使用本地密碼 (確保 port 是字串格式)
+          // 優先使用本地密碼（因為伺服器可能不儲存密碼）
           final connHost = conn['host'] ?? '';
           final connPort = conn['port'] ?? 22;
           final localPasswordKey = '$connName:$connHost:${connPort.toString()}';
-          String? password = conn['password'];
-          debugPrint('[Sync] 檢查密碼: $localPasswordKey, 伺服器密碼: ${password != null && password.isNotEmpty ? "有" : "無"}, 本地有密碼: ${localPasswords.containsKey(localPasswordKey)}');
-          if ((password == null || password.isEmpty) && localPasswords.containsKey(localPasswordKey)) {
+          String? password;
+          // 優先使用本地密碼
+          if (localPasswords.containsKey(localPasswordKey)) {
             password = localPasswords[localPasswordKey];
             debugPrint('[Sync] 使用本地密碼: $localPasswordKey');
+          } else if (conn['password'] != null && conn['password'].toString().isNotEmpty) {
+            password = conn['password'];
+            debugPrint('[Sync] 使用伺服器密碼: $localPasswordKey');
           }
+          debugPrint('[Sync] 檢查密碼: $localPasswordKey, 最終密碼: ${password != null && password.isNotEmpty ? "有(${password.length}字)" : "無"}');
           debugPrint('[Load] 新增連線: $connName, 密碼: ${password != null && password.isNotEmpty ? "有(${password.length}字)" : "無"}');
           groupMap[groupName]!.add(Connection(
             name: connName,
@@ -1685,17 +1692,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
         final List<ConnectionGroup> mergedGroups = [];
         final processedGroups = <String>{};
 
-        // 先按本地順序處理已存在的群組
+        // 先按本地順序處理已存在的群組（保留空群組）
         for (final localGroup in localGroups) {
-          if (groupMap.containsKey(localGroup.name)) {
-            mergedGroups.add(ConnectionGroup(
-              name: localGroup.name,
-              icon: localGroup.icon,
-              color: localGroup.color,
-              connections: groupMap[localGroup.name]!,
-            ));
-            processedGroups.add(localGroup.name);
-          }
+          mergedGroups.add(ConnectionGroup(
+            name: localGroup.name,
+            icon: localGroup.icon,
+            color: localGroup.color,
+            connections: groupMap[localGroup.name] ?? [],
+          ));
+          processedGroups.add(localGroup.name);
         }
 
         // 再加入伺服器上新的群組
@@ -1728,9 +1733,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
           }
         }
 
-        setState(() {
-          _connectionGroups = mergedGroups.isNotEmpty ? mergedGroups : [];
-        });
+        // 如果沒有本地群組，確保使用預設群組
+        if (mergedGroups.isEmpty) {
+          _setDefaultGroups();
+          // 將伺服器連線分配到預設群組
+          for (final entry in groupMap.entries) {
+            for (final group in _connectionGroups) {
+              if (group.name == entry.key) {
+                group.connections.addAll(entry.value);
+                break;
+              }
+            }
+          }
+        } else {
+          setState(() {
+            _connectionGroups = mergedGroups;
+          });
+        }
         // 同時保存到本地快取
         await _saveConnectionsToLocal();
         return;
@@ -1959,10 +1978,54 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
         return;
       } catch (e) {
-        tab.terminal.write('PTY 不可用: $e\r\n');
+        tab.terminal.write('PTY 不可用，使用 Process 模式: $e\r\n');
+        // 使用 Process 作為回退方案
+        await _startWindowsShellProcessForTab(tab);
       }
     } catch (e) {
       tab.terminal.write('啟動 Shell 失敗: $e\r\n');
+    }
+  }
+
+  Future<void> _startWindowsShellProcessForTab(TerminalTab tab) async {
+    try {
+      String shell = 'powershell.exe';
+      List<String> args = ['-NoLogo', '-NoExit', '-Command', '-'];
+
+      tab.shellProcess = await Process.start(
+        shell,
+        args,
+        environment: Platform.environment,
+        runInShell: true,
+      );
+
+      tab.terminal.write('PowerShell 已啟動 (Process 模式)\r\n');
+
+      // 監聽輸出
+      tab.shellProcess!.stdout.transform(const SystemEncoding().decoder).listen((data) {
+        tab.terminal.write(data.replaceAll('\n', '\r\n'));
+      });
+
+      tab.shellProcess!.stderr.transform(const SystemEncoding().decoder).listen((data) {
+        tab.terminal.write('\x1B[31m$data\x1B[0m'.replaceAll('\n', '\r\n'));
+      });
+
+      // 連接終端輸入到 Process
+      tab.terminal.onOutput = (data) {
+        tab.shellProcess?.stdin.write(data);
+      };
+
+      tab.shellProcess!.exitCode.then((code) {
+        tab.terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
+        tab.shellProcess = null;
+        // 自動重啟 shell
+        tab.terminal.write('[自動重啟 Shell...]\r\n');
+        Future.delayed(const Duration(milliseconds: 500), () {
+          _startShellForTab(tab);
+        });
+      });
+    } catch (e) {
+      tab.terminal.write('啟動 Process Shell 失敗: $e\r\n');
     }
   }
 
@@ -3065,20 +3128,37 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               _onTerminalSelectionEnd();
                             });
                           },
-                          child: TerminalView(
-                            _terminal,
-                            key: ValueKey('terminal_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
-                            controller: _terminalController,
-                            focusNode: _terminalFocusNode,
-                            autofocus: true,
-                            readOnly: false,
-                            hardwareKeyboardOnly: false, // 已修復 viewId bug
-                            theme: _themes[_currentTheme] ?? _themes['Dracula']!,
-                            textStyle: TerminalStyle(
-                              fontFamily: _currentFont,
-                              fontSize: _fontSize,
+                          child: Focus(
+                            onKeyEvent: (node, event) {
+                              // 攔截 Alt 快捷鍵，避免被終端機處理
+                              if (event is KeyDownEvent && HardwareKeyboard.instance.isAltPressed) {
+                                final key = event.logicalKey;
+                                if (key == LogicalKeyboardKey.keyK ||
+                                    key == LogicalKeyboardKey.keyP ||
+                                    key == LogicalKeyboardKey.keyT ||
+                                    key == LogicalKeyboardKey.keyW ||
+                                    key == LogicalKeyboardKey.keyN ||
+                                    key == LogicalKeyboardKey.keyI) {
+                                  return KeyEventResult.handled;
+                                }
+                              }
+                              return KeyEventResult.ignored;
+                            },
+                            child: TerminalView(
+                              _terminal,
+                              key: ValueKey('terminal_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
+                              controller: _terminalController,
+                              focusNode: _terminalFocusNode,
+                              autofocus: true,
+                              readOnly: false,
+                              hardwareKeyboardOnly: false, // 已修復 viewId bug
+                              theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                              textStyle: TerminalStyle(
+                                fontFamily: _currentFont,
+                                fontSize: _fontSize,
+                              ),
+                              onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
                             ),
-                            onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
                           ),
                         ),
                         // 終端機指令搜尋 Overlay
@@ -3112,6 +3192,88 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Widget _buildCLIStyleAIBar() {
     if (_terminalTabs.isEmpty) return const SizedBox();
     final currentTab = _terminalTabs[_activeTerminalTabIndex];
+
+    // 如果有待確認的指令，顯示確認執行介面
+    if (currentTab.pendingCommand != null) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E2E),
+          border: Border(top: BorderSide(color: Colors.green.shade700, width: 2)),
+        ),
+        child: Row(
+          children: [
+            // 待確認指示
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade700,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.warning_amber, size: 12, color: Colors.white),
+                  const SizedBox(width: 4),
+                  Text(
+                    '待確認',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            // 待確認的指令
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withOpacity(0.3),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  currentTab.pendingCommand!,
+                  style: TextStyle(
+                    color: Colors.green.shade400,
+                    fontSize: 13,
+                    fontFamily: _currentFont,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            // 執行按鈕
+            ElevatedButton.icon(
+              onPressed: () => _confirmAgentCommand(),
+              icon: const Icon(Icons.play_arrow, size: 16, color: Colors.white),
+              label: const Text('執行', style: TextStyle(color: Colors.white, fontSize: 12)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.green.shade600,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                minimumSize: Size.zero,
+              ),
+            ),
+            const SizedBox(width: 8),
+            // 取消按鈕
+            ElevatedButton.icon(
+              onPressed: () => _cancelAgentCommand(currentTab),
+              icon: const Icon(Icons.close, size: 16, color: Colors.white),
+              label: const Text('取消', style: TextStyle(color: Colors.white, fontSize: 12)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red.shade600,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                minimumSize: Size.zero,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -3213,6 +3375,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 setState(() {
                   _aiProcessing = false;
                   _currentAgentStep = '已停止';
+                  currentTab.pendingCommand = null;  // 清除待確認指令
+                  _currentAgentTask = null;
+                  _agentHistory = [];
                 });
               },
               padding: EdgeInsets.zero,
@@ -3237,6 +3402,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             onPressed: () {
               setState(() {
                 _aiProcessing = false; // 同時停止處理
+                currentTab.pendingCommand = null;  // 清除待確認指令
                 currentTab.showAIMode = false;
               });
             },
@@ -3341,6 +3507,29 @@ class _TerminalScreenState extends State<TerminalScreen> {
             'type': 'skip',
             'message': '跳過重複指令',
           });
+          // 計算連續跳過次數
+          int skipCount = 0;
+          for (int i = _agentHistory.length - 1; i >= 0; i--) {
+            if (_agentHistory[i]['type'] == 'skip') {
+              skipCount++;
+            } else {
+              break;
+            }
+          }
+          // 如果連續跳過超過 3 次，停止循環
+          if (skipCount >= 3) {
+            debugPrint('[AI Agent] 連續跳過 $skipCount 次，停止循環');
+            setState(() {
+              _currentAgentStep = 'AI 無法理解請求';
+              _aiProcessing = false;
+            });
+            _showAICompletionNotification(
+              success: false,
+              message: 'AI 無法完成此請求',
+              details: '請嘗試更具體的描述，例如：「切換到桌面目錄」或「cd ~/Desktop」',
+            );
+            return;
+          }
           continue;
         }
 
@@ -3378,13 +3567,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _pendingAgentTask = task;
             // 同時設定 tab.pendingCommand 讓 AI 面板顯示確認按鈕
             tab.pendingCommand = command;
-            // 確保 AI 面板可見
-            _showAIPanel = true;
+            // 確保 AI 面板可見 (CLI 風格的 AI Bar)
+            tab.showAIMode = true;
           });
 
-          // 在終端顯示待確認指令
-          tab.terminal.write('\r\n\x1B[43m\x1B[30m[AI 建議]\x1B[0m \x1B[33m$command\x1B[0m');
-          tab.terminal.write('\r\n\x1B[90m請在 AI 面板點擊「執行」或「取消」\x1B[0m\r\n');
+          // 不再寫入終端，只在 AI 面板顯示確認 UI
+          // （避免與 SSH 輸出混在一起）
 
           // 暫停 Agent 循環，等待用戶確認
           return;
@@ -3700,8 +3888,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('port_forwarding'), Icons.settings_ethernet, () => _showPortForwarding(), shortcut: 'Ctrl+F'),
             _MenuDivider(),
             // 遠端桌面
-            _MenuItem(t('vnc_remote'), Icons.desktop_windows, () => _showVNCRemote(), shortcut: 'Ctrl+Shift+V'),
-            _MenuItem(t('rdp_remote'), Icons.computer, () => _showRDPRemote(), shortcut: 'Ctrl+Shift+R'),
+            _MenuItem(t('vnc_remote'), Icons.desktop_windows, () => _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true), shortcut: 'Ctrl+Shift+V'),
+            _MenuItem(t('rdp_remote'), Icons.computer, () => _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true), shortcut: 'Ctrl+Shift+R'),
             _MenuDivider(),
             // 資料庫
             _MenuItem(t('database_editor'), Icons.table_view, () => _openDatabaseEditor(), shortcut: 'Ctrl+Shift+D'),
@@ -4611,20 +4799,37 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       _onTerminalSelectionEnd();
                     });
                   },
-                  child: TerminalView(
-                    _terminal,
-                    key: ValueKey('terminal_area_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
-                    controller: _terminalController,
-                    focusNode: _terminalFocusNode,
-                    autofocus: true,
-                    readOnly: false,
-                    hardwareKeyboardOnly: false,
-                    theme: _themes[_currentTheme] ?? _themes['Dracula']!,
-                    textStyle: TerminalStyle(
-                      fontFamily: _currentFont,
-                      fontSize: _fontSize,
+                  child: Focus(
+                    onKeyEvent: (node, event) {
+                      // 攔截 Alt 快捷鍵，避免被終端機處理
+                      if (event is KeyDownEvent && HardwareKeyboard.instance.isAltPressed) {
+                        final key = event.logicalKey;
+                        if (key == LogicalKeyboardKey.keyK ||
+                            key == LogicalKeyboardKey.keyP ||
+                            key == LogicalKeyboardKey.keyT ||
+                            key == LogicalKeyboardKey.keyW ||
+                            key == LogicalKeyboardKey.keyN ||
+                            key == LogicalKeyboardKey.keyI) {
+                          return KeyEventResult.handled;
+                        }
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: TerminalView(
+                      _terminal,
+                      key: ValueKey('terminal_area_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
+                      controller: _terminalController,
+                      focusNode: _terminalFocusNode,
+                      autofocus: true,
+                      readOnly: false,
+                      hardwareKeyboardOnly: false,
+                      theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                      textStyle: TerminalStyle(
+                        fontFamily: _currentFont,
+                        fontSize: _fontSize,
+                      ),
+                      onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
                     ),
-                    onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
                   ),
                 ),
               ),
@@ -6871,16 +7076,54 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // 執行指令並捕獲輸出
   Future<String> _executeAndCaptureOutput(TerminalTab tab, String command) async {
+    debugPrint('[AI Execute] ========== 執行指令 ==========');
+    debugPrint('[AI Execute] 指令: $command');
+    debugPrint('[AI Execute] 全局 _sshSession: ${_sshSession != null}');
+    debugPrint('[AI Execute] 全局 _pty: ${_pty != null}');
+    debugPrint('[AI Execute] 全局 _shellProcess: ${_shellProcess != null}');
+    debugPrint('[AI Execute] tab.sshSession: ${tab.sshSession != null}');
+    debugPrint('[AI Execute] tab.pty: ${tab.pty != null}');
+    debugPrint('[AI Execute] tab.shellProcess: ${tab.shellProcess != null}');
+    debugPrint('[AI Execute] _currentConnection: $_currentConnection');
+    debugPrint('[AI Execute] ================================');
+
     // 記錄執行前的終端內容長度
     final beforeContent = tab.terminal.buffer.getText();
     final beforeLength = beforeContent.length;
 
     // 發送指令到終端
     final bytes = const Utf8Encoder().convert('$command\n');
-    if (tab.sshSession != null) {
+
+    // 優先使用 SSH（如果有活動的 SSH 連線）
+    // 檢查順序：全局 SSH > tab SSH > tab PTY > 全局 PTY > tab shellProcess > 全局 shellProcess
+    if (_sshSession != null) {
+      // 使用全局 SSH session（主要 SSH 連線方式）
+      debugPrint('[AI Execute] 使用全局 _sshSession 發送指令');
+      _sshSession!.write(bytes);
+    } else if (tab.sshSession != null) {
+      debugPrint('[AI Execute] 使用 tab.sshSession 發送指令');
       tab.sshSession!.write(bytes);
     } else if (tab.pty != null) {
+      debugPrint('[AI Execute] 使用 tab.pty 發送指令');
       tab.pty!.write(bytes);
+    } else if (_pty != null) {
+      debugPrint('[AI Execute] 使用全局 _pty 發送指令');
+      _pty!.write(bytes);
+    } else if (tab.shellProcess != null) {
+      // 使用 tab 的 shellProcess (Windows fallback)
+      debugPrint('[AI Execute] 使用 tab.shellProcess 發送指令');
+      tab.shellProcess!.stdin.write('$command\n');
+      await tab.shellProcess!.stdin.flush();
+    } else if (_shellProcess != null) {
+      debugPrint('[AI Execute] 使用全局 _shellProcess 發送指令');
+      _shellProcess!.stdin.add(bytes);
+      await _shellProcess!.stdin.flush();
+    } else {
+      // 最後嘗試直接寫入終端（用於顯示錯誤）
+      debugPrint('[AI Execute] 錯誤: 沒有可用的 shell');
+      tab.terminal.write('\r\n\x1B[31m[AI 錯誤] 無法執行指令 - 終端未連接\x1B[0m\r\n');
+      tab.terminal.write('\x1B[33m請先連接到 SSH 或啟動本地 Shell\x1B[0m\r\n');
+      return '錯誤: 終端未連接';
     }
 
     // 根據平台和指令類型調整等待時間
@@ -7758,7 +8001,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     child: ListTile(
                       dense: true,
                       visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-                      contentPadding: const EdgeInsets.only(left: 8, right: 8),
+                      contentPadding: const EdgeInsets.only(left: 28, right: 8),
                       leading: Icon(_getConnectionTypeIcon(conn.type), size: 14, color: _getConnectionTypeColor(conn.type)),
                       minLeadingWidth: 14,
                       title: Text(conn.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
@@ -7767,7 +8010,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   child: ListTile(
                     dense: true,
                     visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-                    contentPadding: const EdgeInsets.only(left: 8, right: 8),
+                    contentPadding: const EdgeInsets.only(left: 28, right: 8),
                     leading: Icon(
                       _getConnectionTypeIcon(conn.type),
                       size: 14,
@@ -7915,21 +8158,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Future<void> _connectRemote(RemoteConnection conn) async {
     _showOverlayToast('正在連線到 ${conn.name}...', Icons.hourglass_empty);
+    debugPrint('[Remote] Connecting to remote: ${conn.name} (id: ${conn.id}, type: ${conn.type})');
 
     // Get connection details with password
     final fullConn = await _remoteService.connect(conn.id);
     if (fullConn == null) {
+      debugPrint('[Remote] Failed to get connection details from server');
       _showOverlayToast('無法取得連線資訊，請檢查後端服務', Icons.error);
       return;
     }
 
-    print('[Terminal] Connecting to ${fullConn.type}: ${fullConn.host}:${fullConn.port}');
+    debugPrint('[Remote] Got full connection: type=${fullConn.type}, host=${fullConn.host}:${fullConn.port}');
+    debugPrint('[Remote] Username: ${fullConn.username}, hasPassword: ${fullConn.password != null && fullConn.password!.isNotEmpty}');
 
     bool success = false;
     if (fullConn.type == 'rdp') {
       _showOverlayToast('正在啟動 RDP...', Icons.desktop_windows);
       success = await _remoteService.launchRDP(fullConn);
       if (!success) {
+        debugPrint('[Remote] RDP launch failed');
         _showOverlayToast('RDP 啟動失敗，請查看 console 日誌', Icons.error);
       } else {
         _showOverlayToast('RDP 已啟動，正在連線到 ${fullConn.host}', Icons.check);
@@ -7938,6 +8185,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _showOverlayToast('正在啟動 VNC...', Icons.screen_share);
       success = await _remoteService.launchVNC(fullConn);
       if (!success) {
+        debugPrint('[Remote] VNC launch failed - no client found');
         _showOverlayToast('找不到 VNC 客戶端，請安裝 TightVNC 或 RealVNC', Icons.warning);
       } else {
         _showOverlayToast('VNC 已啟動，正在連線到 ${fullConn.host}', Icons.check);
@@ -7985,15 +8233,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _showRemoteConnectionDialog(conn);
   }
 
-  void _showRemoteConnectionDialog(RemoteConnection? existingConn) {
+  void _showRemoteConnectionDialog(RemoteConnection? existingConn, {String? defaultType, bool quickConnect = false}) {
     final isEdit = existingConn != null;
     final nameController = TextEditingController(text: existingConn?.name ?? '');
     final hostController = TextEditingController(text: existingConn?.host ?? '');
-    final portController = TextEditingController(text: existingConn?.port.toString() ?? '3389');
+    final defaultPort = (defaultType ?? existingConn?.type ?? 'rdp') == 'rdp' ? '3389' : '5900';
+    final portController = TextEditingController(text: existingConn?.port.toString() ?? defaultPort);
     final usernameController = TextEditingController(text: existingConn?.username ?? '');
     final passwordController = TextEditingController();
     final domainController = TextEditingController(text: existingConn?.domain ?? '');
-    String selectedType = existingConn?.type ?? 'rdp';
+    String selectedType = defaultType ?? existingConn?.type ?? 'rdp';
     int colorDepth = existingConn?.colorDepth ?? 32;
     int screenWidth = existingConn?.screenWidth ?? 1920;
     int screenHeight = existingConn?.screenHeight ?? 1080;
@@ -9735,10 +9984,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
             ),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 Navigator.pop(context);
                 if (connectionMode == 'active') {
-                  _showOverlayToast(t('vnc_connecting'), Icons.desktop_windows);
+                  // 建立臨時 Connection 並啟動 VNC
+                  final conn = Connection(
+                    name: 'VNC-${hostController.text}',
+                    host: hostController.text.trim(),
+                    port: int.tryParse(portController.text) ?? 5900,
+                    username: '',
+                    password: passController.text.isNotEmpty ? passController.text : null,
+                    type: 'VNC',
+                  );
+                  await _launchVNCConnection(conn);
                 } else {
                   _showOverlayToast(t('vnc_listening'), Icons.hearing);
                 }
@@ -9871,10 +10129,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
             ),
             ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
                 Navigator.pop(context);
                 if (connectionMode == 'active') {
-                  _showOverlayToast(t('rdp_connecting'), Icons.computer);
+                  // 建立臨時 Connection 並啟動 RDP
+                  final conn = Connection(
+                    name: 'RDP-${hostController.text}',
+                    host: hostController.text.trim(),
+                    port: int.tryParse(portController.text) ?? 3389,
+                    username: userController.text.trim(),
+                    password: passController.text.isNotEmpty ? passController.text : null,
+                    type: 'RDP',
+                  );
+                  await _launchRDPConnection(conn);
                 } else {
                   _showOverlayToast(t('rdp_listening'), Icons.hearing);
                 }
@@ -12400,9 +12667,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               content: '⚠️ 危險指令，請確認後執行:',
               command: command,
             ));
-            // 在終端預覽危險指令 (紅色)
-            _terminal.write('\r\n\x1B[41m\x1B[37m[AI - 危險指令]\x1B[0m \x1B[31m$command\x1B[0m');
-            _terminal.write('\r\n\x1B[90m在 AI 面板點擊「確認執行」按鈕\x1B[0m\r\n');
+            // 不再寫入終端，只在 AI 面板顯示（避免與 SSH 輸出混在一起）
           } else if (_aiPermissionLevel == 'approval') {
             // 批准模式：在終端顯示預覽並在 AI 面板等待確認
             _aiMessages.add(AIMessage(
@@ -12410,9 +12675,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               content: '指令預覽 (點擊執行或複製):',
               command: command,
             ));
-            // 在終端顯示預覽 (綠色表示 AI 建議)
-            _terminal.write('\r\n\x1B[42m\x1B[30m[AI 建議]\x1B[0m \x1B[32m$command\x1B[0m');
-            _terminal.write('\r\n\x1B[90m在 AI 面板點擊「執行」按鈕\x1B[0m\r\n');
+            // 不再寫入終端，只在 AI 面板顯示（避免與 SSH 輸出混在一起）
           } else {
             // 完全模式但危險指令
             _aiMessages.add(AIMessage(
@@ -12460,13 +12723,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
     });
   }
 
-  // 預覽模式：在終端顯示將要執行的指令，等待確認
+  // 預覽模式：設置待確認指令，不再寫入終端（避免與 SSH 輸出混在一起）
   void _previewAICommand(String command) {
-    // 在終端顯示預覽 (黃色背景)
-    _terminal.write('\r\n\x1B[43m\x1B[30m[AI Preview]\x1B[0m \x1B[33m$command\x1B[0m');
-    _terminal.write('\r\n\x1B[90m按 Enter 執行, 按 Esc 取消\x1B[0m');
-
-    // 設置等待確認狀態
+    // 設置等待確認狀態，只在 AI 面板顯示
     setState(() {
       _pendingAICommand = command;
     });
@@ -13305,15 +13564,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
             const SizedBox(height: 16),
             ElevatedButton.icon(
               onPressed: () async {
-                // 嘗試啟動 VNC 客戶端
-                final vncUrl = 'vnc://${conn.host}:${conn.port}';
-                final uri = Uri.parse(vncUrl);
-                if (await canLaunchUrl(uri)) {
-                  await launchUrl(uri);
-                } else {
-                  _terminal.write('無法啟動 VNC 客戶端。請手動連接到 ${conn.host}:${conn.port}\r\n');
-                }
                 Navigator.pop(context);
+                await _launchVNCConnection(conn);
               },
               icon: const Icon(Icons.launch, color: Colors.white),
               label: const Text('開啟 VNC 客戶端', style: TextStyle(color: Colors.white)),
@@ -13329,6 +13581,95 @@ class _TerminalScreenState extends State<TerminalScreen> {
         ],
       ),
     );
+  }
+
+  /// 啟動 VNC 連線
+  Future<void> _launchVNCConnection(Connection conn) async {
+    try {
+      _showOverlayToast('正在啟動 VNC...', Icons.screen_share);
+      debugPrint('[VNC] Starting VNC connection to ${conn.host}:${conn.port}');
+
+      if (Platform.isWindows) {
+        // 嘗試尋找已安裝的 VNC 客戶端
+        final vncViewers = [
+          'C:\\Program Files\\TightVNC\\tvnviewer.exe',
+          'C:\\Program Files (x86)\\TightVNC\\tvnviewer.exe',
+          'C:\\Program Files\\RealVNC\\VNC Viewer\\vncviewer.exe',
+          'C:\\Program Files (x86)\\RealVNC\\VNC Viewer\\vncviewer.exe',
+          'C:\\Program Files\\TigerVNC\\vncviewer.exe',
+          'C:\\Program Files (x86)\\TigerVNC\\vncviewer.exe',
+          // UltraVNC
+          'C:\\Program Files\\uvnc bvba\\UltraVNC\\vncviewer.exe',
+          'C:\\Program Files (x86)\\uvnc bvba\\UltraVNC\\vncviewer.exe',
+        ];
+
+        String? vncPath;
+        for (final path in vncViewers) {
+          if (await File(path).exists()) {
+            vncPath = path;
+            debugPrint('[VNC] Found VNC client: $path');
+            break;
+          }
+        }
+
+        if (vncPath != null) {
+          // 使用找到的 VNC 客戶端
+          final args = <String>['${conn.host}:${conn.port}'];
+
+          // TightVNC 密碼參數格式
+          if (conn.password != null && conn.password!.isNotEmpty) {
+            if (vncPath.toLowerCase().contains('tightvnc')) {
+              args.add('-password=${conn.password}');
+            } else if (vncPath.toLowerCase().contains('tigervnc')) {
+              // TigerVNC 可能需要不同參數
+              args.add('-passwd=${conn.password}');
+            }
+            // RealVNC 需要手動輸入密碼或預先儲存
+          }
+
+          debugPrint('[VNC] Launching: $vncPath with args: $args');
+          await Process.start(vncPath, args, runInShell: true);
+          _showOverlayToast('VNC 已啟動，正在連線到 ${conn.host}', Icons.check);
+        } else {
+          // 如果沒有找到 VNC 客戶端，嘗試使用 URL scheme
+          debugPrint('[VNC] No VNC client found, trying URL scheme');
+          final vncUrl = 'vnc://${conn.host}:${conn.port}';
+          final uri = Uri.parse(vncUrl);
+          if (await canLaunchUrl(uri)) {
+            await launchUrl(uri);
+            _showOverlayToast('VNC 連線已啟動', Icons.check);
+          } else {
+            _terminal.write('找不到 VNC 客戶端。請安裝 TightVNC、RealVNC 或 TigerVNC\r\n');
+            _showOverlayToast('找不到 VNC 客戶端，請安裝 TightVNC 或 RealVNC', Icons.warning);
+          }
+        }
+      } else if (Platform.isMacOS) {
+        // macOS 使用系統內建的 Screen Sharing
+        final vncUrl = 'vnc://${conn.host}:${conn.port}';
+        final uri = Uri.parse(vncUrl);
+        await launchUrl(uri);
+        _showOverlayToast('VNC 連線已啟動', Icons.check);
+      } else {
+        // Linux 嘗試使用常見的 VNC 客戶端
+        final vncViewers = ['vncviewer', 'tigervnc', 'remmina'];
+        for (final viewer in vncViewers) {
+          try {
+            await Process.start(viewer, ['${conn.host}:${conn.port}']);
+            _showOverlayToast('VNC 已啟動', Icons.check);
+            return;
+          } catch (_) {
+            continue;
+          }
+        }
+        _terminal.write('找不到 VNC 客戶端。請安裝 vncviewer 或 tigervnc\r\n');
+        _showOverlayToast('找不到 VNC 客戶端', Icons.warning);
+      }
+    } catch (e, stack) {
+      debugPrint('[VNC] Error launching VNC: $e');
+      debugPrint('[VNC] Stack trace: $stack');
+      _terminal.write('\x1B[31m[VNC 錯誤] $e\x1B[0m\r\n');
+      _showOverlayToast('VNC 啟動失敗: $e', Icons.error);
+    }
   }
 
   void _showRDPConnectionDialog(Connection conn) {
@@ -13357,12 +13698,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ElevatedButton.icon(
               onPressed: () async {
                 Navigator.pop(context);
-                // 啟動 Windows 遠端桌面
-                if (Platform.isWindows) {
-                  await Process.run('mstsc', ['/v:${conn.host}:${conn.port}']);
-                } else {
-                  _terminal.write('RDP 僅支援 Windows 系統\r\n');
-                }
+                await _launchRDPConnection(conn);
               },
               icon: const Icon(Icons.launch, color: Colors.white),
               label: const Text('開啟遠端桌面', style: TextStyle(color: Colors.white)),
@@ -13378,6 +13714,84 @@ class _TerminalScreenState extends State<TerminalScreen> {
         ],
       ),
     );
+  }
+
+  /// 啟動 RDP 連線（支援密碼認證）
+  Future<void> _launchRDPConnection(Connection conn) async {
+    if (!Platform.isWindows) {
+      _terminal.write('RDP 僅支援 Windows 系統\r\n');
+      _showOverlayToast('RDP 僅支援 Windows 系統', Icons.error);
+      return;
+    }
+
+    try {
+      _showOverlayToast('正在啟動 RDP...', Icons.desktop_windows);
+      debugPrint('[RDP] Starting RDP connection to ${conn.host}:${conn.port}');
+
+      // 建立 .rdp 檔案在使用者 temp 目錄
+      final tempDir = Directory.systemTemp;
+      final rdpFilePath = '${tempDir.path}${Platform.pathSeparator}tiprow_rdp_${conn.name.hashCode}.rdp';
+      final rdpFile = File(rdpFilePath);
+
+      debugPrint('[RDP] Creating RDP file: $rdpFilePath');
+      debugPrint('[RDP] Username: ${conn.username}');
+      debugPrint('[RDP] Has password: ${conn.password != null && conn.password!.isNotEmpty}');
+
+      // RDP 內容
+      final rdpContent = '''full address:s:${conn.host}:${conn.port}
+username:s:${conn.username}
+screen mode id:i:1
+desktopwidth:i:1920
+desktopheight:i:1080
+session bpp:i:32
+prompt for credentials:i:${conn.password != null && conn.password!.isNotEmpty ? 0 : 1}
+authentication level:i:2
+negotiate security layer:i:1
+''';
+
+      await rdpFile.writeAsString(rdpContent);
+      debugPrint('[RDP] RDP file created successfully');
+
+      // 使用 cmdkey 儲存認證 (如果有密碼)
+      if (conn.password != null && conn.password!.isNotEmpty) {
+        final target = 'TERMSRV/${conn.host}';
+        debugPrint('[RDP] Storing credentials for: $target');
+
+        final cmdkeyResult = await Process.run('cmdkey', [
+          '/generic:$target',
+          '/user:${conn.username}',
+          '/pass:${conn.password!}',
+        ]);
+
+        debugPrint('[RDP] cmdkey exit code: ${cmdkeyResult.exitCode}');
+        if (cmdkeyResult.exitCode != 0) {
+          debugPrint('[RDP] cmdkey stderr: ${cmdkeyResult.stderr}');
+        }
+      }
+
+      // 啟動 mstsc
+      debugPrint('[RDP] Starting mstsc with file: $rdpFilePath');
+      await Process.start('mstsc', [rdpFilePath], runInShell: true);
+      _showOverlayToast('RDP 已啟動，正在連線到 ${conn.host}', Icons.check);
+
+      // 等待一下讓 mstsc 讀取檔案
+      await Future.delayed(const Duration(seconds: 3));
+
+      // 刪除臨時 .rdp 檔案
+      try {
+        if (await rdpFile.exists()) {
+          await rdpFile.delete();
+          debugPrint('[RDP] RDP file deleted');
+        }
+      } catch (e) {
+        debugPrint('[RDP] Could not delete RDP file: $e');
+      }
+    } catch (e, stack) {
+      debugPrint('[RDP] Error launching RDP: $e');
+      debugPrint('[RDP] Stack trace: $stack');
+      _terminal.write('\x1B[31m[RDP 錯誤] $e\x1B[0m\r\n');
+      _showOverlayToast('RDP 啟動失敗: $e', Icons.error);
+    }
   }
 
   void _showDatabaseQueryUI() {
@@ -13600,6 +14014,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _isConnecting = true;
     _connectionCancelled = false;
     try {
+      // 先停止本地 shell/PTY（避免輸出混在一起）
+      _stopLocalShell();
+
       // 建立 SSH 連線
       _terminal.write('(Ctrl+C 取消)\r\n');
       final socket = await SSHSocket.connect(conn.host, conn.port);
@@ -13798,6 +14215,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
     } finally {
       _isConnecting = false;
     }
+  }
+
+  /// 停止本地 shell/PTY（在連接 SSH 前調用）
+  void _stopLocalShell() {
+    // 停止當前 tab 的本地 shell
+    if (_terminalTabs.isNotEmpty) {
+      final tab = _terminalTabs[_activeTerminalTabIndex];
+      tab.pty?.kill();
+      tab.pty = null;
+      tab.shellProcess?.kill();
+      tab.shellProcess = null;
+    }
+    // 停止全局的本地 shell
+    _pty?.kill();
+    _pty = null;
+    _shellProcess?.kill();
+    _shellProcess = null;
   }
 
   Future<void> _disconnectSSH() async {
@@ -15285,6 +15719,7 @@ class TerminalTab {
   final TerminalController controller;
   final FocusNode focusNode;
   Pty? pty;
+  Process? shellProcess;  // Windows fallback when PTY is unavailable
   SSHClient? sshClient;
   SSHSession? sshSession;
   bool isConnected;
@@ -15336,6 +15771,7 @@ class TerminalTab {
 
   void dispose() {
     pty?.kill();
+    shellProcess?.kill();
     sshSession?.close();
     sshClient?.close();
     focusNode.dispose();

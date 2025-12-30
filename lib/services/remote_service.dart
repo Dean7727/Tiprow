@@ -296,6 +296,8 @@ $webAccountSettings''';
   /// 啟動 VNC 連線
   Future<bool> launchVNC(RemoteConnection connection) async {
     try {
+      print('[RemoteService] Launching VNC to ${connection.host}:${connection.port}');
+
       // 嘗試尋找已安裝的 VNC 客戶端
       final vncViewers = [
         'C:\\Program Files\\TightVNC\\tvnviewer.exe',
@@ -303,31 +305,46 @@ $webAccountSettings''';
         'C:\\Program Files\\RealVNC\\VNC Viewer\\vncviewer.exe',
         'C:\\Program Files (x86)\\RealVNC\\VNC Viewer\\vncviewer.exe',
         'C:\\Program Files\\TigerVNC\\vncviewer.exe',
+        'C:\\Program Files (x86)\\TigerVNC\\vncviewer.exe',
+        // UltraVNC
+        'C:\\Program Files\\uvnc bvba\\UltraVNC\\vncviewer.exe',
+        'C:\\Program Files (x86)\\uvnc bvba\\UltraVNC\\vncviewer.exe',
       ];
 
       String? vncPath;
       for (final path in vncViewers) {
         if (await File(path).exists()) {
           vncPath = path;
+          print('[RemoteService] Found VNC client: $path');
           break;
         }
       }
 
       if (vncPath != null) {
         // 使用找到的 VNC 客戶端
-        final args = ['${connection.host}:${connection.port}'];
+        final args = <String>['${connection.host}:${connection.port}'];
+
+        // 根據不同的 VNC 客戶端使用不同的密碼參數
         if (connection.password != null && connection.password!.isNotEmpty) {
-          args.add('-passwd=${connection.password}');
+          if (vncPath.toLowerCase().contains('tightvnc')) {
+            args.add('-password=${connection.password}');
+          } else if (vncPath.toLowerCase().contains('tigervnc')) {
+            args.add('-passwd=${connection.password}');
+          }
+          // RealVNC 和 UltraVNC 需要手動輸入密碼或預先儲存
         }
-        await Process.start(vncPath, args);
+
+        print('[RemoteService] Launching VNC: $vncPath with args: $args');
+        await Process.start(vncPath, args, runInShell: true);
         return true;
       } else {
-        // 如果沒有找到 VNC 客戶端，嘗試使用 URL scheme
-        // 或提示用戶安裝
+        // 如果沒有找到 VNC 客戶端
+        print('[RemoteService] No VNC client found');
         return false;
       }
-    } catch (e) {
+    } catch (e, stack) {
       print('[RemoteService] Error launching VNC: $e');
+      print('[RemoteService] Stack trace: $stack');
       return false;
     }
   }
