@@ -3376,6 +3376,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _pendingAgentCommand = command;
             _pendingAgentTab = tab;
             _pendingAgentTask = task;
+            // 同時設定 tab.pendingCommand 讓 AI 面板顯示確認按鈕
+            tab.pendingCommand = command;
+            // 確保 AI 面板可見
+            _showAIPanel = true;
           });
 
           // 在終端顯示待確認指令
@@ -3456,6 +3460,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _pendingAgentCommand = null;
       _pendingAgentTab = null;
       _pendingAgentTask = null;
+      tab.pendingCommand = null;  // 同時清除 AI 面板的待確認狀態
       _currentAgentStep = '執行中...';
     });
 
@@ -3479,11 +3484,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void _cancelPendingAgentCommand() {
     if (_pendingAgentCommand == null) return;
 
+    final tab = _pendingAgentTab;
     setState(() {
       _currentAgentStep = '使用者取消執行';
       _pendingAgentCommand = null;
       _pendingAgentTab = null;
       _pendingAgentTask = null;
+      if (tab != null) tab.pendingCommand = null;  // 同時清除 AI 面板的待確認狀態
       _aiProcessing = false;
     });
 
