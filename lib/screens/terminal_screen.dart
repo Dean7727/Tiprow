@@ -1571,10 +1571,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final syncService = SyncService();
     final prefs = await SharedPreferences.getInstance();
 
+    debugPrint('[Load] ========== 開始載入連線 ==========');
+
     // 先載入本地群組設定（用於保持順序和密碼）
     List<ConnectionGroup> localGroups = [];
     Map<String, String> localPasswords = {};  // key: name:host:port, value: password
     final localGroupsJson = prefs.getString('connection_groups');
+    debugPrint('[Load] 本地快取: ${localGroupsJson != null ? "有資料" : "無資料"}');
     if (localGroupsJson != null) {
       try {
         final List<dynamic> decoded = jsonDecode(localGroupsJson);
@@ -1665,6 +1668,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             password = localPasswords[localPasswordKey];
             debugPrint('[Sync] 使用本地密碼: $localPasswordKey');
           }
+          debugPrint('[Load] 新增連線: $connName, 密碼: ${password != null && password.isNotEmpty ? "有(${password.length}字)" : "無"}');
           groupMap[groupName]!.add(Connection(
             name: connName,
             host: connHost,
@@ -1780,6 +1784,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Future<void> _saveConnectionsToLocal() async {
     final prefs = await SharedPreferences.getInstance();
+    // 在保存前記錄密碼狀態
+    for (final g in _connectionGroups) {
+      for (final c in g.connections) {
+        debugPrint('[Save] 連線: ${c.name}, 密碼: ${c.password != null && c.password!.isNotEmpty ? "有(${c.password!.length}字)" : "無"}');
+      }
+    }
     final groupsJson = jsonEncode(_connectionGroups.map((g) => {
       'name': g.name,
       'iconCode': g.icon.codePoint,
@@ -1796,6 +1806,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }).toList(),
     }).toList());
     await prefs.setString('connection_groups', groupsJson);
+    debugPrint('[Save] 已保存 ${_connectionGroups.length} 個群組到本地');
   }
 
   // 儲存已刪除的連線 keys
