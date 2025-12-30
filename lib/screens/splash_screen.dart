@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../services/auth_service.dart';
+import '../services/encryption_service.dart';
+import '../services/sync_service.dart';
+import '../services/ai_service.dart';
 import 'login_screen.dart';
 import 'terminal_screen.dart';
 
@@ -13,6 +16,9 @@ class SplashScreen extends StatefulWidget {
 
 class _SplashScreenState extends State<SplashScreen> {
   final _authService = AuthService();
+  final _encryptionService = EncryptionService();
+  final _syncService = SyncService();
+  final _aiService = AIService();
   String _statusText = '正在驗證...';
 
   @override
@@ -28,7 +34,23 @@ class _SplashScreenState extends State<SplashScreen> {
 
     final result = await _authService.verifySession();
 
-    if (result.success && result.user != null) {
+    if (result.success && result.user != null && result.token != null) {
+      setState(() => _statusText = '初始化服務...');
+
+      // 初始化加密服務（用於資料同步加密）
+      _encryptionService.initialize(result.user!.email, result.user!.createdAt);
+
+      // 初始化同步服務
+      _syncService.setAuthToken(result.token!);
+
+      // 初始化 AI 服務
+      _aiService.setAuthToken(result.token!);
+
+      setState(() => _statusText = '同步資料中...');
+
+      // 預先載入同步資料（SSH keys, connections）會在 TerminalScreen 中使用
+      await Future.delayed(const Duration(milliseconds: 200));
+
       setState(() => _statusText = '驗證成功！');
       await Future.delayed(const Duration(milliseconds: 300));
 

@@ -17,8 +17,9 @@ dependencies:
   shared_preferences: ^2.2.2
   # State management
   provider: ^6.1.1
-  # Terminal emulator
-  xterm: ^4.0.0
+  # Terminal emulator (本地 fork 修復 Flutter 3.32+ viewId bug)
+  xterm:
+    path: ../xterm-fork
   # PTY for terminal
   flutter_pty: ^0.4.1
   # File paths
@@ -39,6 +40,8 @@ dependencies:
   postgres: ^3.1.1
   # File picker for file transfer
   file_picker: ^8.0.0
+  # Deep linking for OAuth callback
+  app_links: ^6.3.2
 
 dev_dependencies:
   flutter_test:

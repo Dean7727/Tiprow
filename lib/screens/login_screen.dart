@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/auth_service.dart';
 import '../services/local_auth_server.dart';
+import '../services/deep_link_service.dart';
+import '../services/encryption_service.dart';
+import '../services/sync_service.dart';
+import '../services/ai_service.dart';
 import '../config/api_config.dart';
 import 'terminal_screen.dart';
 
@@ -15,9 +20,87 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _authService = AuthService();
+  final _deepLinkService = DeepLinkService();
+  final _encryptionService = EncryptionService();
+  final _syncService = SyncService();
+  final _aiService = AIService();
   bool _isLoading = false;
   String? _errorMessage;
   String? _statusMessage;
+  StreamSubscription<String>? _deepLinkSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    _listenForDeepLinks();
+    _checkInitialDeepLink();
+  }
+
+  @override
+  void dispose() {
+    _deepLinkSubscription?.cancel();
+    super.dispose();
+  }
+
+  // 監聽 Deep Link token
+  void _listenForDeepLinks() {
+    _deepLinkSubscription = _deepLinkService.tokenStream.listen((token) {
+      _handleTokenFromDeepLink(token);
+    });
+  }
+
+  // 檢查是否有初始 Deep Link
+  void _checkInitialDeepLink() {
+    final initialUri = _deepLinkService.initialUri;
+    if (initialUri != null && initialUri.scheme == DeepLinkService.scheme) {
+      final token = initialUri.queryParameters['token'];
+      if (token != null && token.isNotEmpty) {
+        _handleTokenFromDeepLink(token);
+      }
+    }
+  }
+
+  // 處理從 Deep Link 收到的 token
+  Future<void> _handleTokenFromDeepLink(String token) async {
+    if (_isLoading) return;
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _statusMessage = 'Verifying token...';
+    });
+
+    try {
+      final result = await _authService.verifyAndLogin(token);
+
+      if (result.success && result.user != null) {
+        // 初始化服務
+        _encryptionService.initialize(result.user!.email, result.user!.createdAt);
+        _syncService.setAuthToken(token);
+        _aiService.setAuthToken(token);
+
+        if (mounted) {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(
+              builder: (context) => TerminalScreen(user: result.user!),
+            ),
+          );
+        }
+      } else {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = result.message ?? 'Login failed';
+          _statusMessage = null;
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'Login failed: $e';
+        _statusMessage = null;
+      });
+    }
+  }
 
   Future<void> _handleOAuthLogin(String provider) async {
     setState(() {
@@ -54,6 +137,11 @@ class _LoginScreenState extends State<LoginScreen> {
           print('[LoginScreen] Result: success=${result.success}, message=${result.message}');
 
           if (result.success && result.user != null) {
+            // 初始化服務
+            _encryptionService.initialize(result.user!.email, result.user!.createdAt);
+            _syncService.setAuthToken(token);
+            _aiService.setAuthToken(token);
+
             if (mounted) {
               Navigator.of(context).pushReplacement(
                 MaterialPageRoute(

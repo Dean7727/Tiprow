@@ -4,6 +4,7 @@ class User {
   final String username;
   final bool isActive;
   final LicenseInfo license;
+  final String createdAt;  // 帳號創建日期，用於加密金鑰
 
   User({
     required this.id,
@@ -11,6 +12,7 @@ class User {
     required this.username,
     required this.isActive,
     required this.license,
+    required this.createdAt,
   });
 
   factory User.fromJson(Map<String, dynamic> json) {
@@ -26,6 +28,7 @@ class User {
       username: json['username'] ?? '',
       isActive: isActive,
       license: LicenseInfo.fromJson(json['license'] ?? {}),
+      createdAt: json['created_at'] ?? '2024-01-01',
     );
   }
 

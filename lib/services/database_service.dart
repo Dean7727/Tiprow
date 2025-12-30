@@ -9,7 +9,9 @@ class DatabaseService {
   DatabaseType? _currentType;
   String? _currentDatabase;
 
-  bool get isConnected => _mysqlConnection != null || _postgresConnection != null;
+  bool get isConnected =>
+      (_mysqlConnection != null && _mysqlConnection!.connected) ||
+      _postgresConnection != null;
   DatabaseType? get currentType => _currentType;
   String? get currentDatabase => _currentDatabase;
 
@@ -76,11 +78,22 @@ class DatabaseService {
 
   Future<void> disconnect() async {
     if (_mysqlConnection != null) {
-      await _mysqlConnection!.close();
+      try {
+        // 只有在連線已建立時才關閉
+        if (_mysqlConnection!.connected) {
+          await _mysqlConnection!.close();
+        }
+      } catch (e) {
+        // 忽略關閉時的錯誤
+      }
       _mysqlConnection = null;
     }
     if (_postgresConnection != null) {
-      await _postgresConnection!.close();
+      try {
+        await _postgresConnection!.close();
+      } catch (e) {
+        // 忽略關閉時的錯誤
+      }
       _postgresConnection = null;
     }
     _currentType = null;

@@ -4,46 +4,80 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 /// Encryption service for secure data transmission
-/// Uses user token to derive a unique encryption key
+/// Uses multiple factors to derive encryption key:
+/// 1. User email
+/// 2. Account creation date (from server)
+/// 3. App passphrase 1 (embedded in binary)
+/// 4. App passphrase 2 (embedded in binary)
 /// Same algorithm is used on backend for decryption
 class EncryptionService {
   static final EncryptionService _instance = EncryptionService._internal();
   factory EncryptionService() => _instance;
   EncryptionService._internal();
 
+  // Embedded passphrases (must match backend)
+  static const String _passphrase1 = 'T!pr0w@2024#Secure\$Key%';
+  static const String _passphrase2 = 'Xk9&mN2*pL5^qR8!vB3';
+
   Uint8List? _encryptionKey;
-  String? _userId;
+  String? _userEmail;
+  String? _createdAt;
 
   /// Initialize encryption with user credentials
-  /// This generates a unique key based on user token
-  void initialize(String userId, String token) {
-    _userId = userId;
-    _encryptionKey = _deriveKey(userId, token);
+  /// Key is derived from: email + createdAt + passphrase1 + passphrase2
+  void initialize(String email, String createdAt) {
+    _userEmail = email.toLowerCase().trim();
+    _createdAt = createdAt;
+    _encryptionKey = _deriveKey(_userEmail!, _createdAt!);
+  }
+
+  /// Initialize with email only (for backward compatibility, uses fixed date)
+  void initializeWithEmailOnly(String email) {
+    _userEmail = email.toLowerCase().trim();
+    _createdAt = '2024-01-01';  // Fallback date
+    _encryptionKey = _deriveKey(_userEmail!, _createdAt!);
   }
 
   /// Clear encryption key on logout
   void clear() {
     _encryptionKey = null;
-    _userId = null;
+    _userEmail = null;
+    _createdAt = null;
   }
+
+  /// Get current user email
+  String? get userEmail => _userEmail;
+
+  /// Get account creation date
+  String? get createdAt => _createdAt;
 
   /// Check if encryption is initialized
   bool get isInitialized => _encryptionKey != null;
 
-  /// Derive encryption key from user credentials
+  /// Derive encryption key from multiple factors
   /// Uses HMAC-SHA256 for key derivation
-  Uint8List _deriveKey(String userId, String token) {
-    // Salt based on app identifier (constant, embedded in binary)
-    const appSalt = 'TiprowSecure2024!@#\$%^&*()_+';
+  /// Same algorithm must be used on backend
+  /// Factors: email + createdAt + passphrase1 + passphrase2
+  Uint8List _deriveKey(String email, String createdAt) {
+    // Normalize inputs
+    final normalizedEmail = email.toLowerCase().trim();
 
-    // Combine user ID, token and salt
-    final input = '$userId:$token:$appSalt';
+    // Extract date part only (YYYY-MM-DD) to ensure consistency
+    final datePart = createdAt.split('T').first.split(' ').first;
 
-    // Use HMAC-SHA256 to derive a 256-bit key
-    final hmac = Hmac(sha256, utf8.encode(appSalt));
-    final digest = hmac.convert(utf8.encode(input));
+    // Combine all factors
+    // Format: email:date:passphrase1:passphrase2
+    final input = '$normalizedEmail:$datePart:$_passphrase1:$_passphrase2';
 
-    return Uint8List.fromList(digest.bytes);
+    // First round: HMAC with passphrase1
+    final hmac1 = Hmac(sha256, utf8.encode(_passphrase1));
+    final digest1 = hmac1.convert(utf8.encode(input));
+
+    // Second round: HMAC with passphrase2 for extra security
+    final hmac2 = Hmac(sha256, utf8.encode(_passphrase2));
+    final digest2 = hmac2.convert(digest1.bytes);
+
+    return Uint8List.fromList(digest2.bytes);
   }
 
   /// Encrypt data for transmission
@@ -133,7 +167,7 @@ class EncryptionService {
     final jsonData = jsonEncode(data);
     return {
       'encrypted': encrypt(jsonData),
-      'user_id': _userId,
+      'user_email': _userEmail,
       'timestamp': DateTime.now().millisecondsSinceEpoch,
     };
   }

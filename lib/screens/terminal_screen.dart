@@ -23,6 +23,8 @@ import '../services/localization_service.dart';
 import '../services/ai_service.dart';
 import '../services/database_service.dart';
 import '../services/remote_service.dart';
+import '../services/sync_service.dart';
+import '../services/encryption_service.dart';
 import 'login_screen.dart';
 import 'settings_screen.dart';
 
@@ -75,10 +77,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Timer? _imeDebounceTimer;
   String _lastImeText = '';
 
+  // Windows IME 直接輸入支援
+  final TextEditingController _winImeController = TextEditingController();
+  final FocusNode _winImeFocusNode = FocusNode();
+  String _winImeComposing = ''; // 正在組字的文字
+
   // Sidebar
   bool _sidebarExpanded = true;
   String _selectedCategory = 'all';
   List<ConnectionGroup> _connectionGroups = [];
+  Set<String> _deletedConnectionKeys = {};  // 記錄已刪除的連線 (name:host:port)
 
   // Trial reminder
   bool _showTrialReminder = false;
@@ -619,6 +627,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
   String _aiPermissionLevel = 'full';  // 預設直接執行，像 Claude Code
   // AI Agent 待確認指令
   String? _pendingAICommand;
+  // AI Agent 待確認指令 (Agent 循環用)
+  String? _pendingAgentCommand;
+  TerminalTab? _pendingAgentTab;
+  String? _pendingAgentTask;
   // AI Panel 高度 (用於拖動調整)
   double _aiPanelHeight = 250.0;
   static const double _minAiPanelHeight = 150.0;
@@ -1476,12 +1488,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final prefs = await SharedPreferences.getInstance();
 
     // 先從本地載入設定
+    final savedPermissionLevel = prefs.getString('ai_permission_level');
+    debugPrint('[Settings] Loaded AI permission level from local: $savedPermissionLevel');
+
     setState(() {
       _copyOnSelect = prefs.getBool('copy_on_select') ?? true;
       _currentTheme = prefs.getString('theme') ?? 'Dracula';
       _currentFont = prefs.getString('font') ?? 'Consolas';
       _fontSize = prefs.getDouble('font_size') ?? 14.0;
       _screenshotSavePath = prefs.getString('screenshot_path') ?? '';
+      _aiPermissionLevel = savedPermissionLevel ?? 'full';
+      debugPrint('[Settings] Applied AI permission level: $_aiPermissionLevel');
     });
 
     // 嘗試從後端載入設定 (雲端同步)
@@ -1551,18 +1568,187 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _loadConnections() async {
+    final syncService = SyncService();
     final prefs = await SharedPreferences.getInstance();
+
+    // 先載入本地群組設定（用於保持順序和密碼）
+    List<ConnectionGroup> localGroups = [];
+    Map<String, String> localPasswords = {};  // key: name:host:port, value: password
+    final localGroupsJson = prefs.getString('connection_groups');
+    if (localGroupsJson != null) {
+      try {
+        final List<dynamic> decoded = jsonDecode(localGroupsJson);
+        localGroups = decoded.map((g) => ConnectionGroup(
+          name: g['name'],
+          icon: IconData(g['iconCode'] ?? 0xe1b1, fontFamily: 'MaterialIcons'),
+          color: Color(g['colorValue'] ?? 0xFF4CAF50),
+          connections: [], // 先清空，稍後會填充
+        )).toList();
+        // 保存本地密碼以便後續使用
+        for (final g in decoded) {
+          final connections = g['connections'] as List<dynamic>? ?? [];
+          for (final c in connections) {
+            if (c['password'] != null && c['password'].toString().isNotEmpty) {
+              final key = '${c['name']}:${c['host']}:${c['port']}';
+              localPasswords[key] = c['password'];
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[Sync] Failed to parse local groups: $e');
+      }
+    }
+
+    // 載入已刪除的連線記錄
+    await _loadDeletedConnectionKeys();
+
+    // 嘗試從 server 載入連線
+    try {
+      final serverConnections = await syncService.getConnections();
+      if (serverConnections.isNotEmpty) {
+        // 將 server 資料轉換為本地格式並按群組分組（去除重複）
+        final groupMap = <String, List<Connection>>{};
+        final seen = <String>{};  // 用來追蹤已處理的連線
+
+        for (final conn in serverConnections) {
+          // 用名稱去重
+          final connName = conn['name'] ?? '';
+          if (seen.contains(connName)) continue;
+          seen.add(connName);
+
+          // 檢查是否已被刪除
+          final connKey = '${conn['name']}:${conn['host']}:${conn['port']}';
+          if (_deletedConnectionKeys.contains(connKey)) {
+            debugPrint('[Sync] 跳過已刪除的連線: $connKey');
+            continue;
+          }
+
+          // 智能推斷連線類型
+          String connType = conn['type'] ?? '';
+          if (connType.isEmpty) {
+            final name = (conn['name'] ?? '').toLowerCase();
+            final port = conn['port'] ?? 22;
+            if (name.contains('mysql') || name.contains('mariadb') || port == 3306) {
+              connType = 'MySQL';
+            } else if (name.contains('postgres') || port == 5432) {
+              connType = 'PostgreSQL';
+            } else if (name.contains('mongo') || port == 27017) {
+              connType = 'MongoDB';
+            } else if (name.contains('redis') || port == 6379) {
+              connType = 'Redis';
+            } else {
+              connType = 'SSH';
+            }
+          }
+
+          // 智能推斷群組
+          String groupName = conn['group_name'] ?? '';
+          if (groupName.isEmpty) {
+            if (connType == 'MySQL' || connType == 'PostgreSQL' || connType == 'MongoDB' || connType == 'Redis' || connType == 'MariaDB') {
+              groupName = t('databases');
+            } else {
+              groupName = t('servers');
+            }
+          }
+
+          groupMap.putIfAbsent(groupName, () => []);
+          // 如果伺服器密碼為空，使用本地密碼
+          final connName = conn['name'] ?? '';
+          final connHost = conn['host'] ?? '';
+          final connPort = conn['port'] ?? 22;
+          final localPasswordKey = '$connName:$connHost:$connPort';
+          String? password = conn['password'];
+          if ((password == null || password.isEmpty) && localPasswords.containsKey(localPasswordKey)) {
+            password = localPasswords[localPasswordKey];
+            debugPrint('[Sync] 使用本地密碼: $localPasswordKey');
+          }
+          groupMap[groupName]!.add(Connection(
+            name: connName,
+            host: connHost,
+            port: connPort,
+            username: conn['username'] ?? '',
+            password: password,
+            sshKeyId: conn['ssh_key_id'],
+            type: connType,
+            serverId: conn['id'],
+          ));
+        }
+
+        // 保持本地群組順序，合併伺服器資料
+        final List<ConnectionGroup> mergedGroups = [];
+        final processedGroups = <String>{};
+
+        // 先按本地順序處理已存在的群組
+        for (final localGroup in localGroups) {
+          if (groupMap.containsKey(localGroup.name)) {
+            mergedGroups.add(ConnectionGroup(
+              name: localGroup.name,
+              icon: localGroup.icon,
+              color: localGroup.color,
+              connections: groupMap[localGroup.name]!,
+            ));
+            processedGroups.add(localGroup.name);
+          }
+        }
+
+        // 再加入伺服器上新的群組
+        for (final entry in groupMap.entries) {
+          if (!processedGroups.contains(entry.key)) {
+            final name = entry.key.toLowerCase();
+            IconData icon = Icons.folder;
+            Color color = const Color(0xFF4CAF50);
+
+            if (name.contains('server') || name.contains('伺服器')) {
+              icon = Icons.dns;
+              color = const Color(0xFF2196F3);
+            } else if (name.contains('database') || name.contains('資料庫')) {
+              icon = Icons.storage;
+              color = const Color(0xFF9C27B0);
+            } else if (name.contains('cloud') || name.contains('雲端')) {
+              icon = Icons.cloud;
+              color = const Color(0xFF00BCD4);
+            } else if (name.contains('local') || name.contains('本機')) {
+              icon = Icons.computer;
+              color = const Color(0xFF4CAF50);
+            }
+
+            mergedGroups.add(ConnectionGroup(
+              name: entry.key,
+              icon: icon,
+              color: color,
+              connections: entry.value,
+            ));
+          }
+        }
+
+        setState(() {
+          _connectionGroups = mergedGroups.isNotEmpty ? mergedGroups : [];
+        });
+        // 同時保存到本地快取
+        await _saveConnectionsToLocal();
+        return;
+      }
+    } catch (e) {
+      debugPrint('[Sync] Failed to load from server: $e');
+    }
+
+    // Server 載入失敗，從本地載入
     final connectionsJson = prefs.getString('connection_groups');
 
     if (connectionsJson != null) {
       try {
         final List<dynamic> decoded = jsonDecode(connectionsJson);
         setState(() {
-          _connectionGroups = decoded.map((g) => ConnectionGroup(
-            name: g['name'],
-            icon: IconData(g['iconCode'] ?? 0xe1b1, fontFamily: 'MaterialIcons'),
-            color: Color(g['colorValue'] ?? 0xFF4CAF50),
-            connections: (g['connections'] as List<dynamic>?)?.map((c) => Connection(
+          _connectionGroups = decoded.map((g) {
+            // 過濾掉已刪除的連線
+            final connections = (g['connections'] as List<dynamic>?)?.where((c) {
+              final connKey = '${c['name']}:${c['host']}:${c['port']}';
+              final isDeleted = _deletedConnectionKeys.contains(connKey);
+              if (isDeleted) {
+                debugPrint('[Local] 跳過已刪除的連線: $connKey');
+              }
+              return !isDeleted;
+            }).map((c) => Connection(
               name: c['name'],
               host: c['host'],
               port: c['port'] ?? 22,
@@ -1570,8 +1756,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
               password: c['password'],
               sshKeyId: c['sshKeyId'],
               type: c['type'] ?? 'SSH',
-            )).toList() ?? [],
-          )).toList();
+              serverId: c['serverId'],
+            )).toList() ?? [];
+
+            return ConnectionGroup(
+              name: g['name'],
+              icon: IconData(g['iconCode'] ?? 0xe1b1, fontFamily: 'MaterialIcons'),
+              color: Color(g['colorValue'] ?? 0xFF4CAF50),
+              connections: connections,
+            );
+          }).toList();
         });
       } catch (e) {
         _setDefaultGroups();
@@ -1579,6 +1773,40 @@ class _TerminalScreenState extends State<TerminalScreen> {
     } else {
       _setDefaultGroups();
     }
+  }
+
+  Future<void> _saveConnectionsToLocal() async {
+    final prefs = await SharedPreferences.getInstance();
+    final groupsJson = jsonEncode(_connectionGroups.map((g) => {
+      'name': g.name,
+      'iconCode': g.icon.codePoint,
+      'colorValue': g.color.value,
+      'connections': g.connections.map((c) => {
+        'name': c.name,
+        'host': c.host,
+        'port': c.port,
+        'username': c.username,
+        'password': c.password,
+        'sshKeyId': c.sshKeyId,
+        'type': c.type,
+        'serverId': c.serverId,
+      }).toList(),
+    }).toList());
+    await prefs.setString('connection_groups', groupsJson);
+  }
+
+  // 儲存已刪除的連線 keys
+  Future<void> _saveDeletedConnectionKeys() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('deleted_connection_keys', _deletedConnectionKeys.toList());
+  }
+
+  // 載入已刪除的連線 keys
+  Future<void> _loadDeletedConnectionKeys() async {
+    final prefs = await SharedPreferences.getInstance();
+    final keys = prefs.getStringList('deleted_connection_keys') ?? [];
+    _deletedConnectionKeys = keys.toSet();
+    debugPrint('[Delete] 載入已刪除連線: ${_deletedConnectionKeys.length} 筆');
   }
 
   void _setDefaultGroups() {
@@ -1593,22 +1821,52 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _saveConnections() async {
-    final prefs = await SharedPreferences.getInstance();
-    final groupsJson = jsonEncode(_connectionGroups.map((g) => {
-      'name': g.name,
-      'iconCode': g.icon.codePoint,
-      'colorValue': g.color.value,
-      'connections': g.connections.map((c) => {
-        'name': c.name,
-        'host': c.host,
-        'port': c.port,
-        'username': c.username,
-        'password': c.password,
-        'sshKeyId': c.sshKeyId,
-        'type': c.type,
-      }).toList(),
-    }).toList());
-    await prefs.setString('connection_groups', groupsJson);
+    // 保存到本地
+    await _saveConnectionsToLocal();
+
+    // 同步到 server
+    final syncService = SyncService();
+    bool needsLocalUpdate = false;
+
+    for (final group in _connectionGroups) {
+      for (int i = 0; i < group.connections.length; i++) {
+        final conn = group.connections[i];
+        if (conn.serverId == null) {
+          // 新連線，上傳到 server
+          final result = await syncService.saveConnection(
+            groupName: group.name,
+            name: conn.name,
+            host: conn.host,
+            port: conn.port,
+            username: conn.username,
+            password: conn.password,
+            authMethod: conn.sshKeyId != null ? 'key' : 'password',
+            sshKeyId: conn.sshKeyId != null ? int.tryParse(conn.sshKeyId!) : null,
+            type: conn.type,
+          );
+
+          // 更新本地的 serverId
+          if (result != null && result['id'] != null) {
+            group.connections[i] = Connection(
+              name: conn.name,
+              host: conn.host,
+              port: conn.port,
+              username: conn.username,
+              password: conn.password,
+              sshKeyId: conn.sshKeyId,
+              type: conn.type,
+              serverId: result['id'],
+            );
+            needsLocalUpdate = true;
+          }
+        }
+      }
+    }
+
+    // 如果有更新 serverId，再次保存到本地
+    if (needsLocalUpdate) {
+      await _saveConnectionsToLocal();
+    }
   }
 
   Future<void> _checkTrialReminder() async {
@@ -1957,6 +2215,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _imeController.dispose();
     _imeFocusNode.dispose();
     _imeDebounceTimer?.cancel();
+    _winImeController.dispose();
+    _winImeFocusNode.dispose();
     _pty?.kill();
     _shellProcess?.kill();
     super.dispose();
@@ -2607,11 +2867,29 @@ class _TerminalScreenState extends State<TerminalScreen> {
             child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
           ),
           ElevatedButton(
-            onPressed: () {
+            onPressed: () async {
+              // 記錄刪除的連線 key (即使伺服器刪除失敗也不會再顯示)
+              final connKey = '${conn.name}:${conn.host}:${conn.port}';
+              _deletedConnectionKeys.add(connKey);
+              await _saveDeletedConnectionKeys();
+              debugPrint('[Delete] 已記錄刪除: $connKey');
+
+              // 從伺服器刪除
+              debugPrint('[Delete] 刪除連線: ${conn.name}, serverId: ${conn.serverId}');
+              if (conn.serverId != null) {
+                final syncService = SyncService();
+                final success = await syncService.deleteConnection(conn.serverId!);
+                debugPrint('[Delete] 伺服器刪除結果: $success');
+                if (!success) {
+                  debugPrint('[Delete] 伺服器刪除失敗，但本地已標記為刪除');
+                }
+              } else {
+                debugPrint('[Delete] 警告: serverId 是 null，無法從伺服器刪除');
+              }
               setState(() {
                 group.connections.remove(conn);
               });
-              _saveConnections();
+              await _saveConnectionsToLocal();
               setDialogState(() {});
               Navigator.pop(ctx);
             },
@@ -2765,6 +3043,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     },
                     child: Stack(
                       children: [
+                        // Terminal 底層
                         Listener(
                           onPointerUp: (_) {
                             Future.delayed(const Duration(milliseconds: 50), () {
@@ -2778,7 +3057,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                             focusNode: _terminalFocusNode,
                             autofocus: true,
                             readOnly: false,
-                            hardwareKeyboardOnly: true,
+                            hardwareKeyboardOnly: false, // 已修復 viewId bug
                             theme: _themes[_currentTheme] ?? _themes['Dracula']!,
                             textStyle: TerminalStyle(
                               fontFamily: _currentFont,
@@ -3024,21 +3303,85 @@ class _TerminalScreenState extends State<TerminalScreen> {
           _currentAgentStep = '✗ ${result.message ?? "Error"}';
           _aiProcessing = false;
         });
+        // 顯示失敗通知
+        _showAICompletionNotification(
+          success: false,
+          message: result.message ?? '任務執行失敗',
+          details: result.step,
+        );
         return;
       }
 
       if (result.tool == 'execute' && result.command != null) {
-        // 更新 AI 狀態顯示（不寫入終端，避免和 shell 輸出混亂）
+        final command = result.command!;
+        final isDangerous = _isCommandDangerous(command);
+
+        // 檢查是否重複指令（防止重複執行）
+        final lastCommand = _agentHistory.isNotEmpty && _agentHistory.last['type'] == 'result'
+            ? _agentHistory[_agentHistory.length - 2]['command']
+            : null;
+        if (lastCommand == command) {
+          debugPrint('[AI Agent] 跳過重複指令: $command');
+          _agentHistory.add({
+            'type': 'skip',
+            'message': '跳過重複指令',
+          });
+          continue;
+        }
+
+        // 根據權限等級決定是否執行
+        if (_aiPermissionLevel == 'none') {
+          // 無權限模式：完全禁止
+          setState(() {
+            _currentAgentStep = 'AI 已停用';
+            _aiProcessing = false;
+          });
+          _showAICompletionNotification(
+            success: false,
+            message: 'AI 功能已停用',
+            details: '請在設定中啟用 AI 權限',
+          );
+          return;
+        } else if (_aiPermissionLevel == 'readonly') {
+          // 只讀模式：不執行任何指令
+          setState(() {
+            _currentAgentStep = '只讀模式，無法執行指令';
+            _aiProcessing = false;
+          });
+          _showAICompletionNotification(
+            success: false,
+            message: '只讀模式下無法執行指令',
+            details: command,
+          );
+          return;
+        } else if (_aiPermissionLevel == 'approval' || isDangerous) {
+          // 需要確認模式：暫停並等待用戶確認
+          setState(() {
+            _currentAgentStep = '等待確認指令...';
+            _pendingAgentCommand = command;
+            _pendingAgentTab = tab;
+            _pendingAgentTask = task;
+          });
+
+          // 在終端顯示待確認指令
+          tab.terminal.write('\r\n\x1B[43m\x1B[30m[AI 建議]\x1B[0m \x1B[33m$command\x1B[0m');
+          tab.terminal.write('\r\n\x1B[90m請在 AI 面板點擊「執行」或「取消」\x1B[0m\r\n');
+
+          // 暫停 Agent 循環，等待用戶確認
+          return;
+        }
+
+        // 完整權限模式：自動執行非危險指令
         setState(() {
           _currentAgentStep = result.step ?? '執行中...';
         });
 
         // 執行指令（shell 會 echo 命令本身）
-        final output = await _executeAndCaptureOutput(tab, result.command!);
+        final output = await _executeAndCaptureOutput(tab, command);
 
         _agentHistory.add({
           'type': 'command',
-          'command': result.command,
+          'command': command,
           'message': result.message,
           'step': result.step,
         });
@@ -3066,6 +3409,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
           _currentAgentStep = '✓ ${result.message ?? "完成"}';
           _aiProcessing = false;
         });
+        // 顯示完成通知
+        _showAICompletionNotification(
+          success: true,
+          message: result.message ?? '任務已成功完成',
+        );
         // 2秒後清除狀態
         Future.delayed(const Duration(seconds: 2), () {
           if (mounted) setState(() => _currentAgentStep = '');
@@ -3077,6 +3425,174 @@ class _TerminalScreenState extends State<TerminalScreen> {
     setState(() {
       _aiProcessing = false;
       _currentAgentStep = '';
+    });
+  }
+
+  // 確認執行待確認的 Agent 指令
+  Future<void> _confirmAgentCommand() async {
+    if (_pendingAgentCommand == null || _pendingAgentTab == null) return;
+
+    final command = _pendingAgentCommand!;
+    final tab = _pendingAgentTab!;
+    final task = _pendingAgentTask ?? '';
+
+    // 清除待確認狀態
+    setState(() {
+      _pendingAgentCommand = null;
+      _pendingAgentTab = null;
+      _pendingAgentTask = null;
+      _currentAgentStep = '執行中...';
+    });
+
+    // 執行指令
+    final output = await _executeAndCaptureOutput(tab, command);
+
+    _agentHistory.add({
+      'type': 'command',
+      'command': command,
+    });
+    _agentHistory.add({
+      'type': 'result',
+      'output': output,
+    });
+
+    // 繼續 Agent 循環
+    await _runAgentLoopTerminal(tab, task);
+  }
+
+  // 取消待確認的 Agent 指令 (approval 模式用)
+  void _cancelPendingAgentCommand() {
+    if (_pendingAgentCommand == null) return;
+
+    setState(() {
+      _currentAgentStep = '使用者取消執行';
+      _pendingAgentCommand = null;
+      _pendingAgentTab = null;
+      _pendingAgentTask = null;
+      _aiProcessing = false;
+    });
+
+    _showAICompletionNotification(
+      success: false,
+      message: '任務已取消',
+    );
+
+    // 2秒後清除狀態
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _currentAgentStep = '');
+    });
+  }
+
+  // 顯示 AI 任務完成通知
+  void _showAICompletionNotification({
+    required bool success,
+    required String message,
+    String? details,
+  }) {
+    if (!mounted) return;
+
+    // 使用 OverlayEntry 顯示右側通知
+    late OverlayEntry overlayEntry;
+    overlayEntry = OverlayEntry(
+      builder: (context) => Positioned(
+        right: 20,
+        top: 80,
+        child: Material(
+          color: Colors.transparent,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0.0, end: 1.0),
+            duration: const Duration(milliseconds: 300),
+            builder: (context, value, child) => Transform.translate(
+              offset: Offset(50 * (1 - value), 0),
+              child: Opacity(opacity: value, child: child),
+            ),
+            child: Container(
+              width: 320,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1E2E),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: success ? Colors.green.shade400 : Colors.red.shade400,
+                  width: 1.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: (success ? Colors.green : Colors.red).withOpacity(0.2),
+                    blurRadius: 20,
+                    spreadRadius: 2,
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        success ? Icons.check_circle : Icons.error,
+                        color: success ? Colors.green.shade400 : Colors.red.shade400,
+                        size: 24,
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        success ? 'AI 任務完成' : 'AI 任務失敗',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Spacer(),
+                      GestureDetector(
+                        onTap: () => overlayEntry.remove(),
+                        child: Icon(Icons.close, color: Colors.grey.shade500, size: 18),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    message,
+                    style: TextStyle(color: Colors.grey.shade300, fontSize: 13),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (details != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.3),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        details,
+                        style: TextStyle(
+                          color: Colors.grey.shade400,
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Overlay.of(context).insert(overlayEntry);
+
+    // 5秒後自動移除
+    Future.delayed(const Duration(seconds: 5), () {
+      if (overlayEntry.mounted) {
+        overlayEntry.remove();
+      }
     });
   }
 
@@ -3170,7 +3686,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('new_database'), Icons.add_chart, () => _showNewDatabaseDialog(), shortcut: 'Ctrl+Shift+B'),
             _MenuDivider(),
             // AI 設定
-            _MenuItem(t('model_prompt_settings'), Icons.psychology, () => _showModelPromptSettings(), shortcut: 'Ctrl+Shift+P'),
             _MenuItem(t('model_permissions'), Icons.admin_panel_settings, () => _showAISettings(), shortcut: 'Ctrl+Shift+M'),
             _MenuDivider(),
             _MenuItem(t('settings'), Icons.settings, () => _openSettings(), shortcut: 'Ctrl+,'),
@@ -4102,6 +4617,292 @@ class _TerminalScreenState extends State<TerminalScreen> {
           _buildCLIStyleAIBar(),
       ],
     );
+  }
+
+  // Windows 底部輸入框 - 使用 EditableText 避免 Flutter bug
+  String _winInputText = '';
+
+  Widget _buildWindowsInputBar() {
+    return Container(
+      height: 40,
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E2E),
+        border: Border(
+          top: BorderSide(color: Colors.grey.shade800, width: 1),
+        ),
+      ),
+      child: Row(
+        children: [
+          const SizedBox(width: 12),
+          Text('> ', style: TextStyle(color: Colors.green.shade400, fontSize: 14, fontFamily: _currentFont)),
+          Expanded(
+            child: Focus(
+              focusNode: _winImeFocusNode,
+              autofocus: true,
+              onKeyEvent: (node, event) {
+                if (event is KeyDownEvent || event is KeyRepeatEvent) {
+                  final key = event.logicalKey;
+
+                  if (key == LogicalKeyboardKey.enter) {
+                    // 送出指令
+                    if (_winInputText.isNotEmpty) {
+                      _sendTextToTerminal(_winInputText);
+                    }
+                    _sendTextToTerminal('\n');
+                    setState(() => _winInputText = '');
+                    return KeyEventResult.handled;
+                  } else if (key == LogicalKeyboardKey.backspace) {
+                    if (_winInputText.isNotEmpty) {
+                      setState(() {
+                        _winInputText = _winInputText.substring(0, _winInputText.length - 1);
+                      });
+                    }
+                    return KeyEventResult.handled;
+                  } else if (event.character != null && event.character!.isNotEmpty) {
+                    // 普通字元
+                    final char = event.character!;
+                    if (char.codeUnitAt(0) >= 32) { // 可見字元
+                      setState(() => _winInputText += char);
+                      return KeyEventResult.handled;
+                    }
+                  }
+                }
+                return KeyEventResult.ignored;
+              },
+              child: GestureDetector(
+                onTap: () => _winImeFocusNode.requestFocus(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Text(
+                    _winInputText.isEmpty ? '輸入指令...' : _winInputText,
+                    style: TextStyle(
+                      color: _winInputText.isEmpty ? Colors.grey.shade600 : Colors.white,
+                      fontSize: 14,
+                      fontFamily: _currentFont,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.send, size: 18),
+            color: Colors.blue.shade400,
+            onPressed: () {
+              if (_winInputText.isNotEmpty) {
+                _sendTextToTerminal(_winInputText);
+              }
+              _sendTextToTerminal('\n');
+              setState(() => _winInputText = '');
+              _winImeFocusNode.requestFocus();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Windows IME 輸入層 - 簡化版
+  Widget _buildWindowsIMELayer() {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        debugPrint('[Windows IME] Tap detected, requesting focus');
+        _winImeFocusNode.requestFocus();
+      },
+      child: ColoredBox(
+        color: Colors.transparent,
+        child: TextField(
+          controller: _winImeController,
+          focusNode: _winImeFocusNode,
+          autofocus: true,
+          style: const TextStyle(
+            color: Colors.transparent,
+            fontSize: 16,
+          ),
+          cursorColor: Colors.transparent,
+          cursorWidth: 0,
+          decoration: const InputDecoration(
+            border: InputBorder.none,
+            isDense: true,
+            contentPadding: EdgeInsets.zero,
+          ),
+          maxLines: 1,
+          onChanged: (text) {
+            debugPrint('[Windows IME] onChanged: "$text"');
+            final composing = _winImeController.value.composing;
+
+            if (composing.isValid && composing.start != composing.end) {
+              final composingText = text.substring(composing.start, composing.end);
+              debugPrint('[Windows IME] Composing: "$composingText"');
+              setState(() => _winImeComposing = composingText);
+            } else {
+              setState(() => _winImeComposing = '');
+              if (text.isNotEmpty) {
+                debugPrint('[Windows IME] Sending: "$text"');
+                _sendTextToTerminal(text);
+                _winImeController.clear();
+              }
+            }
+          },
+          onSubmitted: (text) {
+            debugPrint('[Windows IME] onSubmitted: "$text"');
+            if (text.isNotEmpty) {
+              _sendTextToTerminal(text);
+            }
+            _sendTextToTerminal('\n');
+            _winImeController.clear();
+            _winImeFocusNode.requestFocus();
+          },
+        ),
+      ),
+    );
+  }
+
+  // Windows 專用: Terminal + 透明 IME 輸入層
+  Widget _buildWindowsTerminalWithIME() {
+    return Stack(
+      children: [
+        // 底層: Terminal (只處理顯示，hardwareKeyboardOnly 處理英文)
+        GestureDetector(
+          onTap: () {
+            _winImeFocusNode.requestFocus();
+          },
+          child: TerminalView(
+            _terminal,
+            key: ValueKey('terminal_win_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
+            controller: _terminalController,
+            focusNode: _terminalFocusNode,
+            autofocus: false,
+            readOnly: true, // Windows: 終端機只顯示
+            hardwareKeyboardOnly: true,
+            theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+            textStyle: TerminalStyle(
+              fontFamily: _currentFont,
+              fontSize: _fontSize,
+            ),
+            onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
+          ),
+        ),
+        // 上層: 透明輸入框捕獲 IME 和所有按鍵
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: () => _winImeFocusNode.requestFocus(),
+            behavior: HitTestBehavior.translucent,
+            child: RawKeyboardListener(
+              focusNode: FocusNode(),
+              onKey: (event) {
+                if (event is! RawKeyDownEvent) return;
+
+                // 處理特殊鍵 (不影響 TextField 的文字輸入)
+                final key = event.logicalKey;
+                if (key == LogicalKeyboardKey.arrowUp) {
+                  _sendTextToTerminal('\x1b[A');
+                } else if (key == LogicalKeyboardKey.arrowDown) {
+                  _sendTextToTerminal('\x1b[B');
+                } else if (key == LogicalKeyboardKey.arrowRight) {
+                  _sendTextToTerminal('\x1b[C');
+                } else if (key == LogicalKeyboardKey.arrowLeft) {
+                  _sendTextToTerminal('\x1b[D');
+                } else if (key == LogicalKeyboardKey.home) {
+                  _sendTextToTerminal('\x1b[H');
+                } else if (key == LogicalKeyboardKey.end) {
+                  _sendTextToTerminal('\x1b[F');
+                } else if (key == LogicalKeyboardKey.escape) {
+                  _sendTextToTerminal('\x1b');
+                } else if (key == LogicalKeyboardKey.tab) {
+                  _sendTextToTerminal('\t');
+                } else if (key == LogicalKeyboardKey.delete) {
+                  _sendTextToTerminal('\x1b[3~');
+                }
+              },
+              child: TextField(
+                controller: _winImeController,
+                focusNode: _winImeFocusNode,
+                autofocus: true,
+                style: TextStyle(
+                  color: Colors.transparent,
+                  fontSize: 1,
+                  height: 0.01,
+                ),
+                cursorColor: Colors.transparent,
+                cursorWidth: 0,
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                ),
+                maxLines: 1,
+                onChanged: (text) {
+                  // 檢查是否正在 IME 組字
+                  final composing = _winImeController.value.composing;
+                  if (composing.isValid && composing.start != composing.end) {
+                    setState(() {
+                      _winImeComposing = text.substring(composing.start, composing.end);
+                    });
+                  } else {
+                    setState(() => _winImeComposing = '');
+                    // 非組字狀態，有新文字就送出
+                    if (text.isNotEmpty) {
+                      _sendTextToTerminal(text);
+                      _winImeController.clear();
+                    }
+                  }
+                },
+                onSubmitted: (text) {
+                  // Enter 鍵
+                  if (text.isNotEmpty) {
+                    _sendTextToTerminal(text);
+                  }
+                  _sendTextToTerminal('\n');
+                  _winImeController.clear();
+                  _winImeFocusNode.requestFocus();
+                },
+              ),
+            ),
+          ),
+        ),
+        // 組字提示 (右下角小框)
+        if (_winImeComposing.isNotEmpty)
+          Positioned(
+            right: 10,
+            bottom: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2A2A3E),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: Colors.blue.shade400),
+              ),
+              child: Text(
+                _winImeComposing,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: _fontSize,
+                  fontFamily: _currentFont,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  // 發送文字到終端 (PTY/SSH)
+  void _sendTextToTerminal(String text) {
+    if (text.isEmpty || _terminalTabs.isEmpty) return;
+
+    final tab = _terminalTabs[_activeTerminalTabIndex];
+    final bytes = const Utf8Encoder().convert(text);
+
+    if (tab.sshSession != null) {
+      tab.sshSession!.write(bytes);
+    } else if (tab.pty != null) {
+      tab.pty!.write(bytes);
+    } else if (_shellProcess != null) {
+      _shellProcess!.stdin.add(bytes);
+      tab.terminal.write(text); // 手動 echo
+    }
   }
 
   // IME 中文輸入 Overlay (Alt+I 開啟)
@@ -5824,22 +6625,50 @@ class _TerminalScreenState extends State<TerminalScreen> {
       print('[Agent] Tool: ${result.tool}, Command: ${result.command}, Step: ${result.step}');
 
       if (result.tool == 'execute' && result.command != null) {
-        // 添加執行步驟到 UI
-        final messageIndex = tab.aiMessages.length;
+        final command = result.command!;
+        final isDangerous = _isCommandDangerous(command);
 
-        // 如果是 approval 模式，等待用戶確認
-        if (_aiPermissionLevel == 'approval') {
+        // 無權限模式 - 完全禁止
+        if (_aiPermissionLevel == 'none') {
+          setState(() {
+            _aiProcessing = false;
+            tab.aiMessages.add(AIMessage(
+              isUser: false,
+              content: 'AI 功能已停用',
+              agentTool: 'error',
+            ));
+          });
+          _scrollAIToBottom(tab);
+          return;
+        }
+
+        // 只讀模式 - 不能執行指令
+        if (_aiPermissionLevel == 'readonly') {
+          setState(() {
+            _aiProcessing = false;
+            tab.aiMessages.add(AIMessage(
+              isUser: false,
+              content: '只讀模式下無法執行指令\n建議指令: $command',
+              agentTool: 'error',
+            ));
+          });
+          _scrollAIToBottom(tab);
+          return;
+        }
+
+        // 如果是 approval 模式或危險指令，等待用戶確認
+        if (_aiPermissionLevel == 'approval' || isDangerous) {
           setState(() {
             tab.aiMessages.add(AIMessage(
               isUser: false,
-              content: result.message ?? '',
-              command: result.command,
+              content: isDangerous ? '⚠️ 危險指令需要確認: ${result.message ?? ''}' : (result.message ?? ''),
+              command: command,
               agentTool: 'execute',
               agentStep: result.step,
               isExecuting: false,  // 等待確認，不是執行中
             ));
             // 設定待確認指令，暫停 Agent
-            tab.pendingCommand = result.command;
+            tab.pendingCommand = command;
             _aiProcessing = false;  // 暫停處理，等待用戶確認
           });
           _scrollAIToBottom(tab);
@@ -5847,19 +6676,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
           // 記錄到歷史（等用戶確認後再繼續）
           _agentHistory.add({
             'type': 'command',
-            'command': result.command,
+            'command': command,
             'message': result.message,
             'step': result.step,
           });
           return;  // 暫停循環，等待用戶按下執行
         }
 
-        // Full 模式 - 直接執行
+        // Full 模式且非危險指令 - 直接執行
+        final messageIndex = tab.aiMessages.length;
         setState(() {
           tab.aiMessages.add(AIMessage(
             isUser: false,
             content: result.message ?? '',
-            command: result.command,
+            command: command,
             agentTool: 'execute',
             agentStep: result.step,
             isExecuting: true,
@@ -5870,13 +6700,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 記錄到歷史
         _agentHistory.add({
           'type': 'command',
-          'command': result.command,
+          'command': command,
           'message': result.message,
           'step': result.step,
         });
 
         // 執行指令並捕獲輸出
-        final output = await _executeAndCaptureOutput(tab, result.command!);
+        final output = await _executeAndCaptureOutput(tab, command);
 
         // 更新 UI 顯示結果
         setState(() {
@@ -6026,23 +6856,54 @@ class _TerminalScreenState extends State<TerminalScreen> {
     // 發送指令到終端
     final bytes = const Utf8Encoder().convert('$command\n');
     if (tab.sshSession != null) {
-      tab.sshSession!.write(bytes);  // 使用 write 而不是 stdin.add
+      tab.sshSession!.write(bytes);
     } else if (tab.pty != null) {
       tab.pty!.write(bytes);
     }
 
-    // 等待指令執行完成（根據指令類型調整等待時間）
-    int waitTime = 1000;  // 預設 1 秒
-    if (command.contains('grep') || command.contains('find') || command.contains('cat')) {
-      waitTime = 1500;
-    } else if (command.contains('pip') || command.contains('npm') || command.contains('apt')) {
-      waitTime = 5000;
-    } else if (command.contains('systemctl') || command.contains('service')) {
-      waitTime = 2000;
-    }
-    await Future.delayed(Duration(milliseconds: waitTime));
+    // 根據平台和指令類型調整等待時間
+    int baseWaitTime = Platform.isWindows ? 1500 : 800;  // Windows 需要更長時間
 
-    // 捕獲新輸出
+    // 根據指令類型調整
+    if (command.contains('grep') || command.contains('find') || command.contains('cat') ||
+        command.contains('Get-') || command.contains('Select-')) {
+      baseWaitTime += 500;
+    } else if (command.contains('pip') || command.contains('npm') || command.contains('apt') ||
+               command.contains('choco') || command.contains('winget')) {
+      baseWaitTime = 5000;
+    } else if (command.contains('systemctl') || command.contains('service') ||
+               command.contains('Start-') || command.contains('Stop-')) {
+      baseWaitTime = 2500;
+    }
+
+    // 智能等待：檢測輸出是否穩定
+    String lastOutput = '';
+    int stableCount = 0;
+    const maxWaitLoops = 20;  // 最多等待 20 * 200ms = 4 秒
+
+    await Future.delayed(Duration(milliseconds: baseWaitTime));
+
+    for (int i = 0; i < maxWaitLoops; i++) {
+      final currentContent = tab.terminal.buffer.getText();
+      final currentOutput = currentContent.length > beforeLength
+          ? currentContent.substring(beforeLength)
+          : '';
+
+      if (currentOutput == lastOutput && currentOutput.isNotEmpty) {
+        stableCount++;
+        if (stableCount >= 2) {
+          // 輸出穩定了，可以繼續
+          break;
+        }
+      } else {
+        stableCount = 0;
+        lastOutput = currentOutput;
+      }
+
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+
+    // 捕獲最終輸出
     final afterContent = tab.terminal.buffer.getText();
     String output = '';
 
@@ -6809,50 +7670,121 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Widget _buildGroupItem(ConnectionGroup group) {
-    return Theme(
-      data: Theme.of(context).copyWith(
-        dividerColor: Colors.transparent,
-      ),
-      child: ExpansionTile(
-        leading: Icon(group.icon, size: 18, color: group.color),
-        title: Text(
-          group.name,
-          style: TextStyle(color: Colors.white, fontSize: 12),
-        ),
-        tilePadding: const EdgeInsets.only(left: 8, right: 8),
-        childrenPadding: EdgeInsets.zero,
-        iconColor: group.color,
-        collapsedIconColor: group.color.withOpacity(0.7),
-        shape: const RoundedRectangleBorder(),
-        collapsedShape: const RoundedRectangleBorder(),
+    return DragTarget<Map<String, dynamic>>(
+      onWillAcceptWithDetails: (details) {
+        final fromGroup = details.data['fromGroup'] as ConnectionGroup;
+        return fromGroup != group;
+      },
+      onAcceptWithDetails: (details) {
+        final conn = details.data['conn'] as Connection;
+        final fromGroup = details.data['fromGroup'] as ConnectionGroup;
+        setState(() {
+          fromGroup.connections.remove(conn);
+          group.connections.add(conn);
+        });
+        _saveConnections();
+      },
+      builder: (context, candidateData, rejectedData) {
+        final isHovering = candidateData.isNotEmpty;
+        return Theme(
+          data: Theme.of(context).copyWith(
+            dividerColor: Colors.transparent,
+          ),
+          child: Container(
+            decoration: isHovering ? BoxDecoration(
+              color: group.color.withOpacity(0.2),
+              borderRadius: BorderRadius.circular(4),
+            ) : null,
+            child: ExpansionTile(
+              leading: Icon(group.icon, size: 18, color: group.color),
+              title: Text(
+                group.name,
+                style: TextStyle(color: Colors.white, fontSize: 12),
+              ),
+              tilePadding: const EdgeInsets.only(left: 8, right: 8),
+              childrenPadding: EdgeInsets.zero,
+              iconColor: group.color,
+              collapsedIconColor: group.color.withOpacity(0.7),
+              shape: const RoundedRectangleBorder(),
+              collapsedShape: const RoundedRectangleBorder(),
         children: group.connections.isEmpty
-            ? [
-                ListTile(
-                  dense: true,
-                  visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-                  contentPadding: const EdgeInsets.only(left: 8, right: 8),
-                  leading: const SizedBox(width: 18),
-                  title: Text(
-                    t('no_connections'),
-                    style: TextStyle(color: Colors.white, fontSize: 11),
-                  ),
-                ),
-              ]
+            ? const <Widget>[]
             : group.connections.map((conn) {
-                return ListTile(
-                  dense: true,
-                  visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-                  contentPadding: const EdgeInsets.only(left: 32, right: 8),
-                  leading: null,
-                  title: Text(
-                    conn.name,
-                    style: TextStyle(color: Colors.white, fontSize: 12),
-                    overflow: TextOverflow.ellipsis,
+                return Draggable<Map<String, dynamic>>(
+                  data: {'conn': conn, 'fromGroup': group},
+                  feedback: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF3A3A4E),
+                        borderRadius: BorderRadius.circular(4),
+                        boxShadow: [BoxShadow(color: Colors.black45, blurRadius: 8)],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(_getConnectionTypeIcon(conn.type), size: 14, color: _getConnectionTypeColor(conn.type)),
+                          const SizedBox(width: 8),
+                          Text(conn.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                        ],
+                      ),
+                    ),
                   ),
-                  onTap: () => _connectTo(conn),
+                  childWhenDragging: Opacity(
+                    opacity: 0.3,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 44, right: 8, top: 6, bottom: 6),
+                      child: Row(
+                        children: [
+                          Icon(_getConnectionTypeIcon(conn.type), size: 14, color: _getConnectionTypeColor(conn.type)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(conn.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  child: InkWell(
+                    onTap: () => _connectTo(conn),
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 44, right: 8, top: 6, bottom: 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _getConnectionTypeIcon(conn.type),
+                            size: 14,
+                            color: _getConnectionTypeColor(conn.type),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  conn.name,
+                                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  conn.type,
+                                  style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 );
               }).toList(),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -6916,15 +7848,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
               children: vncConnections.map((conn) => _buildRemoteConnectionItem(conn)).toList(),
             ),
 
-          // Empty State
-          if (_remoteConnections.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(
-                t('no_remote_connections'),
-                style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
-              ),
-            ),
         ],
       ),
     );
@@ -7069,6 +7992,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     int screenWidth = existingConn?.screenWidth ?? 1920;
     int screenHeight = existingConn?.screenHeight ?? 1080;
     bool fullscreen = existingConn?.fullscreen ?? false;
+    bool useWebAccount = existingConn?.useWebAccount ?? false;
 
     showDialog(
       context: context,
@@ -7286,6 +8210,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      title: Text('使用 Web 帳戶登入遠端電腦', style: TextStyle(color: Colors.white, fontSize: 13)),
+                      subtitle: Text('適用於 Azure AD 或 Microsoft 帳戶', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
+                      value: useWebAccount,
+                      onChanged: (v) => setDialogState(() => useWebAccount = v!),
+                      activeColor: Colors.purple.shade300,
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                    ),
                   ],
                 ],
               ),
@@ -7315,6 +8249,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   'screen_width': screenWidth,
                   'screen_height': screenHeight,
                   'fullscreen': fullscreen,
+                  'use_web_account': useWebAccount,
                 };
 
                 bool success;
@@ -7334,6 +8269,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     screenWidth: screenWidth,
                     screenHeight: screenHeight,
                     fullscreen: fullscreen,
+                    useWebAccount: useWebAccount,
                   );
                   final created = await _remoteService.createConnection(newConn);
                   success = created != null;
@@ -7482,6 +8418,58 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return Icons.computer;
       default:
         return Icons.folder;
+    }
+  }
+
+  IconData _getConnectionTypeIcon(String type) {
+    switch (type) {
+      case 'SSH':
+        return Icons.terminal;
+      case 'SFTP':
+        return Icons.folder_open;
+      case 'MySQL':
+      case 'MariaDB':
+        return Icons.storage;
+      case 'PostgreSQL':
+        return Icons.table_chart;
+      case 'MongoDB':
+        return Icons.cloud;
+      case 'Redis':
+        return Icons.memory;
+      case 'Telnet':
+        return Icons.computer;
+      case 'VNC':
+        return Icons.desktop_windows;
+      case 'RDP':
+        return Icons.laptop_windows;
+      default:
+        return Icons.link;
+    }
+  }
+
+  Color _getConnectionTypeColor(String type) {
+    switch (type) {
+      case 'SSH':
+        return Colors.green.shade400;
+      case 'SFTP':
+        return Colors.blue.shade400;
+      case 'MySQL':
+      case 'MariaDB':
+        return Colors.orange.shade400;
+      case 'PostgreSQL':
+        return Colors.blue.shade600;
+      case 'MongoDB':
+        return Colors.green.shade600;
+      case 'Redis':
+        return Colors.red.shade400;
+      case 'Telnet':
+        return Colors.grey.shade400;
+      case 'VNC':
+        return Colors.purple.shade400;
+      case 'RDP':
+        return Colors.blue.shade300;
+      default:
+        return Colors.grey.shade400;
     }
   }
 
@@ -8366,67 +9354,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
-  void _showModelPromptSettings() {
-    final promptController = TextEditingController(text: _aiService.systemPrompt);
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.psychology, color: Colors.white),
-            const SizedBox(width: 12),
-            Text(t('model_prompt_settings'), style: const TextStyle(color: Colors.white)),
-          ],
-        ),
-        content: SizedBox(
-          width: 500,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(t('system_prompt'), style: TextStyle(color: Colors.white, fontSize: 12)),
-              const SizedBox(height: 8),
-              TextField(
-                controller: promptController,
-                maxLines: 8,
-                style: GoogleFonts.firaCode(color: Colors.white, fontSize: 12),
-                decoration: InputDecoration(
-                  hintText: t('system_prompt_hint'),
-                  hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-                  enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
-                  focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.purple.shade400)),
-                  filled: true,
-                  fillColor: const Color(0xFF1E1E2E),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                t('prompt_tips'),
-                style: TextStyle(color: Colors.white, fontSize: 11),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              _aiService.setSystemPrompt(promptController.text);
-              Navigator.pop(context);
-              _showOverlayToast(t('prompt_saved'), Icons.check_circle);
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.purple.shade400),
-            child: Text(t('save'), style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-  }
 
   void _showFileTransfer() {
     // 檢查是否有 SSH 連線
@@ -9530,10 +10457,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final nameController = TextEditingController();
     final privateKeyController = TextEditingController();
     final publicKeyController = TextEditingController();
+    final passphraseController = TextEditingController();
+    String? selectedFilePath;
 
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
         backgroundColor: const Color(0xFF2A2A3E),
         title: Row(
           children: [
@@ -9549,6 +10479,65 @@ class _TerminalScreenState extends State<TerminalScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // 選擇檔案按鈕
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.blue.shade400),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.folder_open, color: Colors.blue.shade400),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              selectedFilePath ?? '選擇私鑰檔案...',
+                              style: TextStyle(color: Colors.white, fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          ElevatedButton.icon(
+                            icon: const Icon(Icons.file_open, size: 16),
+                            label: const Text('選擇檔案'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.blue.shade600,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () async {
+                              final result = await FilePicker.platform.pickFiles(
+                                type: FileType.any,
+                                allowMultiple: false,
+                              );
+                              if (result != null && result.files.isNotEmpty) {
+                                final file = result.files.first;
+                                selectedFilePath = file.path;
+                                if (file.path != null) {
+                                  final content = await File(file.path!).readAsString();
+                                  privateKeyController.text = content;
+                                  // 自動填入名稱
+                                  if (nameController.text.isEmpty) {
+                                    nameController.text = file.name.replaceAll(RegExp(r'\.(pem|key|pub)$'), '');
+                                  }
+                                  // 嘗試讀取對應的公鑰
+                                  final pubKeyPath = '${file.path}.pub';
+                                  if (await File(pubKeyPath).exists()) {
+                                    publicKeyController.text = await File(pubKeyPath).readAsString();
+                                  }
+                                }
+                                setDialogState(() {});
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
                 Text('金鑰名稱', style: TextStyle(color: Colors.white, fontSize: 12)),
                 const SizedBox(height: 4),
                 TextField(
@@ -9556,6 +10545,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   style: const TextStyle(color: Colors.white),
                   decoration: InputDecoration(
                     hintText: 'imported-key',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    enabledBorder: OutlineInputBorder(
+                      borderSide: BorderSide(color: Colors.grey.shade600),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderSide: BorderSide(color: Colors.orange.shade400),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text('金鑰密碼 (Passphrase)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: passphraseController,
+                  obscureText: true,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText: '留空表示無密碼',
                     hintStyle: TextStyle(color: Colors.grey.shade600),
                     enabledBorder: OutlineInputBorder(
                       borderSide: BorderSide(color: Colors.grey.shade600),
@@ -9586,14 +10594,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text('公鑰 (Public Key)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                Text('公鑰 (Public Key) - 可選', style: TextStyle(color: Colors.white, fontSize: 12)),
                 const SizedBox(height: 4),
                 TextField(
                   controller: publicKeyController,
                   style: GoogleFonts.firaCode(color: Colors.white, fontSize: 11),
                   maxLines: 3,
                   decoration: InputDecoration(
-                    hintText: 'ssh-ed25519 AAAA... comment',
+                    hintText: 'ssh-ed25519 AAAA... comment (可選)',
                     hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 11),
                     enabledBorder: OutlineInputBorder(
                       borderSide: BorderSide(color: Colors.grey.shade600),
@@ -10083,43 +11091,52 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         ),
                         const SizedBox(height: 16),
 
-                        // 今日使用量概覽
-                        Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1E1E2E),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('今日 AI 使用量', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                              const SizedBox(height: 12),
-                              // 進度條
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: LinearProgressIndicator(
-                                  value: dailyPercent,
-                                  backgroundColor: Colors.grey.shade700,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    dailyPercent > 0.9 ? Colors.red : dailyPercent > 0.7 ? Colors.orange : Colors.cyan,
-                                  ),
-                                  minHeight: 8,
+                        // 目前可使用量
+                        Builder(builder: (context) {
+                          const maxTokens = 50000;
+                          final tokenPercent = (dailyTokens / maxTokens).clamp(0.0, 1.0);
+                          final remainPercent = 100 - (tokenPercent * 100).round();
+
+                          return Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E1E2E),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('目前可使用量', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                    Text(
+                                      '$remainPercent%',
+                                      style: TextStyle(
+                                        color: remainPercent < 10 ? Colors.red : remainPercent < 30 ? Colors.orange : Colors.cyan,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 18,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                              const SizedBox(height: 12),
-                              // 統計行
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  _buildUsageStat('已使用請求', '$dailyUsed 次'),
-                                  _buildUsageStat('剩餘請求', '$remainingRequests 次'),
-                                  _buildUsageStat('今日 Token', _formatTokens(dailyTokens)),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
+                                const SizedBox(height: 12),
+                                // 進度條 (顯示剩餘量)
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(
+                                    value: 1.0 - tokenPercent,
+                                    backgroundColor: Colors.grey.shade700,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      remainPercent < 10 ? Colors.red : remainPercent < 30 ? Colors.orange : Colors.cyan,
+                                    ),
+                                    minHeight: 8,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
                         const SizedBox(height: 16),
 
                         // 常用模型
@@ -11449,7 +12466,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   void _showAISettings() {
-    final promptController = TextEditingController(text: _aiService.systemPrompt);
     String selectedModel = _aiService.modelName;
 
     showDialog(
@@ -11548,32 +12564,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
                   const SizedBox(height: 20),
 
-                  // System Prompt
-                  Text('System Prompt', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: promptController,
-                    maxLines: 4,
-                    style: TextStyle(color: Colors.white, fontSize: 12),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: const Color(0xFF1E1E2E),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.grey.shade700),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.purple.shade400),
-                      ),
-                      hintText: '輸入自定義的 system prompt...',
-                      hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-                    ),
-                  ),
-
-                  const SizedBox(height: 20),
-
                   // AI Permission Level
                   Text('AI Agent 權限', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
@@ -11585,12 +12575,41 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     ),
                     child: Column(
                       children: [
+                        // No Permission
+                        RadioListTile<String>(
+                          value: 'none',
+                          groupValue: _aiPermissionLevel,
+                          onChanged: (value) async {
+                            setDialogState(() => _aiPermissionLevel = value!);
+                            setState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('ai_permission_level', value!);
+                          },
+                          title: Row(
+                            children: [
+                              Icon(Icons.block, size: 16, color: Colors.red.shade400),
+                              const SizedBox(width: 8),
+                              Text('無任何權限', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            ],
+                          ),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(left: 24),
+                            child: Text('禁止 AI 讀取終端內容，完全關閉 AI 功能', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
+                          ),
+                          activeColor: Colors.purple.shade400,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                          dense: true,
+                        ),
+                        Divider(height: 1, color: Colors.grey.shade800),
                         // Read Only
                         RadioListTile<String>(
                           value: 'readonly',
                           groupValue: _aiPermissionLevel,
-                          onChanged: (value) {
+                          onChanged: (value) async {
                             setDialogState(() => _aiPermissionLevel = value!);
+                            setState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('ai_permission_level', value!);
                           },
                           title: Row(
                             children: [
@@ -11601,7 +12620,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(left: 24),
-                            child: Text('AI 只能查看終端內容，無法執行操作', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
+                            child: Text('AI 只能查看終端內容並提供建議，無法執行任何指令', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
                           ),
                           activeColor: Colors.purple.shade400,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
@@ -11612,19 +12631,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         RadioListTile<String>(
                           value: 'approval',
                           groupValue: _aiPermissionLevel,
-                          onChanged: (value) {
+                          onChanged: (value) async {
                             setDialogState(() => _aiPermissionLevel = value!);
+                            setState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('ai_permission_level', value!);
                           },
                           title: Row(
                             children: [
-                              Icon(Icons.check_circle_outline, size: 16, color: Colors.white),
+                              Icon(Icons.check_circle_outline, size: 16, color: Colors.orange.shade400),
                               const SizedBox(width: 8),
                               Text('需要確認', style: TextStyle(color: Colors.white, fontSize: 13)),
                             ],
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(left: 24),
-                            child: Text('AI 可以建議指令，執行前需要您的確認', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
+                            child: Text('AI 可以執行指令，但每次都需要您的確認 (正式環境建議)', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
                           ),
                           activeColor: Colors.purple.shade400,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
@@ -11635,19 +12657,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         RadioListTile<String>(
                           value: 'full',
                           groupValue: _aiPermissionLevel,
-                          onChanged: (value) {
+                          onChanged: (value) async {
                             setDialogState(() => _aiPermissionLevel = value!);
+                            setState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('ai_permission_level', value!);
                           },
                           title: Row(
                             children: [
-                              Icon(Icons.flash_on, size: 16, color: Colors.white),
+                              Icon(Icons.flash_on, size: 16, color: Colors.green.shade400),
                               const SizedBox(width: 8),
                               Text('完整權限 (Agent)', style: TextStyle(color: Colors.white, fontSize: 13)),
                             ],
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(left: 24),
-                            child: Text('AI 可以直接執行非危險指令', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
+                            child: Text('AI 可以直接執行非危險指令，危險指令仍需確認', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
                           ),
                           activeColor: Colors.purple.shade400,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
@@ -11693,7 +12718,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
             onPressed: () async {
               // 保存設定
               await _aiService.setModel(selectedModel);
-              await _aiService.setSystemPrompt(promptController.text);
               // 重新載入設定確保同步
               await _aiService.loadSettingsFromBackend();
               if (mounted) {
@@ -12116,6 +13140,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   void _connectTo(Connection conn) async {
     _terminal.write('\r\n${t('connecting_to')} ${conn.name} (${conn.host}:${conn.port})...\r\n');
+    _terminal.write('[DEBUG] 類型: "${conn.type}", 用戶: ${conn.username}, 密碼: ${conn.password != null ? "有" : "無"}, SSH Key: ${conn.sshKeyId ?? "無"}\r\n');
     setState(() {
       _currentConnection = conn.name;
       _lastConnectedConnection = conn;
@@ -12146,6 +13171,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _connectionCancelled = false;
     try {
       _showOverlayToast('正在連接 MySQL...', Icons.sync);
+      _terminal.write('[MySQL] 連接 ${conn.host}:${conn.port} 用戶: ${conn.username}\r\n');
       await _dbService.connectMySQL(
         host: conn.host,
         port: conn.port,
@@ -12172,6 +13198,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       });
     } catch (e) {
       if (!_connectionCancelled) {
+        _terminal.write('\x1B[31m[MySQL 錯誤] $e\x1B[0m\r\n');
         _showOverlayToast('MySQL 連線失敗: ${_formatConnectionError(e)}', Icons.error, isSuccess: false);
       }
     } finally {
@@ -13085,6 +14112,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ),
           content: SizedBox(
             width: 400,
+            child: SingleChildScrollView(
             child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -13243,7 +14271,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ),
             ],
           ),
-          ),
+          ),  // SingleChildScrollView
+          ),  // SizedBox
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -14227,6 +15256,7 @@ class Connection {
   final String? password;
   final String? sshKeyId;
   final String type;
+  final int? serverId;  // Server-side ID for sync
 
   Connection({
     required this.name,
@@ -14236,6 +15266,7 @@ class Connection {
     this.password,
     this.sshKeyId,
     this.type = 'SSH',
+    this.serverId,
   });
 }
 

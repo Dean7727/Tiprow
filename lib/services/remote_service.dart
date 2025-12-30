@@ -17,6 +17,7 @@ class RemoteConnection {
   final int screenWidth;
   final int screenHeight;
   final bool fullscreen;
+  final bool useWebAccount; // Use Web Account to log in (Azure AD/Microsoft Account)
   final DateTime? lastConnected;
   final DateTime? createdAt;
 
@@ -34,6 +35,7 @@ class RemoteConnection {
     this.screenWidth = 1920,
     this.screenHeight = 1080,
     this.fullscreen = false,
+    this.useWebAccount = false,
     this.lastConnected,
     this.createdAt,
   });
@@ -53,6 +55,7 @@ class RemoteConnection {
       screenWidth: json['screen_width'] ?? 1920,
       screenHeight: json['screen_height'] ?? 1080,
       fullscreen: json['fullscreen'] ?? false,
+      useWebAccount: json['use_web_account'] ?? false,
       lastConnected: json['last_connected'] != null
           ? DateTime.parse(json['last_connected'])
           : null,
@@ -75,6 +78,7 @@ class RemoteConnection {
       'screen_width': screenWidth,
       'screen_height': screenHeight,
       'fullscreen': fullscreen,
+      'use_web_account': useWebAccount,
     };
   }
 }
@@ -226,6 +230,12 @@ class RemoteService {
       print('[RemoteService] Has password: ${connection.password != null && connection.password!.isNotEmpty}');
 
       // RDP 內容 - 使用標準 RDP 格式
+      final webAccountSettings = connection.useWebAccount
+          ? '''enablecredsspsupport:i:0
+enablerdsaadauth:i:1
+'''
+          : '';
+
       final rdpContent = '''full address:s:${connection.host}:${connection.port}
 username:s:${connection.username ?? ''}
 screen mode id:i:${connection.fullscreen ? 2 : 1}
@@ -236,7 +246,7 @@ domain:s:${connection.domain ?? ''}
 prompt for credentials:i:${connection.password != null && connection.password!.isNotEmpty ? 0 : 1}
 authentication level:i:2
 negotiate security layer:i:1
-''';
+$webAccountSettings''';
 
       await rdpFile.writeAsString(rdpContent);
       print('[RemoteService] RDP file created successfully');

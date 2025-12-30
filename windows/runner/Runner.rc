@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "termail" "\0"
+            VALUE "FileDescription", "Tiprow" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "termail" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2025 com.example. All rights reserved." "\0"
-            VALUE "OriginalFilename", "termail.exe" "\0"
-            VALUE "ProductName", "termail" "\0"
+            VALUE "InternalName", "Tiprow" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2025. All rights reserved." "\0"
+            VALUE "OriginalFilename", "tiprow.exe" "\0"
+            VALUE "ProductName", "Tiprow" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
