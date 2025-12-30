@@ -728,7 +728,7 @@ packages:
   xterm:
     dependency: "direct main"
     description:
-      path: "../xterm-fork"
+      path: "packages/xterm"
       relative: true
     source: path
     version: "4.0.0"

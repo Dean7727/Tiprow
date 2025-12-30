@@ -19,7 +19,7 @@ dependencies:
   provider: ^6.1.1
   # Terminal emulator (本地 fork 修復 Flutter 3.32+ viewId bug)
   xterm:
-    path: ../xterm-fork
+    path: packages/xterm
   # PTY for terminal
   flutter_pty: ^0.4.1
   # File paths
