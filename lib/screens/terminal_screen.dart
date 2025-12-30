@@ -1584,16 +1584,18 @@ class _TerminalScreenState extends State<TerminalScreen> {
           color: Color(g['colorValue'] ?? 0xFF4CAF50),
           connections: [], // 先清空，稍後會填充
         )).toList();
-        // 保存本地密碼以便後續使用
+        // 保存本地密碼以便後續使用 (確保 port 是字串格式)
         for (final g in decoded) {
           final connections = g['connections'] as List<dynamic>? ?? [];
           for (final c in connections) {
             if (c['password'] != null && c['password'].toString().isNotEmpty) {
-              final key = '${c['name']}:${c['host']}:${c['port']}';
+              final key = '${c['name']}:${c['host']}:${c['port'].toString()}';
               localPasswords[key] = c['password'];
+              debugPrint('[Password] 載入本地密碼: $key');
             }
           }
         }
+        debugPrint('[Password] 本地密碼總數: ${localPasswords.length}');
       } catch (e) {
         debugPrint('[Sync] Failed to parse local groups: $e');
       }
@@ -1616,8 +1618,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
           if (seen.contains(connName)) continue;
           seen.add(connName);
 
-          // 檢查是否已被刪除
-          final connKey = '${conn['name']}:${conn['host']}:${conn['port']}';
+          // 檢查是否已被刪除 (確保 port 是字串格式)
+          final connKey = '${conn['name']}:${conn['host']}:${conn['port'].toString()}';
+          debugPrint('[Sync] 檢查連線: $connKey, 已刪除列表: $_deletedConnectionKeys');
           if (_deletedConnectionKeys.contains(connKey)) {
             debugPrint('[Sync] 跳過已刪除的連線: $connKey');
             continue;
@@ -1652,12 +1655,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
           }
 
           groupMap.putIfAbsent(groupName, () => []);
-          // 如果伺服器密碼為空，使用本地密碼
-          final connName = conn['name'] ?? '';
+          // 如果伺服器密碼為空，使用本地密碼 (確保 port 是字串格式)
           final connHost = conn['host'] ?? '';
           final connPort = conn['port'] ?? 22;
-          final localPasswordKey = '$connName:$connHost:$connPort';
+          final localPasswordKey = '$connName:$connHost:${connPort.toString()}';
           String? password = conn['password'];
+          debugPrint('[Sync] 檢查密碼: $localPasswordKey, 伺服器密碼: ${password != null && password.isNotEmpty ? "有" : "無"}, 本地有密碼: ${localPasswords.containsKey(localPasswordKey)}');
           if ((password == null || password.isEmpty) && localPasswords.containsKey(localPasswordKey)) {
             password = localPasswords[localPasswordKey];
             debugPrint('[Sync] 使用本地密碼: $localPasswordKey');
@@ -1740,9 +1743,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         final List<dynamic> decoded = jsonDecode(connectionsJson);
         setState(() {
           _connectionGroups = decoded.map((g) {
-            // 過濾掉已刪除的連線
+            // 過濾掉已刪除的連線 (確保 port 是字串格式)
             final connections = (g['connections'] as List<dynamic>?)?.where((c) {
-              final connKey = '${c['name']}:${c['host']}:${c['port']}';
+              final connKey = '${c['name']}:${c['host']}:${c['port'].toString()}';
               final isDeleted = _deletedConnectionKeys.contains(connKey);
               if (isDeleted) {
                 debugPrint('[Local] 跳過已刪除的連線: $connKey');
@@ -2869,10 +2872,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ElevatedButton(
             onPressed: () async {
               // 記錄刪除的連線 key (即使伺服器刪除失敗也不會再顯示)
-              final connKey = '${conn.name}:${conn.host}:${conn.port}';
+              // 確保 port 是字串格式以保持一致性
+              final connKey = '${conn.name}:${conn.host}:${conn.port.toString()}';
               _deletedConnectionKeys.add(connKey);
               await _saveDeletedConnectionKeys();
-              debugPrint('[Delete] 已記錄刪除: $connKey');
+              debugPrint('[Delete] 已記錄刪除: $connKey, 目前已刪除列表: $_deletedConnectionKeys');
 
               // 從伺服器刪除
               debugPrint('[Delete] 刪除連線: ${conn.name}, serverId: ${conn.serverId}');
@@ -7733,51 +7737,35 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                   childWhenDragging: Opacity(
                     opacity: 0.3,
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 44, right: 8, top: 6, bottom: 6),
-                      child: Row(
-                        children: [
-                          Icon(_getConnectionTypeIcon(conn.type), size: 14, color: _getConnectionTypeColor(conn.type)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(conn.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
-                          ),
-                        ],
-                      ),
+                    child: ListTile(
+                      dense: true,
+                      visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
+                      contentPadding: const EdgeInsets.only(left: 8, right: 8),
+                      leading: Icon(_getConnectionTypeIcon(conn.type), size: 14, color: _getConnectionTypeColor(conn.type)),
+                      minLeadingWidth: 14,
+                      title: Text(conn.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
                     ),
                   ),
-                  child: InkWell(
-                    onTap: () => _connectTo(conn),
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 44, right: 8, top: 6, bottom: 6),
-                      child: Row(
-                        children: [
-                          Icon(
-                            _getConnectionTypeIcon(conn.type),
-                            size: 14,
-                            color: _getConnectionTypeColor(conn.type),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  conn.name,
-                                  style: const TextStyle(color: Colors.white, fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  conn.type,
-                                  style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                  child: ListTile(
+                    dense: true,
+                    visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
+                    contentPadding: const EdgeInsets.only(left: 8, right: 8),
+                    leading: Icon(
+                      _getConnectionTypeIcon(conn.type),
+                      size: 14,
+                      color: _getConnectionTypeColor(conn.type),
                     ),
+                    minLeadingWidth: 14,
+                    title: Text(
+                      conn.name,
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      conn.type,
+                      style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
+                    ),
+                    onTap: () => _connectTo(conn),
                   ),
                 );
               }).toList(),
@@ -10692,6 +10680,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             child: const Text('匯入'),
           ),
         ],
+      ),
       ),
     );
   }
