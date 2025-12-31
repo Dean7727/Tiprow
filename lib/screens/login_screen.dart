@@ -141,6 +141,27 @@ class _LoginScreenState extends State<LoginScreen> {
             _syncService.setAuthToken(token);
             _aiService.setAuthToken(token);
 
+            // 註冊 session (單一登入限制)
+            final sessionResult = await _syncService.registerSession();
+            if (sessionResult != null && sessionResult['code'] == 'ANOTHER_DEVICE') {
+              // 有其他裝置登入，詢問是否踢掉
+              if (mounted) {
+                final forceLogin = await _showOtherDeviceDialog(
+                  sessionResult['existing_device'] ?? 'Unknown Device'
+                );
+                if (forceLogin == true) {
+                  await _syncService.forceSession();
+                } else {
+                  setState(() {
+                    _isLoading = false;
+                    _errorMessage = null;
+                    _statusMessage = null;
+                  });
+                  return;
+                }
+              }
+            }
+
             if (mounted) {
               Navigator.of(context).pushReplacement(
                 MaterialPageRoute(
@@ -177,6 +198,67 @@ class _LoginScreenState extends State<LoginScreen> {
         _statusMessage = null;
       });
     }
+  }
+
+  Future<bool?> _showOtherDeviceDialog(String deviceName) {
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF2A2A3E),
+        title: Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.orange.shade400),
+            const SizedBox(width: 12),
+            Text('其他裝置已登入', style: GoogleFonts.notoSansTc(color: Colors.white)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '您的帳號目前已在以下裝置登入：',
+              style: TextStyle(color: Colors.grey.shade400),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1E2E),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.computer, color: Colors.blue.shade400),
+                  const SizedBox(width: 12),
+                  Text(deviceName, style: const TextStyle(color: Colors.white)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              '是否要登出該裝置並在此裝置登入？',
+              style: TextStyle(color: Colors.grey.shade400),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text('取消', style: TextStyle(color: Colors.grey.shade400)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.blue.shade600,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('登入此裝置'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override

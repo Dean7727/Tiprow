@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
 import 'encryption_service.dart';
 
@@ -245,5 +248,92 @@ class SyncService {
         type: conn['type'] ?? 'SSH',
       );
     }
+  }
+
+  // ==================== Session Management ====================
+
+  /// 產生裝置 ID
+  String _generateDeviceId() {
+    final random = Random.secure();
+    final bytes = List.generate(16, (_) => random.nextInt(256));
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  /// 取得或建立裝置 ID
+  Future<String> _getDeviceId() async {
+    final prefs = await SharedPreferences.getInstance();
+    var deviceId = prefs.getString('device_id');
+    if (deviceId == null) {
+      deviceId = _generateDeviceId();
+      await prefs.setString('device_id', deviceId);
+    }
+    return deviceId;
+  }
+
+  /// 取得裝置名稱
+  String _getDeviceName() {
+    if (Platform.isWindows) return 'Windows Desktop';
+    if (Platform.isMacOS) return 'macOS Desktop';
+    if (Platform.isLinux) return 'Linux Desktop';
+    return 'Unknown Device';
+  }
+
+  /// 註冊 session (登入後呼叫)
+  /// 返回: null=成功, Map=有其他裝置登入
+  Future<Map<String, dynamic>?> registerSession() async {
+    if (_authToken == null) return null;
+
+    try {
+      final deviceId = await _getDeviceId();
+      final deviceName = _getDeviceName();
+
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/sync/session'),
+        headers: ApiConfig.authHeaders(_authToken!),
+        body: jsonEncode({
+          'device_id': deviceId,
+          'device_name': deviceName,
+        }),
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['success'] == true) {
+          return null; // 成功
+        } else if (data['code'] == 'ANOTHER_DEVICE') {
+          return data; // 有其他裝置登入
+        }
+      }
+    } catch (e) {
+      print('[SyncService] Error registering session: $e');
+    }
+    return null;
+  }
+
+  /// 強制登入 (踢掉其他裝置)
+  Future<bool> forceSession() async {
+    if (_authToken == null) return false;
+
+    try {
+      final deviceId = await _getDeviceId();
+      final deviceName = _getDeviceName();
+
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/sync/session/force'),
+        headers: ApiConfig.authHeaders(_authToken!),
+        body: jsonEncode({
+          'device_id': deviceId,
+          'device_name': deviceName,
+        }),
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return data['success'] == true;
+      }
+    } catch (e) {
+      print('[SyncService] Error forcing session: $e');
+    }
+    return false;
   }
 }
