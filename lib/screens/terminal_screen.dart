@@ -103,6 +103,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // Flag to indicate intentional shell stop (for SSH connection)
   bool _intentionalShellStop = false;
 
+  // Update check
+  static const String _currentVersion = '1.0.0';
+  String? _latestVersion;
+  String? _updateUrl;
+  bool _hasUpdate = false;
+
   // SSH client
   SSHClient? _sshClient;
   SSHSession? _sshSession;
@@ -1269,6 +1275,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _loadSettings();
     _loadShortcuts();
     _checkTrialReminder();
+    _checkForUpdates();
     _initAI();
     _startShellForTab(_terminalTabs[0]);
 
@@ -1958,6 +1965,60 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
+  /// 檢查是否有新版本
+  Future<void> _checkForUpdates() async {
+    try {
+      final response = await http.get(
+        Uri.parse('https://api.github.com/repos/Dean7727/Tiprow/releases/latest'),
+        headers: {'Accept': 'application/vnd.github.v3+json'},
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final tagName = data['tag_name'] as String? ?? '';
+        final latestVersion = tagName.replaceAll('v', '');
+
+        if (_isNewerVersion(latestVersion, _currentVersion)) {
+          // 找到對應平台的下載連結
+          String? downloadUrl;
+          final assets = data['assets'] as List<dynamic>? ?? [];
+          for (final asset in assets) {
+            final name = (asset['name'] as String? ?? '').toLowerCase();
+            if (Platform.isWindows && name.contains('windows')) {
+              downloadUrl = asset['browser_download_url'];
+              break;
+            } else if (Platform.isMacOS && name.contains('macos')) {
+              downloadUrl = asset['browser_download_url'];
+              break;
+            }
+          }
+
+          setState(() {
+            _hasUpdate = true;
+            _latestVersion = latestVersion;
+            _updateUrl = downloadUrl ?? data['html_url'];
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('[Update] Check failed: $e');
+    }
+  }
+
+  /// 比較版本號
+  bool _isNewerVersion(String latest, String current) {
+    final latestParts = latest.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final currentParts = current.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+
+    for (int i = 0; i < 3; i++) {
+      final l = i < latestParts.length ? latestParts[i] : 0;
+      final c = i < currentParts.length ? currentParts[i] : 0;
+      if (l > c) return true;
+      if (l < c) return false;
+    }
+    return false;
+  }
+
   Process? _shellProcess;
 
   Future<void> _startShell() async {
@@ -2473,6 +2534,57 @@ class _TerminalScreenState extends State<TerminalScreen> {
           // Trial Reminder Popup
           if (_showTrialReminder && widget.user.isTrial)
             _buildTrialReminder(),
+
+          // Update Available Notification
+          if (_hasUpdate)
+            Positioned(
+              top: 50,
+              right: 16,
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2A2A3E),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange, width: 1),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.3),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.new_releases, color: Colors.orange, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        '有新版本 v$_latestVersion 可用',
+                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                      ),
+                      const SizedBox(width: 12),
+                      TextButton(
+                        onPressed: () => _checkUpdates(),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          minimumSize: Size.zero,
+                        ),
+                        child: const Text('查看', style: TextStyle(color: Colors.blue, fontSize: 13)),
+                      ),
+                      IconButton(
+                        onPressed: () => setState(() => _hasUpdate = false),
+                        icon: const Icon(Icons.close, size: 16, color: Colors.grey),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     ),
@@ -11322,37 +11434,87 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  void _checkUpdates() {
+  void _checkUpdates() async {
+    // 先顯示檢查中
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (context) => AlertDialog(
         backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.system_update, color: Colors.white),
-            const SizedBox(width: 12),
-            Text(t('check_updates'), style: const TextStyle(color: Colors.white)),
-          ],
-        ),
-        content: Column(
+        content: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.check_circle, color: Colors.white, size: 48),
-            const SizedBox(height: 16),
-            Text(
-              '目前已是最新版本 v1.0.0',
-              style: TextStyle(color: Colors.white),
+            const CircularProgressIndicator(color: Colors.white),
+            const SizedBox(width: 16),
+            Text('正在檢查更新...', style: TextStyle(color: Colors.white)),
+          ],
+        ),
+      ),
+    );
+
+    // 重新檢查更新
+    await _checkForUpdates();
+
+    // 關閉檢查中對話框
+    if (mounted) Navigator.pop(context);
+
+    // 顯示結果
+    if (mounted) {
+      showDialog(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Row(
+            children: [
+              Icon(Icons.system_update, color: Colors.white),
+              const SizedBox(width: 12),
+              Text(t('check_updates'), style: const TextStyle(color: Colors.white)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _hasUpdate ? Icons.new_releases : Icons.check_circle,
+                color: _hasUpdate ? Colors.orange : Colors.green,
+                size: 48,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _hasUpdate
+                    ? '發現新版本 v$_latestVersion！'
+                    : '目前已是最新版本 v$_currentVersion',
+                style: TextStyle(color: Colors.white, fontSize: 16),
+              ),
+              if (_hasUpdate) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '目前版本: v$_currentVersion',
+                  style: TextStyle(color: Colors.grey, fontSize: 14),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            if (_hasUpdate && _updateUrl != null)
+              TextButton(
+                onPressed: () async {
+                  Navigator.pop(context);
+                  final uri = Uri.parse(_updateUrl!);
+                  if (await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  }
+                },
+                child: Text('下載更新', style: TextStyle(color: Colors.blue)),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('close'), style: TextStyle(color: Colors.white)),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('close'), style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
+      );
+    }
   }
 
   void _upgradeMembership() async {
