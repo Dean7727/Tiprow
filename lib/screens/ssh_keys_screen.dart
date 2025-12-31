@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:convert';
 import '../models/user.dart';
+import '../services/sync_service.dart';
 
 class SSHKeysScreen extends StatefulWidget {
   final User user;
@@ -19,6 +20,8 @@ class SSHKeysScreen extends StatefulWidget {
 class _SSHKeysScreenState extends State<SSHKeysScreen> {
   List<SSHKey> _sshKeys = [];
   bool _isGenerating = false;
+  bool _isLoading = true;
+  final _syncService = SyncService();
 
   @override
   void initState() {
@@ -27,6 +30,31 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
   }
 
   Future<void> _loadSSHKeys() async {
+    setState(() => _isLoading = true);
+
+    // 先從伺服器載入
+    try {
+      final serverKeys = await _syncService.getSSHKeys();
+      if (serverKeys.isNotEmpty) {
+        setState(() {
+          _sshKeys = serverKeys.map((e) => SSHKey.fromServerJson(e)).toList();
+        });
+        // 同步到本地
+        await _saveSSHKeysLocally();
+      } else {
+        // 伺服器沒有，從本地載入
+        await _loadSSHKeysLocally();
+      }
+    } catch (e) {
+      print('[SSHKeysScreen] Error loading from server: $e');
+      // 伺服器失敗，從本地載入
+      await _loadSSHKeysLocally();
+    }
+
+    setState(() => _isLoading = false);
+  }
+
+  Future<void> _loadSSHKeysLocally() async {
     final prefs = await SharedPreferences.getInstance();
     final keysJson = prefs.getString('ssh_keys');
     if (keysJson != null) {
@@ -37,10 +65,25 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
     }
   }
 
-  Future<void> _saveSSHKeys() async {
+  Future<void> _saveSSHKeysLocally() async {
     final prefs = await SharedPreferences.getInstance();
     final keysJson = jsonEncode(_sshKeys.map((e) => e.toJson()).toList());
     await prefs.setString('ssh_keys', keysJson);
+  }
+
+  Future<void> _saveSSHKeyToServer(SSHKey key, String privateKeyContent) async {
+    try {
+      await _syncService.saveSSHKey(
+        name: key.name,
+        keyType: key.type,
+        publicKey: key.publicKey,
+        privateKey: privateKeyContent,
+        hasPassphrase: key.hasPassphrase,
+      );
+      print('[SSHKeysScreen] Key synced to server: ${key.name}');
+    } catch (e) {
+      print('[SSHKeysScreen] Error syncing key to server: $e');
+    }
   }
 
   void _showGenerateKeyDialog() {
@@ -225,6 +268,7 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
           type: type,
           privateKeyPath: keyPath,
           publicKey: publicKey,
+          privateKey: privateKey,
           hasPassphrase: passphrase.isNotEmpty,
           createdAt: DateTime.now(),
         );
@@ -232,7 +276,10 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
         setState(() {
           _sshKeys.add(sshKey);
         });
-        await _saveSSHKeys();
+        await _saveSSHKeysLocally();
+
+        // 同步到伺服器
+        await _saveSSHKeyToServer(sshKey, privateKey);
 
         return sshKey;
       } else {
@@ -470,39 +517,62 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
 }
 
 class SSHKey {
+  final int? serverId;
   final String name;
   final String type;
   final String privateKeyPath;
   final String publicKey;
+  final String? privateKey;
   final bool hasPassphrase;
   final DateTime createdAt;
 
   SSHKey({
+    this.serverId,
     required this.name,
     required this.type,
     required this.privateKeyPath,
     required this.publicKey,
+    this.privateKey,
     required this.hasPassphrase,
     required this.createdAt,
   });
 
   factory SSHKey.fromJson(Map<String, dynamic> json) {
     return SSHKey(
+      serverId: json['serverId'],
       name: json['name'],
       type: json['type'] ?? 'ed25519',
       privateKeyPath: json['privateKeyPath'] ?? '',
       publicKey: json['publicKey'] ?? '',
+      privateKey: json['privateKey'],
       hasPassphrase: json['hasPassphrase'] ?? false,
       createdAt: DateTime.parse(json['createdAt']),
     );
   }
 
+  factory SSHKey.fromServerJson(Map<String, dynamic> json) {
+    return SSHKey(
+      serverId: json['id'],
+      name: json['name'] ?? 'Unknown',
+      type: json['type'] ?? 'ed25519',
+      privateKeyPath: '', // 從伺服器載入的金鑰沒有本地路徑
+      publicKey: json['publicKey'] ?? '',
+      privateKey: json['privateKey'],
+      hasPassphrase: json['hasPassphrase'] ?? false,
+      createdAt: json['createdAt'] != null
+          ? DateTime.parse(json['createdAt'])
+          : DateTime.now(),
+    );
+  }
+
   Map<String, dynamic> toJson() {
     return {
+      'serverId': serverId,
       'name': name,
       'type': type,
       'privateKeyPath': privateKeyPath,
       'publicKey': publicKey,
+      'privateKey': privateKey,
       'hasPassphrase': hasPassphrase,
       'createdAt': createdAt.toIso8601String(),
     };
