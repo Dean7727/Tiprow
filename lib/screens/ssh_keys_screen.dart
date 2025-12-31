@@ -32,26 +32,54 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
   Future<void> _loadSSHKeys() async {
     setState(() => _isLoading = true);
 
-    // 先從伺服器載入
+    final List<SSHKey> mergedKeys = [];
+    final Set<String> keyNames = {};
+
+    // 1. 先從伺服器載入
     try {
       final serverKeys = await _syncService.getSSHKeys();
-      if (serverKeys.isNotEmpty) {
-        setState(() {
-          _sshKeys = serverKeys.map((e) => SSHKey.fromServerJson(e)).toList();
-        });
-        // 同步到本地
-        await _saveSSHKeysLocally();
-      } else {
-        // 伺服器沒有，從本地載入
-        await _loadSSHKeysLocally();
+      for (var keyData in serverKeys) {
+        final key = SSHKey.fromServerJson(keyData);
+        mergedKeys.add(key);
+        keyNames.add(key.name);
       }
+      print('[SSHKeysScreen] Loaded ${serverKeys.length} keys from server');
     } catch (e) {
       print('[SSHKeysScreen] Error loading from server: $e');
-      // 伺服器失敗，從本地載入
-      await _loadSSHKeysLocally();
     }
 
-    setState(() => _isLoading = false);
+    // 2. 從本地載入，並合併 (避免重複)
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keysJson = prefs.getString('ssh_keys');
+      if (keysJson != null) {
+        final List<dynamic> decoded = jsonDecode(keysJson);
+        for (var keyData in decoded) {
+          final localKey = SSHKey.fromJson(keyData);
+          if (!keyNames.contains(localKey.name)) {
+            // 本地有但伺服器沒有，加入並上傳到伺服器
+            mergedKeys.add(localKey);
+            keyNames.add(localKey.name);
+
+            // 上傳到伺服器
+            if (localKey.privateKey != null && localKey.privateKey!.isNotEmpty) {
+              await _saveSSHKeyToServer(localKey, localKey.privateKey!);
+              print('[SSHKeysScreen] Uploaded local key to server: ${localKey.name}');
+            }
+          }
+        }
+      }
+    } catch (e) {
+      print('[SSHKeysScreen] Error loading local keys: $e');
+    }
+
+    setState(() {
+      _sshKeys = mergedKeys;
+      _isLoading = false;
+    });
+
+    // 3. 儲存合併後的結果到本地
+    await _saveSSHKeysLocally();
   }
 
   Future<void> _loadSSHKeysLocally() async {
