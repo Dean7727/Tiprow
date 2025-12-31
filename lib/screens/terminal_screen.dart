@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
+import 'package:archive/archive.dart';
 import '../models/user.dart';
 import '../config/api_config.dart';
 import '../services/auth_service.dart';
@@ -11498,14 +11499,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
           actions: [
             if (_hasUpdate && _updateUrl != null)
               TextButton(
-                onPressed: () async {
+                onPressed: () {
                   Navigator.pop(context);
-                  final uri = Uri.parse(_updateUrl!);
-                  if (await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
+                  _downloadAndInstallUpdate();
                 },
-                child: Text('下載更新', style: TextStyle(color: Colors.blue)),
+                child: Text('立即更新', style: TextStyle(color: Colors.blue)),
               ),
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -11514,6 +11512,135 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ],
         ),
       );
+    }
+  }
+
+  /// 下載並安裝更新
+  Future<void> _downloadAndInstallUpdate() async {
+    if (_updateUrl == null) return;
+
+    // 顯示下載進度對話框
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            backgroundColor: const Color(0xFF2A2A3E),
+            title: Row(
+              children: [
+                const Icon(Icons.download, color: Colors.white),
+                const SizedBox(width: 12),
+                const Text('下載更新', style: TextStyle(color: Colors.white)),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(color: Colors.blue),
+                const SizedBox(height: 16),
+                const Text('正在下載更新檔案...', style: TextStyle(color: Colors.white)),
+                const SizedBox(height: 8),
+                Text('請稍候，下載完成後將自動安裝', style: TextStyle(color: Colors.grey, fontSize: 12)),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    try {
+      // 取得暫存目錄
+      final tempDir = await getTemporaryDirectory();
+      final downloadPath = '${tempDir.path}/tiprow_update.zip';
+      final extractPath = '${tempDir.path}/tiprow_update';
+
+      // 下載檔案
+      final response = await http.get(Uri.parse(_updateUrl!));
+      if (response.statusCode == 200) {
+        final file = File(downloadPath);
+        await file.writeAsBytes(response.bodyBytes);
+
+        // 解壓縮
+        final bytes = await file.readAsBytes();
+        final archive = ZipDecoder().decodeBytes(bytes);
+
+        // 清理舊的解壓目錄
+        final extractDir = Directory(extractPath);
+        if (await extractDir.exists()) {
+          await extractDir.delete(recursive: true);
+        }
+        await extractDir.create(recursive: true);
+
+        // 解壓所有檔案
+        for (final file in archive) {
+          final filename = '$extractPath/${file.name}';
+          if (file.isFile) {
+            final outFile = File(filename);
+            await outFile.create(recursive: true);
+            await outFile.writeAsBytes(file.content as List<int>);
+          } else {
+            await Directory(filename).create(recursive: true);
+          }
+        }
+
+        // 取得目前程式路徑
+        final exePath = Platform.resolvedExecutable;
+        final appDir = File(exePath).parent.path;
+
+        // 建立更新腳本
+        final updaterPath = '${tempDir.path}/tiprow_updater.bat';
+        final updaterScript = '''
+@echo off
+echo Waiting for Tiprow to close...
+timeout /t 2 /nobreak >nul
+echo Updating Tiprow...
+xcopy /E /Y /I "$extractPath\\Release\\*" "$appDir\\"
+echo Update complete! Starting Tiprow...
+start "" "$exePath"
+del "%~f0"
+''';
+        await File(updaterPath).writeAsString(updaterScript);
+
+        // 關閉對話框
+        if (mounted) Navigator.pop(context);
+
+        // 顯示確認訊息
+        if (mounted) {
+          showDialog(
+            context: context,
+            builder: (context) => AlertDialog(
+              backgroundColor: const Color(0xFF2A2A3E),
+              title: const Text('準備更新', style: TextStyle(color: Colors.white)),
+              content: const Text('更新檔案已下載完成。\n點擊「立即更新」後程式將重新啟動。', style: TextStyle(color: Colors.white)),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消', style: TextStyle(color: Colors.grey)),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    Navigator.pop(context);
+                    // 執行更新腳本並退出
+                    await Process.start('cmd', ['/c', updaterPath], mode: ProcessStartMode.detached);
+                    exit(0);
+                  },
+                  child: const Text('立即更新', style: TextStyle(color: Colors.blue)),
+                ),
+              ],
+            ),
+          );
+        }
+      } else {
+        throw Exception('下載失敗: ${response.statusCode}');
+      }
+    } catch (e) {
+      if (mounted) Navigator.pop(context);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('更新失敗: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 

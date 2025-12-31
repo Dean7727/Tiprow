@@ -47,6 +47,34 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  msix: ^3.16.7
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  windows:
+    generate: true
+    icon_size: 256
+  macos:
+    generate: true
+  web:
+    generate: true
+  image_path: "assets/logo.png"
+  adaptive_icon_background: "#1E1E2E"
+  adaptive_icon_foreground: "assets/logo.png"
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo.png
+    - assets/font.png
+
+msix_config:
+  display_name: Tiprow
+  publisher_display_name: TechGenius Labs
+  identity_name: com.techgeniuslabs.tiprow
+  msix_version: 1.0.0.0
+  logo_path: windows/runner/resources/app_icon.ico
+  capabilities: internetClient
+  install_certificate: false

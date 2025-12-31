@@ -192,19 +192,15 @@ class _LoginScreenState extends State<LoginScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 // Logo
-                Icon(
-                  Icons.terminal,
-                  size: 80,
-                  color: Colors.blue.shade400,
+                Image.asset(
+                  'assets/logo.png',
+                  width: 80,
+                  height: 80,
                 ),
                 const SizedBox(height: 16),
-                Text(
-                  'Tiprow',
-                  style: GoogleFonts.firaCode(
-                    fontSize: 32,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
+                Image.asset(
+                  'assets/font.png',
+                  height: 40,
                 ),
                 const SizedBox(height: 8),
                 Text(
