@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user.dart';
 import '../services/auth_service.dart';
 import '../services/localization_service.dart';
+import '../config/api_config.dart';
 import 'login_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -24,10 +27,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _copyOnSelect = true;
   String _shellPath = 'powershell.exe';
 
+  // Login History
+  List<Map<String, dynamic>> _loginHistory = [];
+  bool _isLoadingHistory = false;
+
   @override
   void initState() {
     super.initState();
     _loadSettings();
+    _loadLoginHistory();
+  }
+
+  Future<void> _loadLoginHistory() async {
+    setState(() => _isLoadingHistory = true);
+
+    try {
+      final token = await _authService.getToken();
+      if (token == null) return;
+
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/user/login-history?limit=10'),
+        headers: ApiConfig.authHeaders(token),
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['success'] == true) {
+          setState(() {
+            _loginHistory = List<Map<String, dynamic>>.from(data['history'] ?? []);
+          });
+        }
+      }
+    } catch (e) {
+      print('[Settings] Error loading login history: $e');
+    }
+
+    setState(() => _isLoadingHistory = false);
   }
 
   Future<void> _loadSettings() async {
@@ -134,6 +169,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _saveSettings();
                 },
               ),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
+          // Login History Section
+          _buildSection(
+            '登入紀錄',
+            [
+              if (_isLoadingHistory)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_loginHistory.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    '尚無登入紀錄',
+                    style: TextStyle(color: Colors.grey.shade500),
+                  ),
+                )
+              else
+                ..._loginHistory.map((record) => _buildLoginHistoryTile(record)),
             ],
           ),
 
@@ -251,5 +310,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
       activeColor: Colors.blue.shade400,
       onChanged: onChanged,
     );
+  }
+
+  Widget _buildLoginHistoryTile(Map<String, dynamic> record) {
+    final ip = record['ip'] ?? 'Unknown';
+    final city = record['city'] ?? 'Unknown';
+    final country = record['country'] ?? 'Unknown';
+    final deviceType = record['deviceType'] ?? 'Unknown';
+    final os = record['os'] ?? 'Unknown';
+    final browser = record['browser'] ?? 'Unknown';
+    final loginAt = record['loginAt'] != null
+        ? DateTime.parse(record['loginAt']).toLocal()
+        : null;
+
+    // 選擇圖示
+    IconData icon;
+    if (deviceType == 'Mobile') {
+      icon = Icons.phone_android;
+    } else if (deviceType == 'Tablet') {
+      icon = Icons.tablet;
+    } else {
+      icon = Icons.computer;
+    }
+
+    return ListTile(
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: Colors.blue.withOpacity(0.1),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Icon(icon, color: Colors.blue.shade400, size: 20),
+      ),
+      title: Text(
+        '$city, $country',
+        style: const TextStyle(color: Colors.white, fontSize: 13),
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '$os • $browser',
+            style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
+          ),
+          Text(
+            'IP: $ip',
+            style: TextStyle(color: Colors.grey.shade600, fontSize: 10),
+          ),
+        ],
+      ),
+      trailing: loginAt != null
+          ? Text(
+              _formatLoginTime(loginAt),
+              style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
+            )
+          : null,
+      isThreeLine: true,
+    );
+  }
+
+  String _formatLoginTime(DateTime time) {
+    final now = DateTime.now();
+    final diff = now.difference(time);
+
+    if (diff.inMinutes < 1) {
+      return '剛剛';
+    } else if (diff.inMinutes < 60) {
+      return '${diff.inMinutes} 分鐘前';
+    } else if (diff.inHours < 24) {
+      return '${diff.inHours} 小時前';
+    } else if (diff.inDays < 7) {
+      return '${diff.inDays} 天前';
+    } else {
+      return '${time.month}/${time.day} ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+    }
   }
 }
