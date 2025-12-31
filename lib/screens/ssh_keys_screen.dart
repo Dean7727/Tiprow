@@ -388,18 +388,25 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
             onPressed: () async {
               // Delete key files
               try {
-                final privateKeyFile = File(key.privateKeyPath);
-                final publicKeyFile = File('${key.privateKeyPath}.pub');
-                if (await privateKeyFile.exists()) await privateKeyFile.delete();
-                if (await publicKeyFile.exists()) await publicKeyFile.delete();
+                if (key.privateKeyPath.isNotEmpty) {
+                  final privateKeyFile = File(key.privateKeyPath);
+                  final publicKeyFile = File('${key.privateKeyPath}.pub');
+                  if (await privateKeyFile.exists()) await privateKeyFile.delete();
+                  if (await publicKeyFile.exists()) await publicKeyFile.delete();
+                }
               } catch (e) {
                 // Ignore file deletion errors
+              }
+
+              // 從伺服器刪除
+              if (key.serverId != null) {
+                await _syncService.deleteSSHKey(key.serverId!);
               }
 
               setState(() {
                 _sshKeys.removeAt(index);
               });
-              await _saveSSHKeys();
+              await _saveSSHKeysLocally();
               Navigator.pop(context);
             },
             style: ElevatedButton.styleFrom(
