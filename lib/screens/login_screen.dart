@@ -110,22 +110,21 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      // 啟動本地伺服器
-      final localServer = LocalAuthServer();
+      // 建立輪詢器
+      final authPoller = LocalAuthServer();
 
       setState(() => _statusMessage = 'Waiting for browser login...');
 
-      // 開啟瀏覽器到 OAuth 頁面（帶上 callback URL）
-      final callbackUrl = Uri.encodeComponent(LocalAuthServer.callbackUrl);
+      // 開啟瀏覽器到 OAuth 頁面（帶上 session_id）
       final authUrl = Uri.parse(
-        '${ApiConfig.baseUrl}/auth/$provider?callback=$callbackUrl'
+        '${ApiConfig.baseUrl}/auth/$provider?session_id=${authPoller.sessionId}'
       );
 
       if (await canLaunchUrl(authUrl)) {
         await launchUrl(authUrl, mode: LaunchMode.externalApplication);
 
-        // 等待本地伺服器接收 token
-        final token = await localServer.startAndWaitForToken();
+        // 輪詢伺服器等待 token
+        final token = await authPoller.startAndWaitForToken();
         print('[LoginScreen] Received token: ${token?.substring(0, 20) ?? "null"}...');
 
         if (token != null && token.isNotEmpty) {

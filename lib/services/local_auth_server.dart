@@ -1,90 +1,60 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:convert';
+import 'dart:math';
+import 'package:http/http.dart' as http;
+import '../config/api_config.dart';
 
 class LocalAuthServer {
-  HttpServer? _server;
-  final Completer<String?> _tokenCompleter = Completer<String?>();
+  final String _sessionId = _generateSessionId();
 
-  /// 啟動本地伺服器等待 OAuth 回調
+  static String _generateSessionId() {
+    final random = Random.secure();
+    final bytes = List.generate(16, (_) => random.nextInt(256));
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  bool _cancelled = false;
+
+  /// 獲取 session ID
+  String get sessionId => _sessionId;
+
+  /// 輪詢伺服器等待 OAuth token
   Future<String?> startAndWaitForToken() async {
-    try {
-      // 啟動本地伺服器
-      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 9876);
-      print('[LocalAuthServer] Started on port 9876');
+    print('[OAuthPoller] Started polling with session: $_sessionId');
 
-      // 設定 30 秒超時
-      Timer(const Duration(seconds: 120), () {
-        if (!_tokenCompleter.isCompleted) {
-          _tokenCompleter.complete(null);
-          stop();
-        }
-      });
+    // 輪詢 120 秒，每 2 秒檢查一次
+    const maxAttempts = 60;
+    const pollInterval = Duration(seconds: 2);
 
-      // 監聽請求
-      _server!.listen((HttpRequest request) async {
-        if (request.uri.path == '/callback') {
-          final token = request.uri.queryParameters['token'];
+    for (int i = 0; i < maxAttempts && !_cancelled; i++) {
+      try {
+        final response = await http.get(
+          Uri.parse('${ApiConfig.baseUrl}${ApiConfig.oauthToken}?session_id=$_sessionId'),
+          headers: ApiConfig.headers,
+        ).timeout(const Duration(seconds: 5));
 
-          // 回傳成功頁面給瀏覽器
-          request.response
-            ..statusCode = HttpStatus.ok
-            ..headers.contentType = ContentType.html
-            ..write('''
-<!DOCTYPE html>
-<html>
-<head>
-  <title>Login Success</title>
-  <style>
-    body {
-      font-family: Arial;
-      background: #1E1E2E;
-      color: white;
-      text-align: center;
-      padding-top: 100px;
-    }
-    .success { color: #50FA7B; font-size: 48px; }
-  </style>
-</head>
-<body>
-  <div class="success">✓</div>
-  <h1>Login Successful!</h1>
-  <p>You can close this window and return to Tiprow.</p>
-  <script>setTimeout(() => window.close(), 2000);</script>
-</body>
-</html>
-''');
-          await request.response.close();
-
-          // 回傳 token
-          if (!_tokenCompleter.isCompleted) {
-            _tokenCompleter.complete(token);
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          if (data['token'] != null && data['token'].toString().isNotEmpty) {
+            print('[OAuthPoller] Token received');
+            return data['token'];
           }
-          stop();
-        } else {
-          request.response
-            ..statusCode = HttpStatus.notFound
-            ..write('Not Found');
-          await request.response.close();
         }
-      });
-
-      return await _tokenCompleter.future;
-    } catch (e) {
-      print('[LocalAuthServer] Error: $e');
-      if (!_tokenCompleter.isCompleted) {
-        _tokenCompleter.complete(null);
+        // 繼續輪詢
+      } catch (e) {
+        print('[OAuthPoller] Poll error: $e');
       }
-      return null;
+
+      await Future.delayed(pollInterval);
     }
+
+    print('[OAuthPoller] Timeout or cancelled');
+    return null;
   }
 
-  /// 停止伺服器
+  /// 取消輪詢
   void stop() {
-    _server?.close(force: true);
-    _server = null;
-    print('[LocalAuthServer] Stopped');
+    _cancelled = true;
+    print('[OAuthPoller] Stopped');
   }
-
-  /// 獲取回調 URL
-  static String get callbackUrl => 'http://localhost:9876/callback';
 }

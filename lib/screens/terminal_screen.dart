@@ -100,6 +100,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // PTY mode flag (false = Process mode, needs manual echo)
   bool _isPtyMode = false;
 
+  // Flag to indicate intentional shell stop (for SSH connection)
+  bool _intentionalShellStop = false;
+
   // SSH client
   SSHClient? _sshClient;
   SSHSession? _sshSession;
@@ -625,6 +628,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
   List<AIMessage> _aiMessages = [];
   // AI Permission Levels: 'readonly', 'approval', 'full'
   String _aiPermissionLevel = 'full';  // 預設直接執行，像 Claude Code
+  // Token 用量追蹤
+  TokenUsage _tokenUsage = TokenUsage();
   // AI Agent 待確認指令
   String? _pendingAICommand;
   // AI Agent 待確認指令 (Agent 循環用)
@@ -1494,6 +1499,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final savedPermissionLevel = prefs.getString('ai_permission_level');
     debugPrint('[Settings] Loaded AI permission level from local: $savedPermissionLevel');
 
+    // 載入 Token 用量
+    final tokenUsageJson = prefs.getString('token_usage');
+    TokenUsage loadedTokenUsage = TokenUsage();
+    if (tokenUsageJson != null) {
+      try {
+        loadedTokenUsage = TokenUsage.fromJson(jsonDecode(tokenUsageJson));
+        // 檢查是否需要重置（新的月份）
+        if (loadedTokenUsage.shouldReset) {
+          loadedTokenUsage.reset();
+          prefs.setString('token_usage', jsonEncode(loadedTokenUsage.toJson()));
+        }
+      } catch (e) {
+        debugPrint('[Settings] Failed to load token usage: $e');
+      }
+    }
+
     setState(() {
       _copyOnSelect = prefs.getBool('copy_on_select') ?? true;
       _currentTheme = prefs.getString('theme') ?? 'Dracula';
@@ -1501,7 +1522,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _fontSize = prefs.getDouble('font_size') ?? 14.0;
       _screenshotSavePath = prefs.getString('screenshot_path') ?? '';
       _aiPermissionLevel = savedPermissionLevel ?? 'full';
+      _tokenUsage = loadedTokenUsage;
       debugPrint('[Settings] Applied AI permission level: $_aiPermissionLevel');
+      debugPrint('[Settings] Token usage: input=${_tokenUsage.inputTokensUsed}, output=${_tokenUsage.outputTokensUsed}');
     });
 
     // 嘗試從後端載入設定 (雲端同步)
@@ -1562,6 +1585,26 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
     } catch (e) {
       print('[Settings] Error loading from backend: $e');
+    }
+  }
+
+  /// 更新並持久化 Token 用量
+  Future<void> _updateTokenUsage({
+    required int inputTokens,
+    required int outputTokens,
+  }) async {
+    setState(() {
+      _tokenUsage.inputTokensUsed += inputTokens;
+      _tokenUsage.outputTokensUsed += outputTokens;
+    });
+
+    // 持久化到 SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('token_usage', jsonEncode(_tokenUsage.toJson()));
+      debugPrint('[Token] Updated usage: input=${_tokenUsage.inputTokensUsed}, output=${_tokenUsage.outputTokensUsed}');
+    } catch (e) {
+      debugPrint('[Token] Failed to save token usage: $e');
     }
   }
 
@@ -2111,6 +2154,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
         };
 
         _pty!.exitCode.then((code) {
+          // 如果是故意停止的（為了 SSH 連線），不顯示訊息也不重啟
+          if (_intentionalShellStop) {
+            _intentionalShellStop = false;
+            _pty = null;
+            return;
+          }
           _terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
           _pty = null;
           // 如果不是 SSH 連線，自動重啟 shell
@@ -2177,6 +2226,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       // 監聽退出
       _shellProcess!.exitCode.then((code) {
+        // 如果是故意停止的（為了 SSH 連線），不顯示訊息也不重啟
+        if (_intentionalShellStop) {
+          _intentionalShellStop = false;
+          _shellProcess = null;
+          return;
+        }
         _terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
         _shellProcess = null;
         // 如果不是 SSH 連線，自動重啟 shell
@@ -2226,6 +2281,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
         };
 
         _pty!.exitCode.then((code) {
+          // 如果是故意停止的（為了 SSH 連線），不顯示訊息也不重啟
+          if (_intentionalShellStop) {
+            _intentionalShellStop = false;
+            _pty = null;
+            return;
+          }
           _terminal.write('\r\n[Shell exited with code $code]\r\n');
           _pty = null;
           // 如果不是 SSH 連線，自動重啟 shell
@@ -2257,6 +2318,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
         };
 
         _shellProcess!.exitCode.then((code) {
+          // 如果是故意停止的（為了 SSH 連線），不顯示訊息也不重啟
+          if (_intentionalShellStop) {
+            _intentionalShellStop = false;
+            _shellProcess = null;
+            return;
+          }
           _terminal.write('\r\n[Shell exited with code $code]\r\n');
           _shellProcess = null;
           // 如果不是 SSH 連線，自動重啟 shell
@@ -3108,18 +3175,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
               children: [
                 // Terminal - always visible
                 Expanded(
-                  child: Listener(
-                    onPointerSignal: (event) {
-                      // Ctrl + 滾輪縮放
-                      if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
-                        if (event.scrollDelta.dy < 0) {
-                          _zoomIn();
-                        } else if (event.scrollDelta.dy > 0) {
-                          _zoomOut();
+                  child: ClipRect(
+                    child: Listener(
+                      onPointerSignal: (event) {
+                        // Ctrl + 滾輪縮放
+                        if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
+                          if (event.scrollDelta.dy < 0) {
+                            _zoomIn();
+                          } else if (event.scrollDelta.dy > 0) {
+                            _zoomOut();
+                          }
                         }
-                      }
-                    },
-                    child: Stack(
+                      },
+                      child: Stack(
                       children: [
                         // Terminal 底層
                         Listener(
@@ -3171,6 +3239,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     ),
                   ),
                 ),
+              ),
                 // AI Input Bar - Claude Code 風格 (底部簡單輸入列)
                 Builder(builder: (context) {
                   final shouldShow = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
@@ -3477,6 +3546,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       if (result.totalTokens != null) {
         _sessionTokensUsed += result.totalTokens!;
+        // 更新持久化的 Token 用量
+        await _updateTokenUsage(
+          inputTokens: result.promptTokens ?? 0,
+          outputTokens: result.completionTokens ?? 0,
+        );
       }
 
       if (!result.success) {
@@ -6834,6 +6908,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
       // 追蹤 Token 用量
       if (result.totalTokens != null) {
         _sessionTokensUsed += result.totalTokens!;
+        // 更新持久化的 Token 用量
+        await _updateTokenUsage(
+          inputTokens: result.promptTokens ?? 0,
+          outputTokens: result.completionTokens ?? 0,
+        );
       }
 
       if (!result.success) {
@@ -8650,6 +8729,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
     switch (widget.user.license.type) {
       case LicenseType.premium:
         return Colors.blue.shade400;
+      case LicenseType.pro:
+        return Colors.purple.shade400;
+      case LicenseType.basic:
+        return Colors.green.shade400;
       case LicenseType.trial:
         return Colors.orangeAccent;
       case LicenseType.expired:
@@ -12830,6 +12913,130 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
                   const SizedBox(height: 20),
 
+                  // Token 用量顯示
+                  Text('本月 Token 用量', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Builder(
+                    builder: (context) {
+                      final limits = widget.user.license.tokenLimits;
+                      final usedPercent = _tokenUsage.usedPercentage(limits);
+                      final isNearLimit = _tokenUsage.isNearLimit(limits);
+                      final isOverLimit = _tokenUsage.isOverLimit(limits);
+
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E1E2E),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: isOverLimit
+                                ? Colors.red.shade700
+                                : isNearLimit
+                                    ? Colors.orange.shade700
+                                    : Colors.grey.shade700,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // 進度條
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: LinearProgressIndicator(
+                                      value: usedPercent / 100,
+                                      backgroundColor: Colors.grey.shade800,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        isOverLimit
+                                            ? Colors.red.shade400
+                                            : isNearLimit
+                                                ? Colors.orange.shade400
+                                                : Colors.green.shade400,
+                                      ),
+                                      minHeight: 8,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Text(
+                                  '${usedPercent.toStringAsFixed(1)}%',
+                                  style: TextStyle(
+                                    color: isOverLimit
+                                        ? Colors.red.shade400
+                                        : isNearLimit
+                                            ? Colors.orange.shade400
+                                            : Colors.green.shade400,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            // 詳細數字
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  '已使用: ${TokenLimits.formatNumber(_tokenUsage.totalTokensUsed)}',
+                                  style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
+                                ),
+                                Text(
+                                  '限額: ${widget.user.license.tokenLimitText}',
+                                  style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            // Input/Output 分開顯示
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  '輸入: ${TokenLimits.formatNumber(_tokenUsage.inputTokensUsed)} / ${TokenLimits.formatNumber(limits.inputLimit)}',
+                                  style: TextStyle(color: Colors.cyan.shade400, fontSize: 10),
+                                ),
+                                Text(
+                                  '輸出: ${TokenLimits.formatNumber(_tokenUsage.outputTokensUsed)} / ${TokenLimits.formatNumber(limits.outputLimit)}',
+                                  style: TextStyle(color: Colors.purple.shade400, fontSize: 10),
+                                ),
+                              ],
+                            ),
+                            if (isOverLimit) ...[
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Icon(Icons.warning_amber, size: 14, color: Colors.red.shade400),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '已達到本月用量限制',
+                                    style: TextStyle(color: Colors.red.shade400, fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                            ] else if (isNearLimit) ...[
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Icon(Icons.info_outline, size: 14, color: Colors.orange.shade400),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '接近本月用量限制 (80%)',
+                                    style: TextStyle(color: Colors.orange.shade400, fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+
+                  const SizedBox(height: 20),
+
                   // AI Permission Level
                   Text('AI Agent 權限', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
@@ -14015,7 +14222,7 @@ negotiate security layer:i:1
     _connectionCancelled = false;
     try {
       // 先停止本地 shell/PTY（避免輸出混在一起）
-      _stopLocalShell();
+      _stopLocalShell(intentional: true);
 
       // 建立 SSH 連線
       _terminal.write('(Ctrl+C 取消)\r\n');
@@ -14218,7 +14425,11 @@ negotiate security layer:i:1
   }
 
   /// 停止本地 shell/PTY（在連接 SSH 前調用）
-  void _stopLocalShell() {
+  void _stopLocalShell({bool intentional = false}) {
+    // 設定標記，讓 exit handler 知道這是故意停止的
+    if (intentional) {
+      _intentionalShellStop = true;
+    }
     // 停止當前 tab 的本地 shell
     if (_terminalTabs.isNotEmpty) {
       final tab = _terminalTabs[_activeTerminalTabIndex];

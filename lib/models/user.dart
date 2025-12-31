@@ -42,7 +42,131 @@ class User {
   int get remainingDays => license.remainingDays;
 }
 
-enum LicenseType { trial, premium, expired, none }
+enum LicenseType { trial, basic, pro, premium, expired, none }
+
+/// Token 用量限制設定
+class TokenLimits {
+  final int inputLimit;
+  final int outputLimit;
+
+  const TokenLimits({required this.inputLimit, required this.outputLimit});
+
+  int get totalLimit => inputLimit + outputLimit;
+
+  /// 根據授權類型獲取 Token 限制
+  static TokenLimits forLicense(LicenseType type) {
+    switch (type) {
+      case LicenseType.trial:
+        return const TokenLimits(inputLimit: 10000, outputLimit: 20000);  // 30,000 總計
+      case LicenseType.basic:
+        return const TokenLimits(inputLimit: 50000, outputLimit: 100000);  // 150,000 總計
+      case LicenseType.pro:
+        return const TokenLimits(inputLimit: 200000, outputLimit: 400000);  // 600,000 總計
+      case LicenseType.premium:
+        return const TokenLimits(inputLimit: 400000, outputLimit: 600000);  // 1,000,000 總計
+      case LicenseType.expired:
+      case LicenseType.none:
+        return const TokenLimits(inputLimit: 0, outputLimit: 0);
+    }
+  }
+
+  /// 格式化顯示數字 (如 100,000)
+  static String formatNumber(int number) {
+    if (number >= 1000000) {
+      return '${(number / 1000000).toStringAsFixed(1)}M';
+    } else if (number >= 1000) {
+      return '${(number / 1000).toStringAsFixed(0)}K';
+    }
+    return number.toString();
+  }
+}
+
+/// Token 使用量追蹤
+class TokenUsage {
+  int inputTokensUsed;
+  int outputTokensUsed;
+  DateTime periodStart;
+  DateTime periodEnd;
+
+  TokenUsage({
+    this.inputTokensUsed = 0,
+    this.outputTokensUsed = 0,
+    DateTime? periodStart,
+    DateTime? periodEnd,
+  }) : periodStart = periodStart ?? _getMonthStart(),
+       periodEnd = periodEnd ?? _getMonthEnd();
+
+  static DateTime _getMonthStart() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, 1);
+  }
+
+  static DateTime _getMonthEnd() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month + 1, 0, 23, 59, 59);
+  }
+
+  int get totalTokensUsed => inputTokensUsed + outputTokensUsed;
+
+  /// 檢查是否需要重置（新的月份）
+  bool get shouldReset {
+    final now = DateTime.now();
+    return now.isAfter(periodEnd);
+  }
+
+  /// 重置使用量
+  void reset() {
+    inputTokensUsed = 0;
+    outputTokensUsed = 0;
+    periodStart = _getMonthStart();
+    periodEnd = _getMonthEnd();
+  }
+
+  /// 計算剩餘用量百分比
+  double remainingPercentage(TokenLimits limits) {
+    if (limits.totalLimit == 0) return 0;
+    final used = totalTokensUsed;
+    final remaining = limits.totalLimit - used;
+    return (remaining / limits.totalLimit * 100).clamp(0, 100);
+  }
+
+  /// 計算已使用百分比
+  double usedPercentage(TokenLimits limits) {
+    if (limits.totalLimit == 0) return 100;
+    return (totalTokensUsed / limits.totalLimit * 100).clamp(0, 100);
+  }
+
+  /// 檢查是否超過限制
+  bool isOverLimit(TokenLimits limits) {
+    return inputTokensUsed >= limits.inputLimit ||
+           outputTokensUsed >= limits.outputLimit;
+  }
+
+  /// 檢查是否接近限制 (80%)
+  bool isNearLimit(TokenLimits limits) {
+    return usedPercentage(limits) >= 80;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'input_tokens_used': inputTokensUsed,
+    'output_tokens_used': outputTokensUsed,
+    'period_start': periodStart.toIso8601String(),
+    'period_end': periodEnd.toIso8601String(),
+  };
+
+  factory TokenUsage.fromJson(Map<String, dynamic> json) {
+    return TokenUsage(
+      inputTokensUsed: json['input_tokens_used'] ?? 0,
+      outputTokensUsed: json['output_tokens_used'] ?? 0,
+      periodStart: json['period_start'] != null
+          ? DateTime.parse(json['period_start'])
+          : null,
+      periodEnd: json['period_end'] != null
+          ? DateTime.parse(json['period_end'])
+          : null,
+    );
+  }
+}
 
 class LicenseInfo {
   final LicenseType type;
@@ -60,6 +184,12 @@ class LicenseInfo {
     switch (json['type']) {
       case 'trial':
         type = LicenseType.trial;
+        break;
+      case 'basic':
+        type = LicenseType.basic;
+        break;
+      case 'pro':
+        type = LicenseType.pro;
         break;
       case 'premium':
         type = LicenseType.premium;
@@ -86,6 +216,9 @@ class LicenseInfo {
     );
   }
 
+  /// 獲取此授權的 Token 限制
+  TokenLimits get tokenLimits => TokenLimits.forLicense(type);
+
   // 計算剩餘天數
   int get remainingDays {
     if (expiresAt == null) return 0;
@@ -98,12 +231,22 @@ class LicenseInfo {
     switch (type) {
       case LicenseType.trial:
         return '試用版 (剩餘 $remainingDays 天)';
-      case LicenseType.premium:
+      case LicenseType.basic:
+        return '基本版';
+      case LicenseType.pro:
         return '專業版';
+      case LicenseType.premium:
+        return '進階版';
       case LicenseType.expired:
         return '已過期';
       case LicenseType.none:
         return '未授權';
     }
+  }
+
+  String get tokenLimitText {
+    final limits = tokenLimits;
+    if (limits.totalLimit == 0) return '無 AI 用量';
+    return '${TokenLimits.formatNumber(limits.totalLimit)} tokens/月';
   }
 }
