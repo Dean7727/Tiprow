@@ -39,11 +39,12 @@ class SyncService {
           final keys = List<Map<String, dynamic>>.from(data['keys'] ?? []);
           // Decrypt private keys
           for (var key in keys) {
-            if (key['private_key_encrypted'] != null && _encryption.isInitialized) {
+            final encryptedKey = key['privateKey'] ?? key['private_key_encrypted'];
+            if (encryptedKey != null && _encryption.isInitialized) {
               try {
-                key['private_key'] = _encryption.decrypt(key['private_key_encrypted']);
+                key['privateKey'] = _encryption.decrypt(encryptedKey);
               } catch (e) {
-                key['private_key'] = null;
+                key['privateKey'] = null;
               }
             }
           }
