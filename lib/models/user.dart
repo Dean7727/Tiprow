@@ -5,6 +5,7 @@ class User {
   final bool isActive;
   final LicenseInfo license;
   final String createdAt;  // 帳號創建日期，用於加密金鑰
+  final TokenUsage? tokenUsage;  // 從伺服器取得的 Token 使用量
 
   User({
     required this.id,
@@ -13,6 +14,7 @@ class User {
     required this.isActive,
     required this.license,
     required this.createdAt,
+    this.tokenUsage,
   });
 
   factory User.fromJson(Map<String, dynamic> json) {
@@ -22,6 +24,12 @@ class User {
         ? isActiveValue
         : (isActiveValue == 1 || isActiveValue == true);
 
+    // 解析 Token 使用量（如果有）
+    TokenUsage? tokenUsage;
+    if (json['token_usage'] != null) {
+      tokenUsage = TokenUsage.fromServerJson(json['token_usage']);
+    }
+
     return User(
       id: json['id'],
       email: json['email'] ?? '',
@@ -29,6 +37,7 @@ class User {
       isActive: isActive,
       license: LicenseInfo.fromJson(json['license'] ?? {}),
       createdAt: json['created_at'] ?? '2024-01-01',
+      tokenUsage: tokenUsage,
     );
   }
 
@@ -163,6 +172,20 @@ class TokenUsage {
           : null,
       periodEnd: json['period_end'] != null
           ? DateTime.parse(json['period_end'])
+          : null,
+    );
+  }
+
+  /// 從伺服器 API 回應解析
+  factory TokenUsage.fromServerJson(Map<String, dynamic> json) {
+    return TokenUsage(
+      inputTokensUsed: json['input_tokens_used'] ?? 0,
+      outputTokensUsed: json['output_tokens_used'] ?? 0,
+      periodStart: json['period_start'] != null
+          ? DateTime.tryParse(json['period_start'])
+          : null,
+      periodEnd: json['period_end'] != null
+          ? DateTime.tryParse(json['period_end'])
           : null,
     );
   }

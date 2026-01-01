@@ -28,6 +28,8 @@ import '../services/sync_service.dart';
 import '../services/encryption_service.dart';
 import 'login_screen.dart';
 import 'settings_screen.dart';
+import 'vnc_viewer_screen.dart';
+import 'rdp_connection_screen.dart';
 
 class TerminalScreen extends StatefulWidget {
   final User user;
@@ -1507,19 +1509,29 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final savedPermissionLevel = prefs.getString('ai_permission_level');
     debugPrint('[Settings] Loaded AI permission level from local: $savedPermissionLevel');
 
-    // 載入 Token 用量
-    final tokenUsageJson = prefs.getString('token_usage');
+    // 載入 Token 用量 - 優先使用伺服器回傳的資料
     TokenUsage loadedTokenUsage = TokenUsage();
-    if (tokenUsageJson != null) {
-      try {
-        loadedTokenUsage = TokenUsage.fromJson(jsonDecode(tokenUsageJson));
-        // 檢查是否需要重置（新的月份）
-        if (loadedTokenUsage.shouldReset) {
-          loadedTokenUsage.reset();
-          prefs.setString('token_usage', jsonEncode(loadedTokenUsage.toJson()));
+
+    // 首先檢查伺服器回傳的使用量
+    if (widget.user.tokenUsage != null) {
+      loadedTokenUsage = widget.user.tokenUsage!;
+      debugPrint('[Settings] Token usage from server: input=${loadedTokenUsage.inputTokensUsed}, output=${loadedTokenUsage.outputTokensUsed}');
+      // 同步到本地
+      prefs.setString('token_usage', jsonEncode(loadedTokenUsage.toJson()));
+    } else {
+      // 備用：從本地讀取
+      final tokenUsageJson = prefs.getString('token_usage');
+      if (tokenUsageJson != null) {
+        try {
+          loadedTokenUsage = TokenUsage.fromJson(jsonDecode(tokenUsageJson));
+          // 檢查是否需要重置（新的月份）
+          if (loadedTokenUsage.shouldReset) {
+            loadedTokenUsage.reset();
+            prefs.setString('token_usage', jsonEncode(loadedTokenUsage.toJson()));
+          }
+        } catch (e) {
+          debugPrint('[Settings] Failed to load token usage: $e');
         }
-      } catch (e) {
-        debugPrint('[Settings] Failed to load token usage: $e');
       }
     }
 
@@ -1966,39 +1978,34 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  /// 檢查是否有新版本
+  /// 檢查是否有新版本 (使用自己的後端 API)
   Future<void> _checkForUpdates() async {
     try {
+      // 取得平台
+      String platform = 'windows';
+      if (Platform.isMacOS) platform = 'macos';
+      if (Platform.isLinux) platform = 'linux';
+
+      // 使用後端 API 檢查更新
       final response = await http.get(
-        Uri.parse('https://api.github.com/repos/Dean7727/Tiprow/releases/latest'),
-        headers: {'Accept': 'application/vnd.github.v3+json'},
+        Uri.parse('${ApiConfig.baseUrl}/update/check?version=$_currentVersion&platform=$platform'),
+        headers: {'Accept': 'application/json'},
       ).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        final tagName = data['tag_name'] as String? ?? '';
-        final latestVersion = tagName.replaceAll('v', '');
 
-        if (_isNewerVersion(latestVersion, _currentVersion)) {
-          // 找到對應平台的下載連結
-          String? downloadUrl;
-          final assets = data['assets'] as List<dynamic>? ?? [];
-          for (final asset in assets) {
-            final name = (asset['name'] as String? ?? '').toLowerCase();
-            if (Platform.isWindows && name.contains('windows')) {
-              downloadUrl = asset['browser_download_url'];
-              break;
-            } else if (Platform.isMacOS && name.contains('macos')) {
-              downloadUrl = asset['browser_download_url'];
-              break;
-            }
-          }
-
+        if (data['success'] == true && data['has_update'] == true) {
           setState(() {
             _hasUpdate = true;
-            _latestVersion = latestVersion;
-            _updateUrl = downloadUrl ?? data['html_url'];
+            _latestVersion = data['latest_version'];
+            _updateUrl = data['download_url'];
           });
+
+          // 如果是強制更新，顯示提醒
+          if (data['force_update'] == true) {
+            debugPrint('[Update] Force update required!');
+          }
         }
       }
     } catch (e) {
@@ -8363,24 +8370,44 @@ class _TerminalScreenState extends State<TerminalScreen> {
     debugPrint('[Remote] Got full connection: type=${fullConn.type}, host=${fullConn.host}:${fullConn.port}');
     debugPrint('[Remote] Username: ${fullConn.username}, hasPassword: ${fullConn.password != null && fullConn.password!.isNotEmpty}');
 
-    bool success = false;
     if (fullConn.type == 'rdp') {
+      // 使用 RDP 連線畫面
       _showOverlayToast('正在啟動 RDP...', Icons.desktop_windows);
-      success = await _remoteService.launchRDP(fullConn);
-      if (!success) {
-        debugPrint('[Remote] RDP launch failed');
-        _showOverlayToast('RDP 啟動失敗，請查看 console 日誌', Icons.error);
-      } else {
-        _showOverlayToast('RDP 已啟動，正在連線到 ${fullConn.host}', Icons.check);
+      if (mounted) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (context) => RDPConnectionScreen(
+              host: fullConn.host,
+              port: fullConn.port,
+              username: fullConn.username,
+              password: fullConn.password,
+              domain: fullConn.domain,
+              connectionName: fullConn.name,
+              fullscreen: fullConn.fullscreen,
+              screenWidth: fullConn.screenWidth,
+              screenHeight: fullConn.screenHeight,
+              colorDepth: fullConn.colorDepth,
+              useWebAccount: fullConn.useWebAccount,
+            ),
+          ),
+        );
+        _showOverlayToast('RDP 連線畫面已開啟', Icons.check);
       }
     } else if (fullConn.type == 'vnc') {
+      // 使用內建 VNC 檢視器
       _showOverlayToast('正在啟動 VNC...', Icons.screen_share);
-      success = await _remoteService.launchVNC(fullConn);
-      if (!success) {
-        debugPrint('[Remote] VNC launch failed - no client found');
-        _showOverlayToast('找不到 VNC 客戶端，請安裝 TightVNC 或 RealVNC', Icons.warning);
-      } else {
-        _showOverlayToast('VNC 已啟動，正在連線到 ${fullConn.host}', Icons.check);
+      if (mounted) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (context) => VNCViewerScreen(
+              host: fullConn.host,
+              port: fullConn.port,
+              password: fullConn.password,
+              connectionName: fullConn.name,
+            ),
+          ),
+        );
+        _showOverlayToast('VNC 連線已開啟', Icons.check);
       }
     }
   }
@@ -14079,86 +14106,25 @@ del "%~f0"
     );
   }
 
-  /// 啟動 VNC 連線
+  /// 啟動 VNC 連線 - 使用內建 VNC 檢視器
   Future<void> _launchVNCConnection(Connection conn) async {
     try {
       _showOverlayToast('正在啟動 VNC...', Icons.screen_share);
       debugPrint('[VNC] Starting VNC connection to ${conn.host}:${conn.port}');
 
-      if (Platform.isWindows) {
-        // 嘗試尋找已安裝的 VNC 客戶端
-        final vncViewers = [
-          'C:\\Program Files\\TightVNC\\tvnviewer.exe',
-          'C:\\Program Files (x86)\\TightVNC\\tvnviewer.exe',
-          'C:\\Program Files\\RealVNC\\VNC Viewer\\vncviewer.exe',
-          'C:\\Program Files (x86)\\RealVNC\\VNC Viewer\\vncviewer.exe',
-          'C:\\Program Files\\TigerVNC\\vncviewer.exe',
-          'C:\\Program Files (x86)\\TigerVNC\\vncviewer.exe',
-          // UltraVNC
-          'C:\\Program Files\\uvnc bvba\\UltraVNC\\vncviewer.exe',
-          'C:\\Program Files (x86)\\uvnc bvba\\UltraVNC\\vncviewer.exe',
-        ];
-
-        String? vncPath;
-        for (final path in vncViewers) {
-          if (await File(path).exists()) {
-            vncPath = path;
-            debugPrint('[VNC] Found VNC client: $path');
-            break;
-          }
-        }
-
-        if (vncPath != null) {
-          // 使用找到的 VNC 客戶端
-          final args = <String>['${conn.host}:${conn.port}'];
-
-          // TightVNC 密碼參數格式
-          if (conn.password != null && conn.password!.isNotEmpty) {
-            if (vncPath.toLowerCase().contains('tightvnc')) {
-              args.add('-password=${conn.password}');
-            } else if (vncPath.toLowerCase().contains('tigervnc')) {
-              // TigerVNC 可能需要不同參數
-              args.add('-passwd=${conn.password}');
-            }
-            // RealVNC 需要手動輸入密碼或預先儲存
-          }
-
-          debugPrint('[VNC] Launching: $vncPath with args: $args');
-          await Process.start(vncPath, args, runInShell: true);
-          _showOverlayToast('VNC 已啟動，正在連線到 ${conn.host}', Icons.check);
-        } else {
-          // 如果沒有找到 VNC 客戶端，嘗試使用 URL scheme
-          debugPrint('[VNC] No VNC client found, trying URL scheme');
-          final vncUrl = 'vnc://${conn.host}:${conn.port}';
-          final uri = Uri.parse(vncUrl);
-          if (await canLaunchUrl(uri)) {
-            await launchUrl(uri);
-            _showOverlayToast('VNC 連線已啟動', Icons.check);
-          } else {
-            _terminal.write('找不到 VNC 客戶端。請安裝 TightVNC、RealVNC 或 TigerVNC\r\n');
-            _showOverlayToast('找不到 VNC 客戶端，請安裝 TightVNC 或 RealVNC', Icons.warning);
-          }
-        }
-      } else if (Platform.isMacOS) {
-        // macOS 使用系統內建的 Screen Sharing
-        final vncUrl = 'vnc://${conn.host}:${conn.port}';
-        final uri = Uri.parse(vncUrl);
-        await launchUrl(uri);
-        _showOverlayToast('VNC 連線已啟動', Icons.check);
-      } else {
-        // Linux 嘗試使用常見的 VNC 客戶端
-        final vncViewers = ['vncviewer', 'tigervnc', 'remmina'];
-        for (final viewer in vncViewers) {
-          try {
-            await Process.start(viewer, ['${conn.host}:${conn.port}']);
-            _showOverlayToast('VNC 已啟動', Icons.check);
-            return;
-          } catch (_) {
-            continue;
-          }
-        }
-        _terminal.write('找不到 VNC 客戶端。請安裝 vncviewer 或 tigervnc\r\n');
-        _showOverlayToast('找不到 VNC 客戶端', Icons.warning);
+      // 使用內建 VNC 檢視器
+      if (mounted) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (context) => VNCViewerScreen(
+              host: conn.host,
+              port: conn.port,
+              password: conn.password,
+              connectionName: conn.name,
+            ),
+          ),
+        );
+        _showOverlayToast('VNC 連線已開啟', Icons.check);
       }
     } catch (e, stack) {
       debugPrint('[VNC] Error launching VNC: $e');
@@ -14169,45 +14135,16 @@ del "%~f0"
   }
 
   void _showRDPConnectionDialog(Connection conn) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.computer, color: Colors.white),
-            const SizedBox(width: 12),
-            Text('RDP 連線', style: GoogleFonts.notoSansTc(color: Colors.white)),
-          ],
+    // 使用新的 RDP 連線畫面
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => RDPConnectionScreen(
+          host: conn.host,
+          port: conn.port,
+          username: conn.username,
+          password: conn.password,
+          connectionName: conn.name,
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('連線至: ${conn.host}:${conn.port}', style: const TextStyle(color: Colors.white)),
-            const SizedBox(height: 16),
-            const Text(
-              'RDP 需要使用 Windows 遠端桌面。\n\n將使用 mstsc.exe 連線。',
-              style: TextStyle(color: Colors.grey),
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              onPressed: () async {
-                Navigator.pop(context);
-                await _launchRDPConnection(conn);
-              },
-              icon: const Icon(Icons.launch, color: Colors.white),
-              label: const Text('開啟遠端桌面', style: TextStyle(color: Colors.white)),
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade400),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('close'), style: TextStyle(color: Colors.white)),
-          ),
-        ],
       ),
     );
   }
