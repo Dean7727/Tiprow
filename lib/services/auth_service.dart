@@ -227,11 +227,13 @@ class AuthService {
         // 儲存 token 和用戶資料到本地
         await _saveAuthData(token, data['user']);
 
+        // 即使授權過期也允許登入，但顯示警告
         if (!user.hasValidLicense) {
           return AuthResult(
-            success: false,
-            message: 'Your license has expired, please renew',
+            success: true,  // 允許登入
             user: user,
+            token: token,
+            message: '您的授權已過期，部分功能將受限。請前往官網續約。',
           );
         }
 
@@ -276,12 +278,13 @@ class AuthService {
         // 更新本地用戶資料
         await _saveAuthData(token, data['user']);
 
-        // 檢查金鑰是否有效
+        // 即使授權過期也允許使用，但顯示警告
         if (!user.hasValidLicense) {
           return AuthResult(
-            success: false,
-            message: '您的授權已過期，請前往網站購買或續約',
+            success: true,  // 允許使用
             user: user,
+            token: token,
+            message: '您的授權已過期，部分功能將受限。',
           );
         }
 
@@ -301,11 +304,11 @@ class AuthService {
     } catch (e) {
       // 網路錯誤時，嘗試使用本地快取
       final cachedUser = await getCachedUser();
-      if (cachedUser != null && cachedUser.hasValidLicense) {
+      if (cachedUser != null) {
         return AuthResult(
           success: true,
           user: cachedUser,
-          message: '離線模式',
+          message: cachedUser.hasValidLicense ? '離線模式' : '離線模式（授權已過期）',
         );
       }
       return AuthResult(
