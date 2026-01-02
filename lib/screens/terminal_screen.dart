@@ -107,7 +107,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   bool _intentionalShellStop = false;
 
   // Update check
-  static const String _currentVersion = '1.0.0';
+  static const String _currentVersion = '1.2.0';
   String? _latestVersion;
   String? _updateUrl;
   bool _hasUpdate = false;
@@ -11607,19 +11607,45 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   /// 根據金鑰 ID (名稱) 載入 SSH 金鑰資料
   Future<Map<String, dynamic>?> _loadSSHKeyById(String keyId) async {
+    print('[SSH] _loadSSHKeyById called with keyId: "$keyId"');
+
+    // 1. 先從本地 SharedPreferences 查找
     final prefs = await SharedPreferences.getInstance();
     final keysJson = prefs.getString('ssh_keys');
 
     if (keysJson != null) {
       final List<dynamic> decoded = jsonDecode(keysJson);
       final keys = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
-
+      print('[SSH] Local keys found: ${keys.length}');
       for (final key in keys) {
+        print('[SSH] Local key name: "${key['name']}"');
         if (key['name'] == keyId) {
+          print('[SSH] Found matching local key!');
           return key;
         }
       }
+    } else {
+      print('[SSH] No local keys in SharedPreferences');
     }
+
+    // 2. 如果本地找不到，從伺服器載入
+    print('[SSH] Checking server keys...');
+    try {
+      final syncService = SyncService();
+      final serverKeys = await syncService.getSSHKeys();
+      print('[SSH] Server keys found: ${serverKeys.length}');
+      for (final key in serverKeys) {
+        print('[SSH] Server key name: "${key['name']}", hasPrivateKey: ${key['privateKey'] != null}');
+        if (key['name'] == keyId) {
+          print('[SSH] Found matching server key!');
+          return key;
+        }
+      }
+      print('[SSH] No matching key found on server');
+    } catch (e) {
+      print('[SSH] Error loading key from server: $e');
+    }
+
     return null;
   }
 
@@ -13355,6 +13381,31 @@ del "%~f0"
                     constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                   ),
                 ),
+                // Stop/Reset button when processing
+                if (_aiProcessing)
+                  Container(
+                    margin: const EdgeInsets.only(left: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade700,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: IconButton(
+                      icon: const Icon(Icons.stop_rounded, size: 20),
+                      color: Colors.white,
+                      onPressed: () {
+                        setState(() {
+                          _aiProcessing = false;
+                          _aiMessages.add(AIMessage(
+                            isUser: false,
+                            content: 'Request cancelled',
+                          ));
+                        });
+                      },
+                      padding: const EdgeInsets.all(10),
+                      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                      tooltip: 'Cancel request',
+                    ),
+                  ),
               ],
             ),
               ],
@@ -15923,13 +15974,28 @@ negotiate security layer:i:1
           final keyData = await _loadSSHKeyById(conn.sshKeyId!);
           if (keyData != null) {
             final privateKeyPath = keyData['privateKeyPath'] as String?;
+            final privateKeyContent = keyData['privateKey'] as String?;
             final hasPassphrase = keyData['hasPassphrase'] as bool? ?? false;
 
+            String? pemContent;
+
+            // 1. 優先使用本地檔案路徑
             if (privateKeyPath != null) {
               final keyFile = File(privateKeyPath);
               if (await keyFile.exists()) {
-                final pemContent = await keyFile.readAsString();
+                pemContent = await keyFile.readAsString();
+              } else {
+                _terminal.write('[找不到本地金鑰檔案: $privateKeyPath]\r\n');
+              }
+            }
 
+            // 2. 如果沒有本地檔案，使用伺服器金鑰內容
+            if (pemContent == null && privateKeyContent != null && privateKeyContent.isNotEmpty) {
+              pemContent = privateKeyContent;
+              _terminal.write('[使用雲端同步金鑰]\r\n');
+            }
+
+            if (pemContent != null) {
                 String? passphrase;
                 if (hasPassphrase) {
                   // 彈出對話框要求輸入 passphrase
@@ -15988,14 +16054,8 @@ negotiate security layer:i:1
                   _isConnecting = false;
                   return;
                 }
-              } else {
-                _terminal.write('[找不到金鑰檔案: $privateKeyPath]\r\n');
-                socket.close();
-                _isConnecting = false;
-                return;
-              }
             } else {
-              _terminal.write('[金鑰資料不完整]\r\n');
+              _terminal.write('[金鑰資料不完整，無本地檔案或雲端內容]\r\n');
               socket.close();
               _isConnecting = false;
               return;
