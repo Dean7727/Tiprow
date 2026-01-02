@@ -3184,7 +3184,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                             child: Text('無 (使用密碼)', style: TextStyle(color: Colors.grey)),
                           ),
                           ...keys.map((key) => DropdownMenuItem<String>(
-                            value: key['name'] as String,
+                            value: key['id']?.toString() ?? key['name'] as String,
                             child: Row(
                               children: [
                                 Icon(Icons.vpn_key, size: 16, color: Colors.blue.shade400),
@@ -9492,7 +9492,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               child: Text('無 (使用密碼)', style: TextStyle(color: Colors.grey)),
                             ),
                             ...keys.map((key) => DropdownMenuItem<String>(
-                              value: key['name'] as String,
+                              value: key['id']?.toString() ?? key['name'] as String,
                               child: Row(
                                 children: [
                                   Icon(Icons.vpn_key, size: 16, color: Colors.blue.shade400),
@@ -11605,38 +11605,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  /// 根據金鑰 ID (名稱) 載入 SSH 金鑰資料
+  /// 根據金鑰 ID 或名稱載入 SSH 金鑰資料
   Future<Map<String, dynamic>?> _loadSSHKeyById(String keyId) async {
     print('[SSH] _loadSSHKeyById called with keyId: "$keyId"');
 
-    // 1. 先從本地 SharedPreferences 查找
-    final prefs = await SharedPreferences.getInstance();
-    final keysJson = prefs.getString('ssh_keys');
-
-    if (keysJson != null) {
-      final List<dynamic> decoded = jsonDecode(keysJson);
-      final keys = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
-      print('[SSH] Local keys found: ${keys.length}');
-      for (final key in keys) {
-        print('[SSH] Local key name: "${key['name']}"');
-        if (key['name'] == keyId) {
-          print('[SSH] Found matching local key!');
-          return key;
-        }
-      }
-    } else {
-      print('[SSH] No local keys in SharedPreferences');
-    }
-
-    // 2. 如果本地找不到，從伺服器載入
-    print('[SSH] Checking server keys...');
+    // 從伺服器載入金鑰
     try {
       final syncService = SyncService();
       final serverKeys = await syncService.getSSHKeys();
       print('[SSH] Server keys found: ${serverKeys.length}');
+
       for (final key in serverKeys) {
-        print('[SSH] Server key name: "${key['name']}", hasPrivateKey: ${key['privateKey'] != null}');
-        if (key['name'] == keyId) {
+        final keyIdStr = key['id']?.toString() ?? '';
+        final keyName = key['name']?.toString() ?? '';
+        print('[SSH] Key id: "$keyIdStr", name: "$keyName", hasPrivateKey: ${key['privateKey'] != null}');
+
+        // 支援以 ID 或 name 匹配 (向後相容)
+        if (keyIdStr == keyId || keyName == keyId) {
           print('[SSH] Found matching server key!');
           return key;
         }
