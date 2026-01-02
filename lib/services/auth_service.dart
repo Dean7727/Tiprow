@@ -318,11 +318,19 @@ class AuthService {
     }
   }
 
-  // 登出
+  // 登出 - 清除認證資料，但保留用戶數據（等同步到 server 後才安全清除）
   Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
+
+    // 只清除認證資料
     await prefs.remove(_tokenKey);
     await prefs.remove(_userKey);
+
+    // 注意：不清除 ssh_keys 和 connection_groups
+    // 因為這些數據可能還沒同步到 server
+    // 下次不同帳號登入時，會從 server 載入該帳號的數據覆蓋
+
+    print('[AuthService] Auth data cleared on logout');
   }
 
   // 取得儲存的 token

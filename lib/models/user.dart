@@ -178,6 +178,21 @@ class TokenUsage {
 
   /// 從伺服器 API 回應解析
   factory TokenUsage.fromServerJson(Map<String, dynamic> json) {
+    // 優先使用 monthly 欄位（本月用量）
+    final monthly = json['monthly'];
+    if (monthly != null) {
+      return TokenUsage(
+        inputTokensUsed: monthly['input_used'] ?? 0,
+        outputTokensUsed: monthly['output_used'] ?? 0,
+        periodStart: monthly['period_start'] != null
+            ? DateTime.tryParse(monthly['period_start'])
+            : null,
+        periodEnd: monthly['period_end'] != null
+            ? DateTime.tryParse(monthly['period_end'])
+            : null,
+      );
+    }
+    // 向下相容舊格式
     return TokenUsage(
       inputTokensUsed: json['input_tokens_used'] ?? 0,
       outputTokensUsed: json['output_tokens_used'] ?? 0,

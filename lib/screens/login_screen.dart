@@ -261,6 +261,104 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  /// 顯示試用期過期對話框
+  Future<void> _showTrialExpiredDialog(String? redirectUrl) async {
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF2A2A3E),
+        title: Row(
+          children: [
+            Icon(Icons.access_time, color: Colors.red.shade400),
+            const SizedBox(width: 12),
+            Text('試用期已過期', style: GoogleFonts.notoSansTc(color: Colors.white)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '您的 14 天免費試用已結束。',
+              style: TextStyle(color: Colors.grey.shade300, fontSize: 15),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '請購買訂閱以繼續使用 Tiprow 的完整功能：',
+              style: TextStyle(color: Colors.grey.shade400, fontSize: 14),
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1E2E),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.blue.shade600.withOpacity(0.3)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
+                      const SizedBox(width: 8),
+                      const Text('無限 SSH 連線', style: TextStyle(color: Colors.white)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
+                      const SizedBox(width: 8),
+                      const Text('AI 指令助手', style: TextStyle(color: Colors.white)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
+                      const SizedBox(width: 8),
+                      const Text('雲端同步設定', style: TextStyle(color: Colors.white)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
+                      const SizedBox(width: 8),
+                      const Text('多裝置支援', style: TextStyle(color: Colors.white)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('關閉', style: TextStyle(color: Colors.grey.shade400)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              final url = Uri.parse(redirectUrl ?? 'https://techgenius.tiprow.ngrok.app/#pricing');
+              if (await canLaunchUrl(url)) {
+                await launchUrl(url, mode: LaunchMode.externalApplication);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.blue.shade600,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('查看定價方案'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(

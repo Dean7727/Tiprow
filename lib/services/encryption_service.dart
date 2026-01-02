@@ -29,6 +29,8 @@ class EncryptionService {
     _userEmail = email.toLowerCase().trim();
     _createdAt = createdAt;
     _encryptionKey = _deriveKey(_userEmail!, _createdAt!);
+    print('[EncryptionService] Initialized for: $_userEmail, createdAt: $_createdAt');
+    print('[EncryptionService] isInitialized = $isInitialized');
   }
 
   /// Initialize with email only (for backward compatibility, uses fixed date)

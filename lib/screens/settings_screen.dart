@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user.dart';
 import '../services/auth_service.dart';
 import '../services/localization_service.dart';
+import '../services/update_service.dart';
 import '../config/api_config.dart';
 import 'login_screen.dart';
 
@@ -31,11 +32,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<Map<String, dynamic>> _loginHistory = [];
   bool _isLoadingHistory = false;
 
+  // Active Session
+  Map<String, dynamic>? _activeSession;
+  bool _isLoadingSession = false;
+
+  // Update
+  final _updateService = UpdateService();
+  bool _isCheckingUpdate = false;
+  bool _isDownloading = false;
+  double _downloadProgress = 0.0;
+
   @override
   void initState() {
     super.initState();
     _loadSettings();
     _loadLoginHistory();
+    _loadActiveSession();
+  }
+
+  Future<void> _loadActiveSession() async {
+    setState(() => _isLoadingSession = true);
+
+    try {
+      final token = await _authService.getToken();
+      if (token == null) return;
+
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/sync/session/current'),
+        headers: ApiConfig.authHeaders(token),
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['success'] == true) {
+          setState(() {
+            _activeSession = data['session'];
+          });
+        }
+      }
+    } catch (e) {
+      print('[Settings] Error loading active session: $e');
+    }
+
+    setState(() => _isLoadingSession = false);
   }
 
   Future<void> _loadLoginHistory() async {
@@ -90,6 +129,128 @@ class _SettingsScreenState extends State<SettingsScreen> {
         MaterialPageRoute(builder: (context) => const LoginScreen()),
         (route) => false,
       );
+    }
+  }
+
+  Future<void> _checkForUpdates() async {
+    setState(() => _isCheckingUpdate = true);
+
+    try {
+      final updateInfo = await _updateService.checkForUpdates();
+
+      if (!mounted) return;
+
+      if (updateInfo == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('無法檢查更新，請稍後再試')),
+        );
+        return;
+      }
+
+      if (updateInfo.hasUpdate) {
+        // Show update dialog
+        final shouldUpdate = await showDialog<bool>(
+          context: context,
+          barrierDismissible: !updateInfo.forceUpdate,
+          builder: (context) => AlertDialog(
+            backgroundColor: const Color(0xFF2A2A3E),
+            title: Row(
+              children: [
+                Icon(Icons.system_update, color: Colors.blue.shade400),
+                const SizedBox(width: 8),
+                Text(
+                  updateInfo.forceUpdate ? '必須更新' : '有新版本可用',
+                  style: const TextStyle(color: Colors.white),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '版本 ${updateInfo.latestVersion}',
+                  style: TextStyle(color: Colors.grey.shade300, fontSize: 14),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '大小: ${updateInfo.fileSize}',
+                  style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                ),
+                Text(
+                  '發布日期: ${updateInfo.releaseDate}',
+                  style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '更新內容:',
+                  style: TextStyle(color: Colors.grey.shade300, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E1E2E),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    updateInfo.releaseNotes,
+                    style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              if (!updateInfo.forceUpdate)
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: Text('稍後', style: TextStyle(color: Colors.grey.shade400)),
+                ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(context, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blue.shade700,
+                ),
+                child: const Text('立即更新'),
+              ),
+            ],
+          ),
+        );
+
+        if (shouldUpdate == true) {
+          // Start download
+          setState(() {
+            _isDownloading = true;
+            _downloadProgress = 0.0;
+          });
+
+          await _updateService.downloadAndInstall(
+            updateInfo.downloadUrl,
+            onProgress: (progress) {
+              if (mounted) {
+                setState(() => _downloadProgress = progress);
+              }
+            },
+          );
+        }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('目前已是最新版本')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('檢查更新失敗: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isCheckingUpdate = false;
+          _isDownloading = false;
+        });
+      }
     }
   }
 
@@ -174,6 +335,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
           const SizedBox(height: 24),
 
+          // Active Session Section (單一登入管理)
+          _buildSection(
+            '目前登入裝置',
+            [
+              if (_isLoadingSession)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_activeSession == null)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    '尚無活躍的登入裝置',
+                    style: TextStyle(color: Colors.grey.shade500),
+                  ),
+                )
+              else
+                _buildActiveSessionTile(_activeSession!),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
           // Login History Section
           _buildSection(
             '登入紀錄',
@@ -193,6 +378,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 )
               else
                 ..._loginHistory.map((record) => _buildLoginHistoryTile(record)),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
+          // Update Section
+          _buildSection(
+            '更新',
+            [
+              ListTile(
+                leading: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(Icons.system_update, color: Colors.blue.shade400, size: 20),
+                ),
+                title: Text('目前版本', style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
+                subtitle: Text(
+                  'v${UpdateService.currentVersion} (Build ${UpdateService.buildNumber})',
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+                trailing: _isCheckingUpdate
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : _isDownloading
+                        ? SizedBox(
+                            width: 100,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                LinearProgressIndicator(value: _downloadProgress),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${(_downloadProgress * 100).toInt()}%',
+                                  style: TextStyle(color: Colors.grey.shade400, fontSize: 10),
+                                ),
+                              ],
+                            ),
+                          )
+                        : ElevatedButton(
+                            onPressed: _checkForUpdates,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.blue.shade700,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            ),
+                            child: const Text('檢查更新', style: TextStyle(fontSize: 12)),
+                          ),
+              ),
             ],
           ),
 
@@ -309,6 +549,97 @@ class _SettingsScreenState extends State<SettingsScreen> {
       value: value,
       activeColor: Colors.blue.shade400,
       onChanged: onChanged,
+    );
+  }
+
+  Widget _buildActiveSessionTile(Map<String, dynamic> session) {
+    final deviceName = session['device_name'] ?? 'Unknown Device';
+    final ip = session['ip_address'] ?? 'Unknown';
+    final city = session['city'] ?? 'Unknown';
+    final country = session['country'] ?? 'Unknown';
+    final lastActive = session['last_active'] != null
+        ? DateTime.parse(session['last_active']).toLocal()
+        : null;
+
+    // 判斷裝置圖示
+    IconData icon = Icons.computer;
+    if (deviceName.toLowerCase().contains('windows')) {
+      icon = Icons.laptop_windows;
+    } else if (deviceName.toLowerCase().contains('mac')) {
+      icon = Icons.laptop_mac;
+    } else if (deviceName.toLowerCase().contains('linux')) {
+      icon = Icons.laptop_chromebook;
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                color: Colors.green.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, color: Colors.green.shade400, size: 24),
+            ),
+            title: Row(
+              children: [
+                Text(
+                  deviceName,
+                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    '目前裝置',
+                    style: TextStyle(color: Colors.green.shade400, fontSize: 10),
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 4),
+                Text(
+                  '$city, $country',
+                  style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
+                ),
+                Text(
+                  'IP: $ip',
+                  style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                ),
+                if (lastActive != null)
+                  Text(
+                    '最後活動: ${_formatLoginTime(lastActive)}',
+                    style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                  ),
+              ],
+            ),
+            isThreeLine: true,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '此帳號僅允許單一裝置登入。如果您在其他裝置登入，此裝置將自動登出。',
+                  style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

@@ -28,9 +28,29 @@ class AIService {
     _authToken = token;
   }
 
+  /// 設定自訂系統提示詞
+  void setCustomPrompt(String prompt) {
+    if (prompt.isNotEmpty) {
+      _systemPrompt = prompt;
+    } else {
+      // 如果是空的，恢復預設
+      _systemPrompt = 'You are a helpful terminal assistant. Help users with shell commands, SSH connections, and system administration tasks. Be concise and provide practical solutions.';
+    }
+  }
+
   Future<void> initialize() async {
     await checkAvailability();
     await loadSettingsFromBackend();
+    // 載入本地自訂 Prompt
+    await _loadCustomPromptFromLocal();
+  }
+
+  Future<void> _loadCustomPromptFromLocal() async {
+    final prefs = await SharedPreferences.getInstance();
+    final customPrompt = prefs.getString('ai_custom_prompt');
+    if (customPrompt != null && customPrompt.isNotEmpty) {
+      _systemPrompt = customPrompt;
+    }
   }
 
   Future<bool> checkAvailability() async {

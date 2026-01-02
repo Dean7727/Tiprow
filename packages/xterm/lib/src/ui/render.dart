@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' show max;
 import 'dart:ui';
 
@@ -133,6 +134,35 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     markNeedsPaint();
   }
 
+  // Cursor blink
+  Timer? _cursorBlinkTimer;
+  bool _cursorVisible = true;
+  static const Duration _cursorBlinkInterval = Duration(milliseconds: 530);
+
+  void _startCursorBlink() {
+    _stopCursorBlink();
+    _cursorVisible = true;
+    _cursorBlinkTimer = Timer.periodic(_cursorBlinkInterval, (_) {
+      _cursorVisible = !_cursorVisible;
+      markNeedsPaint();
+    });
+  }
+
+  void _stopCursorBlink() {
+    _cursorBlinkTimer?.cancel();
+    _cursorBlinkTimer = null;
+    _cursorVisible = true;
+  }
+
+  void _resetCursorBlink() {
+    // Reset cursor to visible and restart timer
+    _cursorVisible = true;
+    if (_focusNode.hasFocus && _terminal.cursorBlinkMode) {
+      _startCursorBlink();
+    }
+    markNeedsPaint();
+  }
+
   EditableRectCallback? _onEditableRect;
   set onEditableRect(EditableRectCallback? value) {
     if (value == _onEditableRect) return;
@@ -160,6 +190,11 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   }
 
   void _onFocusChange() {
+    if (_focusNode.hasFocus && _terminal.cursorBlinkMode) {
+      _startCursorBlink();
+    } else {
+      _stopCursorBlink();
+    }
     markNeedsPaint();
   }
 
@@ -182,10 +217,15 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     _terminal.addListener(_onTerminalChange);
     _controller.addListener(_onControllerUpdate);
     _focusNode.addListener(_onFocusChange);
+    // Start cursor blink if focused
+    if (_focusNode.hasFocus && _terminal.cursorBlinkMode) {
+      _startCursorBlink();
+    }
   }
 
   @override
   void detach() {
+    _stopCursorBlink();
     super.detach();
     _offset.removeListener(_onScroll);
     _terminal.removeListener(_onTerminalChange);
@@ -365,7 +405,14 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   }
 
   bool get _shouldShowCursor {
-    return _terminal.cursorVisibleMode || _alwaysShowCursor || _isComposingText;
+    if (!(_terminal.cursorVisibleMode || _alwaysShowCursor || _isComposingText)) {
+      return false;
+    }
+    // Apply blink effect only when focused and blink mode is enabled
+    if (_focusNode.hasFocus && _terminal.cursorBlinkMode) {
+      return _cursorVisible;
+    }
+    return true;
   }
 
   double get _viewportHeight {

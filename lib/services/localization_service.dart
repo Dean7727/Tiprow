@@ -213,6 +213,16 @@ class LocalizationService {
       'yes_cancel': 'Yes, Cancel',
       'upgrade_to_pro': 'Upgrade to Pro',
       'payment_method_update': 'Payment method update coming soon',
+
+      // Redeem Key
+      'redeem_license_key': 'Redeem License Key',
+      'please_enter_key': 'Please enter a key',
+      'redeem_success': 'Key redeemed successfully!',
+      'redeem_failed': 'Failed to redeem key',
+      'redeem': 'Redeem',
+      'redeeming': 'Redeeming...',
+      'not_logged_in': 'Not logged in',
+      'network_error': 'Network error',
     },
 
     AppLanguage.zh: {
@@ -427,6 +437,16 @@ class LocalizationService {
       'ssh_connected': 'SSH 已連線',
       'ssh_disconnected': 'SSH 已斷開',
       'host_required': '請輸入主機位址',
+
+      // Redeem Key
+      'redeem_license_key': '兌換授權金鑰',
+      'please_enter_key': '請輸入金鑰',
+      'redeem_success': '金鑰兌換成功！',
+      'redeem_failed': '金鑰兌換失敗',
+      'redeem': '兌換',
+      'redeeming': '兌換中...',
+      'not_logged_in': '尚未登入',
+      'network_error': '網路錯誤',
     },
 
     AppLanguage.ja: {
@@ -642,6 +662,16 @@ class LocalizationService {
       'ask_ai': 'コマンドを入力...',
       'ai_help': 'AI がターミナルコマンドをサポートします',
       'ai_example': '例：「すべてのファイルを一覧表示」または「nodejs をインストール」',
+
+      // Redeem Key
+      'redeem_license_key': 'ライセンスキーを引き換え',
+      'please_enter_key': 'キーを入力してください',
+      'redeem_success': 'キーの引き換えに成功しました！',
+      'redeem_failed': 'キーの引き換えに失敗しました',
+      'redeem': '引き換え',
+      'redeeming': '引き換え中...',
+      'not_logged_in': 'ログインしていません',
+      'network_error': 'ネットワークエラー',
     },
   };
 }

@@ -22,8 +22,8 @@ class LocalAuthServer {
   Future<String?> startAndWaitForToken() async {
     print('[OAuthPoller] Started polling with session: $_sessionId');
 
-    // 輪詢 120 秒，每 2 秒檢查一次
-    const maxAttempts = 60;
+    // 輪詢 30 秒，每 2 秒檢查一次
+    const maxAttempts = 15;
     const pollInterval = Duration(seconds: 2);
 
     for (int i = 0; i < maxAttempts && !_cancelled; i++) {

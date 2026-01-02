@@ -589,14 +589,16 @@ class SSHKey {
     return SSHKey(
       serverId: json['id'],
       name: json['name'] ?? 'Unknown',
-      type: json['type'] ?? 'ed25519',
+      type: json['key_type'] ?? json['type'] ?? 'ed25519',
       privateKeyPath: '', // 從伺服器載入的金鑰沒有本地路徑
-      publicKey: json['publicKey'] ?? '',
-      privateKey: json['privateKey'],
-      hasPassphrase: json['hasPassphrase'] ?? false,
-      createdAt: json['createdAt'] != null
-          ? DateTime.parse(json['createdAt'])
-          : DateTime.now(),
+      publicKey: json['public_key'] ?? json['publicKey'] ?? '',
+      privateKey: json['privateKey'], // 已由 SyncService 解密
+      hasPassphrase: json['has_passphrase'] ?? json['hasPassphrase'] ?? false,
+      createdAt: json['created_at'] != null
+          ? DateTime.parse(json['created_at'])
+          : (json['createdAt'] != null
+              ? DateTime.parse(json['createdAt'])
+              : DateTime.now()),
     );
   }
 

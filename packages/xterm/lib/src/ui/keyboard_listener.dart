@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 /// A simple keyboard listener that only handles hardware keyboard events.
@@ -21,12 +22,17 @@ class CustomKeyboardListener extends StatelessWidget {
   });
 
   KeyEventResult _onKeyEvent(FocusNode focusNode, KeyEvent keyEvent) {
+    // Check if modifier keys are pressed - don't insert characters for shortcuts
+    final isAltPressed = HardwareKeyboard.instance.isAltPressed;
+    final isCtrlPressed = HardwareKeyboard.instance.isControlPressed;
+    final isModifierPressed = isAltPressed || isCtrlPressed;
+
     // First try to handle the key event directly.
     final handled = onKeyEvent(focusNode, keyEvent);
     if (handled == KeyEventResult.ignored) {
       // If it was not handled, but the key corresponds to a character,
-      // insert the character.
-      if (keyEvent.character != null && keyEvent.character != "") {
+      // insert the character. Skip if Alt or Ctrl is pressed (shortcuts).
+      if (keyEvent.character != null && keyEvent.character != "" && !isModifierPressed) {
         onInsert(keyEvent.character!);
         return KeyEventResult.handled;
       }
