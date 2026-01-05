@@ -3497,6 +3497,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                 ),
               ),
+                // 終端和 AI bar 之間的間距
+                if (_terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode)
+                  const SizedBox(height: 8),
                 // AI Input Bar - Claude Code 風格 (底部簡單輸入列)
                 Builder(builder: (context) {
                   final shouldShow = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
@@ -3644,7 +3647,40 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ],
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
+          // 權限與額度提示
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: _aiService.isAdmin
+                  ? Colors.amber.shade700.withOpacity(0.3)
+                  : _aiService.tier == 'premium'
+                      ? Colors.green.shade700.withOpacity(0.3)
+                      : Colors.blue.shade700.withOpacity(0.3),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(
+                color: _aiService.isAdmin
+                    ? Colors.amber.shade600
+                    : _aiService.tier == 'premium'
+                        ? Colors.green.shade600
+                        : Colors.blue.shade600,
+                width: 0.5,
+              ),
+            ),
+            child: Text(
+              _aiService.isAdmin
+                  ? '👑 Admin'
+                  : _aiService.tier == 'premium'
+                      ? '⭐ Premium'
+                      : '✨ Pro',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 10,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
           // 狀態訊息 (如果有的話)
           if (_currentAgentStep.isNotEmpty) ...[
             Expanded(

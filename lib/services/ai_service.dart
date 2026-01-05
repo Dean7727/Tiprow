@@ -12,6 +12,11 @@ class AIService {
   String _tier = 'none';
   String _systemPrompt = 'You are a helpful terminal assistant. Help users with shell commands, SSH connections, and system administration tasks. Be concise and provide practical solutions.';
 
+  // Token 限額（從後台同步）
+  Map<String, int> _dailyLimits = {'input': 0, 'output': 0};
+  Map<String, int> _dailyUsage = {'input': 0, 'output': 0};
+  Map<String, int> _remaining = {'input': 0, 'output': 0};
+
   // Singleton
   static final AIService _instance = AIService._internal();
   factory AIService() => _instance;
@@ -23,6 +28,13 @@ class AIService {
   bool get isAdmin => _isAdmin;
   String get tier => _tier;
   String get systemPrompt => _systemPrompt;
+
+  // Token 限額 getters
+  Map<String, int> get dailyLimits => _dailyLimits;
+  Map<String, int> get dailyUsage => _dailyUsage;
+  Map<String, int> get remaining => _remaining;
+  int get inputRemaining => _remaining['input'] ?? 0;
+  int get outputRemaining => _remaining['output'] ?? 0;
 
   void setAuthToken(String token) {
     _authToken = token;
@@ -76,6 +88,27 @@ class AIService {
         if (data['model'] != null) {
           _modelName = data['model'];
         }
+
+        // 解析 Token 限額（從後台同步）
+        if (data['daily_limits'] != null) {
+          _dailyLimits = {
+            'input': data['daily_limits']['input'] ?? 0,
+            'output': data['daily_limits']['output'] ?? 0,
+          };
+        }
+        if (data['daily_usage'] != null) {
+          _dailyUsage = {
+            'input': data['daily_usage']['input'] ?? 0,
+            'output': data['daily_usage']['output'] ?? 0,
+          };
+        }
+        if (data['remaining'] != null) {
+          _remaining = {
+            'input': data['remaining']['input'] ?? 0,
+            'output': data['remaining']['output'] ?? 0,
+          };
+        }
+
         return _isAvailable && _hasPermission;
       }
     } catch (e) {
