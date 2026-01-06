@@ -10,15 +10,23 @@ import 'encryption_service.dart';
 /// All sensitive data is encrypted using email-based encryption
 class SyncService {
   static final SyncService _instance = SyncService._internal();
-  factory SyncService() => _instance;
-  SyncService._internal();
+  factory SyncService() {
+    print('[SyncService] Factory called, returning instance: ${_instance.hashCode}');
+    return _instance;
+  }
+  SyncService._internal() {
+    print('[SyncService] Instance created with hashCode: $hashCode');
+  }
 
   String? _authToken;
   final _encryption = EncryptionService();
 
+  /// 檢查是否有 auth token
+  bool get hasAuthToken => _authToken != null;
+
   void setAuthToken(String token) {
     _authToken = token;
-    print('[SyncService] Auth token SET: ${token.substring(0, 20)}...');
+    print('[SyncService] Auth token SET on instance ${hashCode}: ${token.substring(0, 20)}...');
   }
 
   void clear() {
@@ -129,30 +137,39 @@ class SyncService {
 
   /// Get all connections from server
   Future<List<Map<String, dynamic>>> getConnections() async {
-    print('[SyncService] getConnections called, authToken: ${_authToken != null ? "SET" : "NULL"}');
+    print('>>> [SyncService] getConnections CALLED <<<');
+    print('[SyncService] authToken: ${_authToken != null ? "SET (${_authToken!.substring(0, 20)}...)" : "NULL"}');
+
     if (_authToken == null) {
-      print('[SyncService] getConnections: No auth token!');
+      print('[SyncService] getConnections: No auth token! Returning empty list');
       return [];
     }
 
     try {
-      print('[SyncService] getConnections: Calling ${ApiConfig.baseUrl}/sync/connections');
+      final url = '${ApiConfig.baseUrl}/sync/connections';
+      print('[SyncService] getConnections: Calling $url');
+      print('[SyncService] getConnections: Headers: ${ApiConfig.authHeaders(_authToken!)}');
+
       final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/sync/connections'),
+        Uri.parse(url),
         headers: ApiConfig.authHeaders(_authToken!),
       ).timeout(const Duration(seconds: 10));
 
       print('[SyncService] getConnections: Response status ${response.statusCode}');
-      print('[SyncService] getConnections: Response body: ${response.body.substring(0, response.body.length > 500 ? 500 : response.body.length)}...');
+      print('[SyncService] getConnections: Response body (first 500 chars): ${response.body.substring(0, response.body.length > 500 ? 500 : response.body.length)}');
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        print('[SyncService] getConnections: success=${data['success']}, connections count=${(data['connections'] as List?)?.length ?? 0}');
+        final connectionsList = data['connections'] as List?;
+        print('[SyncService] getConnections: success=${data['success']}, connections count=${connectionsList?.length ?? 0}');
+
         if (data['success'] == true) {
-          final connections = List<Map<String, dynamic>>.from(data['connections'] ?? []);
+          final connections = List<Map<String, dynamic>>.from(connectionsList ?? []);
+          print('[SyncService] getConnections: Parsed ${connections.length} connections');
+
           // 解密密碼
           for (var conn in connections) {
-            print('[SyncService] Loaded connection: ${conn['name']}, type: ${conn['type']}, group: ${conn['group_name']}');
+            print('[SyncService] Connection: ${conn['name']}, ssh_key_id: ${conn['ssh_key_id']}');
             if (conn['password_encrypted'] != null && _encryption.isInitialized) {
               try {
                 conn['password'] = _encryption.decrypt(conn['password_encrypted']);
@@ -161,15 +178,44 @@ class SyncService {
               }
             }
           }
+          print('[SyncService] getConnections: Returning ${connections.length} connections');
           return connections;
+        } else {
+          print('[SyncService] getConnections: success is not true!');
         }
       } else {
-        print('[SyncService] getConnections: Bad response: ${response.body}');
+        print('[SyncService] getConnections: Bad status code: ${response.statusCode}');
+        print('[SyncService] getConnections: Response body: ${response.body}');
+      }
+    } catch (e, stackTrace) {
+      print('[SyncService] getConnections ERROR: $e');
+      print('[SyncService] getConnections Stack: $stackTrace');
+    }
+    print('[SyncService] getConnections: Returning empty list (fallthrough)');
+    return [];
+  }
+
+  /// 修復連線中的 SSH 金鑰 ID（將名稱轉換為 ID）
+  Future<Map<String, dynamic>?> fixSSHKeyIds() async {
+    if (_authToken == null) return null;
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/sync/connections/fix-ssh-keys'),
+        headers: ApiConfig.authHeaders(_authToken!),
+      ).timeout(const Duration(seconds: 10));
+
+      print('[SyncService] fixSSHKeyIds: Response status ${response.statusCode}');
+      print('[SyncService] fixSSHKeyIds: Response body: ${response.body}');
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return data;
       }
     } catch (e) {
-      print('[SyncService] Error getting connections: $e');
+      print('[SyncService] Error fixing SSH key IDs: $e');
     }
-    return [];
+    return null;
   }
 
   /// Save connection to server
@@ -208,7 +254,7 @@ class SyncService {
         'type': type,
         if (serverId != null) 'id': serverId,  // 用於更新
       };
-      print('[SyncService] Saving connection: $name, type: $type, group: $groupName, serverId: $serverId');
+      print('[SyncService] Saving connection: $name, type: $type, group: $groupName, serverId: $serverId, sshKeyId: $sshKeyId, authMethod: $authMethod');
 
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/sync/connections'),
@@ -253,6 +299,55 @@ class SyncService {
       print('[SyncService] Error deleting connection: $e');
     }
     return false;
+  }
+
+  /// Diagnose connection issues - show current user and database state
+  Future<Map<String, dynamic>?> diagnoseConnections() async {
+    if (_authToken == null) {
+      print('[SyncService] diagnoseConnections: No auth token');
+      return null;
+    }
+
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/sync/connections/diagnose'),
+        headers: ApiConfig.authHeaders(_authToken!),
+      ).timeout(const Duration(seconds: 10));
+
+      print('[SyncService] Diagnose response: ${response.statusCode} - ${response.body}');
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body);
+      }
+    } catch (e) {
+      print('[SyncService] Error diagnosing connections: $e');
+    }
+    return null;
+  }
+
+  /// Migrate connections from another user to current user
+  Future<Map<String, dynamic>?> migrateConnections(int sourceUserId) async {
+    if (_authToken == null) {
+      print('[SyncService] migrateConnections: No auth token');
+      return null;
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/sync/connections/migrate'),
+        headers: ApiConfig.authHeaders(_authToken!),
+        body: jsonEncode({'source_user_id': sourceUserId}),
+      ).timeout(const Duration(seconds: 10));
+
+      print('[SyncService] Migrate response: ${response.statusCode} - ${response.body}');
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body);
+      }
+    } catch (e) {
+      print('[SyncService] Error migrating connections: $e');
+    }
+    return null;
   }
 
   /// Sync all local connections to server

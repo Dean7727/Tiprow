@@ -10,6 +10,9 @@ class AIService {
   bool _hasPermission = false;
   bool _isAdmin = false;
   String _tier = 'none';
+  String _licenseType = 'none';
+  bool _licenseValid = false;
+  bool _licenseExpired = false;
   String _systemPrompt = 'You are a helpful terminal assistant. Help users with shell commands, SSH connections, and system administration tasks. Be concise and provide practical solutions.';
 
   // Token 限額（從後台同步）
@@ -28,6 +31,10 @@ class AIService {
   bool get isAdmin => _isAdmin;
   String get tier => _tier;
   String get systemPrompt => _systemPrompt;
+  String get licenseType => _licenseType;
+  bool get licenseValid => _licenseValid;
+  bool get licenseExpired => _licenseExpired;
+  String get debugInfo => 'license_type=$_licenseType, valid=$_licenseValid, expired=$_licenseExpired, tier=$_tier, has_permission=$_hasPermission, available=$_isAvailable';
 
   // Token 限額 getters
   Map<String, int> get dailyLimits => _dailyLimits;
@@ -35,6 +42,27 @@ class AIService {
   Map<String, int> get remaining => _remaining;
   int get inputRemaining => _remaining['input'] ?? 0;
   int get outputRemaining => _remaining['output'] ?? 0;
+  int get inputLimit => _dailyLimits['input'] ?? 0;
+  int get outputLimit => _dailyLimits['output'] ?? 0;
+  int get inputUsed => _dailyUsage['input'] ?? 0;
+  int get outputUsed => _dailyUsage['output'] ?? 0;
+  int get totalLimit => inputLimit + outputLimit;
+  int get totalUsed => inputUsed + outputUsed;
+
+  /// 檢查是否已用完
+  bool get isOverLimit => inputUsed >= inputLimit || outputUsed >= outputLimit;
+
+  /// 檢查是否接近限制 (80%)
+  bool get isNearLimit {
+    if (totalLimit == 0) return false;
+    return (totalUsed / totalLimit * 100) >= 80;
+  }
+
+  /// 已使用百分比
+  double get usedPercentage {
+    if (totalLimit == 0) return 100;
+    return (totalUsed / totalLimit * 100).clamp(0, 100);
+  }
 
   void setAuthToken(String token) {
     _authToken = token;
@@ -69,14 +97,18 @@ class AIService {
     if (_authToken == null) {
       _isAvailable = false;
       _hasPermission = false;
+      print('[AIService] No auth token');
       return false;
     }
 
     try {
+      print('[AIService] Checking availability...');
       final response = await http.get(
         Uri.parse('${ApiConfig.baseUrl}/ai/status'),
         headers: ApiConfig.authHeaders(_authToken!),
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(const Duration(seconds: 10));
+
+      print('[AIService] Response: ${response.statusCode}');
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -84,6 +116,13 @@ class AIService {
         _hasPermission = data['has_permission'] ?? false;
         _isAdmin = data['is_admin'] ?? false;
         _tier = data['tier'] ?? 'none';
+        _licenseType = data['license_type'] ?? 'none';
+        _licenseValid = data['license_valid'] ?? false;
+        _licenseExpired = data['license_expired'] ?? false;
+
+        // 調試資訊
+        print('[AIService] $debugInfo');
+
         // 如果後端沒有返回模型，保持當前設定
         if (data['model'] != null) {
           _modelName = data['model'];
@@ -95,6 +134,7 @@ class AIService {
             'input': data['daily_limits']['input'] ?? 0,
             'output': data['daily_limits']['output'] ?? 0,
           };
+          print('[AIService] daily_limits: $_dailyLimits');
         }
         if (data['daily_usage'] != null) {
           _dailyUsage = {
@@ -110,8 +150,13 @@ class AIService {
         }
 
         return _isAvailable && _hasPermission;
+      } else {
+        print('[AIService] Error: HTTP ${response.statusCode} - ${response.body}');
+        _isAvailable = false;
+        _hasPermission = false;
       }
     } catch (e) {
+      print('[AIService] Exception: $e');
       _isAvailable = false;
       _hasPermission = false;
     }

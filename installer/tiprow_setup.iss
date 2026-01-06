@@ -2,9 +2,9 @@
 ; Version 1.0.0
 
 #define MyAppName "Tiprow"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "TechGenius Labs"
-#define MyAppURL "https://techgenius.tiprow.com"
+#define MyAppURL "https://techgenius.tiprow.ngrok.app"
 #define MyAppExeName "termail.exe"
 
 [Setup]
@@ -13,7 +13,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
-AppSupportURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/support
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
@@ -21,6 +21,7 @@ AllowNoIcons=yes
 OutputDir=..\build\installer
 OutputBaseFilename=Tiprow-Windows-v{#MyAppVersion}-Setup
 SetupIconFile=..\windows\runner\resources\app_icon.ico
+WizardSmallImageFile=logo.bmp
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

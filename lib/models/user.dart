@@ -62,17 +62,25 @@ class TokenLimits {
 
   int get totalLimit => inputLimit + outputLimit;
 
-  /// 根據授權類型獲取 Token 限制
+  /// 從伺服器 Map 建立（用於後台同步）
+  factory TokenLimits.fromMap(Map<String, int> map) {
+    return TokenLimits(
+      inputLimit: map['input'] ?? 0,
+      outputLimit: map['output'] ?? 0,
+    );
+  }
+
+  /// 預設限額（後備用，當後台無法連線時使用）
   static TokenLimits forLicense(LicenseType type) {
     switch (type) {
       case LicenseType.trial:
-        return const TokenLimits(inputLimit: 10000, outputLimit: 20000);  // 30,000 總計
+        return const TokenLimits(inputLimit: 10000, outputLimit: 20000);
       case LicenseType.basic:
-        return const TokenLimits(inputLimit: 50000, outputLimit: 100000);  // 150,000 總計
+        return const TokenLimits(inputLimit: 50000, outputLimit: 100000);
       case LicenseType.pro:
-        return const TokenLimits(inputLimit: 200000, outputLimit: 400000);  // 600,000 總計
+        return const TokenLimits(inputLimit: 200000, outputLimit: 400000);
       case LicenseType.premium:
-        return const TokenLimits(inputLimit: 400000, outputLimit: 600000);  // 1,000,000 總計
+        return const TokenLimits(inputLimit: 400000, outputLimit: 600000);
       case LicenseType.expired:
       case LicenseType.none:
         return const TokenLimits(inputLimit: 0, outputLimit: 0);
@@ -282,9 +290,10 @@ class LicenseInfo {
     }
   }
 
+  /// 預設 Token 限額文字（後備用，實際限額從 AIService 獲取）
   String get tokenLimitText {
     final limits = tokenLimits;
     if (limits.totalLimit == 0) return '無 AI 用量';
-    return '${TokenLimits.formatNumber(limits.totalLimit)} tokens/月';
+    return '${TokenLimits.formatNumber(limits.totalLimit)} tokens/日';
   }
 }

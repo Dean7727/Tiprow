@@ -120,6 +120,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   final _remoteService = RemoteService();
   List<RemoteConnection> _remoteConnections = [];
 
+  // Port forwarding
+  final List<_PortForward> _portForwards = [];
+
   // Double Ctrl+C detection
   DateTime? _lastCtrlC;
 
@@ -1860,9 +1863,50 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     // 嘗試從 server 載入連線
     try {
+      // 再次確認auth token已設定
+      final tokenCheck = await _authService.getToken();
+      if (tokenCheck != null) {
+        syncService.setAuthToken(tokenCheck);
+        debugPrint('[Load] 呼叫getConnections前再次設定auth token');
+      } else {
+        debugPrint('[Load] 警告：getConnections前token仍為null！');
+      }
+
+      // 先修復 SSH 金鑰 ID（將名稱轉換為 ID）
+      debugPrint('[Load] 正在修復 SSH 金鑰 ID...');
+      final fixResult = await syncService.fixSSHKeyIds();
+      if (fixResult != null && fixResult['fixed_count'] != null && fixResult['fixed_count'] > 0) {
+        debugPrint('[Load] 已修復 ${fixResult['fixed_count']} 個連線的 SSH 金鑰 ID');
+      }
+
       debugPrint('[Load] 正在呼叫 syncService.getConnections()...');
       final serverConnections = await syncService.getConnections();
       debugPrint('[Load] Server 返回 ${serverConnections.length} 個連線');
+
+      // 如果沒有連線，自動執行診斷
+      if (serverConnections.isEmpty) {
+        debugPrint('[Load] 連線為空，執行診斷...');
+        final diagnose = await syncService.diagnoseConnections();
+        if (diagnose != null) {
+          final currentUser = diagnose['current_user'];
+          final allUsers = diagnose['all_users_with_connections'] as List? ?? [];
+          debugPrint('[Diagnose] 當前用戶: ID=${currentUser['id']}, Email=${currentUser['email']}, 連線數=${currentUser['connection_count']}');
+          debugPrint('[Diagnose] 所有有連線的用戶: $allUsers');
+
+          // 如果有其他用戶有連線，詢問是否遷移
+          if (allUsers.isNotEmpty && currentUser['connection_count'] == 0) {
+            final otherUserWithConns = allUsers.firstWhere(
+              (u) => u['user_id'] != currentUser['id'] && u['connection_count'] > 0,
+              orElse: () => null,
+            );
+            if (otherUserWithConns != null && mounted) {
+              debugPrint('[Diagnose] 發現 user_id=${otherUserWithConns['user_id']} 有 ${otherUserWithConns['connection_count']} 個連線，可能需要遷移');
+              // 顯示遷移對話框
+              _showMigrationDialog(otherUserWithConns['user_id'], otherUserWithConns['email'], otherUserWithConns['connection_count']);
+            }
+          }
+        }
+      }
 
       // 顯示載入結果 Toast
       if (mounted) {
@@ -1872,7 +1916,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       // 印出每個連線的詳細資訊
       for (int i = 0; i < serverConnections.length; i++) {
         final conn = serverConnections[i];
-        debugPrint('[Load] 連線[$i]: name=${conn['name']}, host=${conn['host']}, group=${conn['group_name']}, type=${conn['type']}');
+        debugPrint('[Load] 連線[$i]: name=${conn['name']}, host=${conn['host']}, group=${conn['group_name']}, type=${conn['type']}, ssh_key_id=${conn['ssh_key_id']}');
       }
 
       if (serverConnections.isNotEmpty) {
@@ -1902,22 +1946,44 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ));
         }
 
+        // 從伺服器載入群組設定（圖示、顏色）
+        final serverGroups = await syncService.getGroups();
+        final groupSettings = <String, Map<String, dynamic>>{};
+        for (final g in serverGroups) {
+          groupSettings[g['name'] ?? ''] = g;
+        }
+        debugPrint('[Load] 從伺服器載入 ${serverGroups.length} 個群組設定');
+
         // 創建群組
         final List<ConnectionGroup> groups = [];
         for (final entry in groupMap.entries) {
           IconData icon = Icons.dns;
           Color color = const Color(0xFF2196F3);
 
-          final name = entry.key.toLowerCase();
-          if (name.contains('database') || name.contains('資料庫')) {
-            icon = Icons.storage;
-            color = const Color(0xFF9C27B0);
-          } else if (name.contains('cloud') || name.contains('雲端')) {
-            icon = Icons.cloud;
-            color = const Color(0xFF00BCD4);
-          } else if (name.contains('local') || name.contains('本機')) {
-            icon = Icons.computer;
-            color = const Color(0xFF4CAF50);
+          // 優先使用伺服器的群組設定
+          if (groupSettings.containsKey(entry.key)) {
+            final settings = groupSettings[entry.key]!;
+            final iconCode = settings['icon_code'];
+            final colorValue = settings['color_value'];
+            if (iconCode != null) {
+              icon = IconData(iconCode is int ? iconCode : int.tryParse(iconCode.toString()) ?? 0xe1b1, fontFamily: 'MaterialIcons');
+            }
+            if (colorValue != null) {
+              color = Color(colorValue is int ? colorValue : int.tryParse(colorValue.toString()) ?? 0xFF2196F3);
+            }
+          } else {
+            // 備用：根據名稱推斷
+            final name = entry.key.toLowerCase();
+            if (name.contains('database') || name.contains('資料庫')) {
+              icon = Icons.storage;
+              color = const Color(0xFF9C27B0);
+            } else if (name.contains('cloud') || name.contains('雲端')) {
+              icon = Icons.cloud;
+              color = const Color(0xFF00BCD4);
+            } else if (name.contains('local') || name.contains('本機')) {
+              icon = Icons.computer;
+              color = const Color(0xFF4CAF50);
+            }
           }
 
           groups.add(ConnectionGroup(
@@ -1965,7 +2031,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     // 在保存前記錄密碼狀態
     for (final g in _connectionGroups) {
       for (final c in g.connections) {
-        debugPrint('[Save] 連線: ${c.name}, 密碼: ${c.password != null && c.password!.isNotEmpty ? "有(${c.password!.length}字)" : "無"}');
+        debugPrint('[Save] 連線: ${c.name}, 密碼: ${c.password != null && c.password!.isNotEmpty ? "有(${c.password!.length}字)" : "無"}, sshKeyId: ${c.sshKeyId}');
       }
     }
     final groupsJson = jsonEncode(_connectionGroups.map((g) => {
@@ -2060,6 +2126,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
       for (int i = 0; i < group.connections.length; i++) {
         final conn = group.connections[i];
         // 同步所有連線（新增或更新）
+        final sshKeyIdInt = conn.sshKeyId != null && conn.sshKeyId!.isNotEmpty ? int.tryParse(conn.sshKeyId!) : null;
+        print('[SaveConn] Saving: ${conn.name}, sshKeyId=${conn.sshKeyId}, sshKeyIdInt=$sshKeyIdInt, serverId=${conn.serverId}');
         final result = await syncService.saveConnection(
           groupName: group.name,
           name: conn.name,
@@ -2067,11 +2135,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
           port: conn.port,
           username: conn.username,
           password: conn.password,
-          authMethod: conn.sshKeyId != null ? 'key' : 'password',
-          sshKeyId: conn.sshKeyId != null ? int.tryParse(conn.sshKeyId!) : null,
+          authMethod: conn.sshKeyId != null && conn.sshKeyId!.isNotEmpty ? 'key' : 'password',
+          sshKeyId: sshKeyIdInt,
           type: conn.type,
           serverId: conn.serverId,  // 如果有 serverId 就更新，沒有就新增
         );
+        print('[SaveConn] Result: $result');
 
         // 更新本地的 serverId（如果是新增的連線）
         if (result != null && result['id'] != null && conn.serverId == null) {
@@ -3170,13 +3239,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     future: _loadSSHKeysList(),
                     builder: (context, snapshot) {
                       final keys = snapshot.data ?? [];
+                      // 驗證 selectedSshKeyId 是否存在於 keys 中
+                      final validKeyIds = keys.map((k) => k['id']?.toString()).whereType<String>().toList();
+                      debugPrint('[EditConn] SSH Keys loaded: ${keys.length}, selectedSshKeyId=$selectedSshKeyId (type: ${selectedSshKeyId.runtimeType})');
+                      debugPrint('[EditConn] Valid key IDs: $validKeyIds');
+                      debugPrint('[EditConn] conn.sshKeyId original: ${conn.sshKeyId} (type: ${conn.sshKeyId.runtimeType})');
+
+                      // 不要自動重設 - 讓使用者手動選擇
+                      // 如果 selectedSshKeyId 不在列表中但不為 null，顯示警告但不重設
+
                       return DropdownButtonFormField<String>(
-                        value: selectedSshKeyId,
+                        value: (selectedSshKeyId != null && validKeyIds.contains(selectedSshKeyId))
+                            ? selectedSshKeyId
+                            : null,
                         dropdownColor: const Color(0xFF3A3A4E),
                         style: const TextStyle(color: Colors.white),
                         decoration: InputDecoration(
                           labelText: 'SSH 金鑰',
                           labelStyle: TextStyle(color: Colors.white),
+                          suffixIcon: selectedSshKeyId != null
+                              ? Icon(Icons.vpn_key, color: Colors.green.shade400, size: 20)
+                              : null,
                         ),
                         items: [
                           const DropdownMenuItem<String>(
@@ -3189,7 +3272,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               children: [
                                 Icon(Icons.vpn_key, size: 16, color: Colors.blue.shade400),
                                 const SizedBox(width: 8),
-                                Text(key['name'] as String),
+                                Expanded(child: Text(key['name'] as String? ?? '未命名')),
                                 if (key['hasPassphrase'] == true) ...[
                                   const SizedBox(width: 8),
                                   Icon(Icons.lock, size: 12, color: Colors.orange.shade400),
@@ -3199,6 +3282,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           )),
                         ],
                         onChanged: (value) {
+                          debugPrint('[EditConn] SSH Key changed to: $value');
                           setEditState(() => selectedSshKeyId = value);
                         },
                       );
@@ -3499,7 +3583,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ),
                 // 終端和 AI bar 之間的間距
                 if (_terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode)
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 15),
                 // AI Input Bar - Claude Code 風格 (底部簡單輸入列)
                 Builder(builder: (context) {
                   final shouldShow = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
@@ -3605,78 +3689,183 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.only(left: 4, right: 12, top: 8, bottom: 8),
       decoration: BoxDecoration(
         color: const Color(0xFF1E1E2E),
         border: Border(top: BorderSide(color: Colors.grey.shade800)),
       ),
       child: Row(
         children: [
-          // AI 狀態指示
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Colors.purple.shade700, Colors.blue.shade700],
-              ),
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_aiProcessing)
-                  SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.5,
-                      color: Colors.white,
+          // 當前 AI 模型名稱（可下拉選擇）
+          PopupMenuButton<String>(
+            offset: const Offset(0, -200),
+            onSelected: (model) async {
+              await _aiService.setModel(model);
+              setState(() {});
+            },
+            itemBuilder: (context) {
+              return [
+                // Llama 系列
+                'llama3.3',
+                'llama3.2',
+                'llama3.1',
+                'llama3',
+                // Mistral 系列
+                'mistral',
+                'mistral-nemo',
+                'mixtral',
+                // 程式碼模型
+                'codellama',
+                'codegemma',
+                'starcoder2',
+                // DeepSeek 系列
+                'deepseek-coder',
+                'deepseek-coder-v2',
+                // Qwen 系列
+                'qwen2.5',
+                'qwen2.5-coder',
+                'qwq',
+                // Gemma 系列
+                'gemma2',
+                'gemma',
+                // Phi 系列
+                'phi3',
+                'phi3.5',
+                // 其他
+                'command-r',
+                'yi',
+                'solar',
+                'openchat',
+                'neural-chat',
+                'dolphin-mixtral',
+                'nous-hermes2',
+              ].map((model) => PopupMenuItem<String>(
+                value: model,
+                child: Row(
+                  children: [
+                    Icon(
+                      model == _aiService.modelName ? Icons.check : null,
+                      size: 16,
+                      color: Colors.green,
                     ),
-                  )
-                else
-                  const Icon(Icons.auto_awesome, size: 12, color: Colors.white),
-                const SizedBox(width: 4),
-                Text(
-                  'AI',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                  ),
+                    const SizedBox(width: 8),
+                    Text(model),
+                  ],
                 ),
-              ],
+              )).toList();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.purple.shade700.withOpacity(0.3),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: Colors.purple.shade600,
+                  width: 0.5,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _aiService.modelName,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.arrow_drop_down, size: 16, color: Colors.white70),
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 8),
-          // 權限與額度提示
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: _aiService.isAdmin
-                  ? Colors.amber.shade700.withOpacity(0.3)
-                  : _aiService.tier == 'premium'
-                      ? Colors.green.shade700.withOpacity(0.3)
-                      : Colors.blue.shade700.withOpacity(0.3),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color: _aiService.isAdmin
-                    ? Colors.amber.shade600
-                    : _aiService.tier == 'premium'
-                        ? Colors.green.shade600
-                        : Colors.blue.shade600,
-                width: 0.5,
+          const SizedBox(width: 4),
+          // 當前 AI 權限模式（可下拉選擇）
+          PopupMenuButton<String>(
+            offset: const Offset(0, -220),
+            onSelected: (level) async {
+              setState(() {
+                _aiPermissionLevel = level;
+              });
+              // 保存到本地
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('ai_permission_level', level);
+            },
+            itemBuilder: (context) {
+              final options = [
+                {'value': 'full', 'label': '自動執行', 'desc': 'AI 指令自動執行', 'color': Colors.green},
+                {'value': 'approval', 'label': '需確認', 'desc': '執行前需確認', 'color': Colors.orange},
+                {'value': 'readonly', 'label': '唯讀', 'desc': '只能查詢', 'color': Colors.blue},
+                {'value': 'none', 'label': '停用', 'desc': 'AI 功能停用', 'color': Colors.red},
+              ];
+              return options.map((opt) => PopupMenuItem<String>(
+                value: opt['value'] as String,
+                child: Row(
+                  children: [
+                    Icon(
+                      opt['value'] == _aiPermissionLevel ? Icons.check : null,
+                      size: 16,
+                      color: opt['color'] as Color,
+                    ),
+                    const SizedBox(width: 8),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(opt['label'] as String, style: TextStyle(fontWeight: FontWeight.w500)),
+                        Text(opt['desc'] as String, style: TextStyle(fontSize: 11, color: Colors.grey)),
+                      ],
+                    ),
+                  ],
+                ),
+              )).toList();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: _aiPermissionLevel == 'full'
+                    ? Colors.green.shade700.withOpacity(0.3)
+                    : _aiPermissionLevel == 'approval'
+                        ? Colors.orange.shade700.withOpacity(0.3)
+                        : _aiPermissionLevel == 'readonly'
+                            ? Colors.blue.shade700.withOpacity(0.3)
+                            : Colors.red.shade700.withOpacity(0.3),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: _aiPermissionLevel == 'full'
+                      ? Colors.green.shade600
+                      : _aiPermissionLevel == 'approval'
+                          ? Colors.orange.shade600
+                          : _aiPermissionLevel == 'readonly'
+                              ? Colors.blue.shade600
+                              : Colors.red.shade600,
+                  width: 0.5,
+                ),
               ),
-            ),
-            child: Text(
-              _aiService.isAdmin
-                  ? '👑 Admin'
-                  : _aiService.tier == 'premium'
-                      ? '⭐ Premium'
-                      : '✨ Pro',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 10,
-                fontWeight: FontWeight.w500,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    _aiPermissionLevel == 'full'
+                        ? '自動執行'
+                        : _aiPermissionLevel == 'approval'
+                            ? '需確認'
+                            : _aiPermissionLevel == 'readonly'
+                                ? '唯讀'
+                                : '停用',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(Icons.arrow_drop_down, size: 14, color: Colors.white70),
+                ],
               ),
             ),
           ),
@@ -3757,6 +3946,35 @@ class _TerminalScreenState extends State<TerminalScreen> {
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
             ),
+          // 刷新/重置按鈕
+          IconButton(
+            icon: Icon(
+              Icons.refresh,
+              size: 16,
+              color: Colors.grey.shade400,
+            ),
+            tooltip: '重置 AI 狀態',
+            onPressed: () {
+              setState(() {
+                _aiProcessing = false;
+                _currentAgentStep = '';
+                _currentAgentTask = null;
+                _agentHistory = [];
+                currentTab.pendingCommand = null;
+                currentTab.aiInputController.clear();
+              });
+              // 顯示提示
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('AI 狀態已重置'),
+                  duration: Duration(seconds: 1),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            },
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          ),
           // 關閉 AI 模式
           IconButton(
             icon: Icon(Icons.close, size: 16, color: Colors.grey.shade500),
@@ -3796,7 +4014,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (!_aiService.isAvailable) {
       String reason = '';
       if (!_aiService.hasPermission) {
-        reason = '無權限，請升級會員';
+        reason = '無權限 (tier: ${_aiService.tier})，請升級會員';
       } else {
         reason = '後端服務離線';
       }
@@ -3999,6 +4217,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
         // 記錄完成
         await _saveAILog(type: 'response', content: result.message ?? '任務完成');
+
+        // 在終端機顯示結語
+        final doneMessage = result.message ?? '任務完成';
+        _terminal.write('\r\n\x1B[32m✓ AI: $doneMessage\x1B[0m\r\n');
 
         // 顯示完成通知
         _showAICompletionNotification(
@@ -7538,6 +7760,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ));
         });
         _scrollAIToBottom(tab);
+
+        // 在終端機顯示結語
+        final doneMessage = result.message ?? '任務完成';
+        tab.terminal.write('\r\n\x1B[32m✓ AI: $doneMessage\x1B[0m\r\n');
         return;
 
       } else {
@@ -9091,6 +9317,51 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   );
                   final created = await _remoteService.createConnection(newConn);
                   success = created != null;
+
+                  // quickConnect 模式：直接連線
+                  if (success && quickConnect && created != null) {
+                    Navigator.pop(context);
+                    await _loadRemoteConnections();
+                    // 取得完整連線資訊並連線
+                    final fullConn = await _remoteService.connect(created.id);
+                    if (fullConn != null) {
+                      if (fullConn.type == 'rdp') {
+                        if (mounted) {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (context) => RDPConnectionScreen(
+                                host: fullConn.host,
+                                port: fullConn.port,
+                                username: fullConn.username,
+                                password: fullConn.password,
+                                domain: fullConn.domain,
+                                connectionName: fullConn.name,
+                                fullscreen: fullConn.fullscreen,
+                                screenWidth: fullConn.screenWidth,
+                                screenHeight: fullConn.screenHeight,
+                                colorDepth: fullConn.colorDepth,
+                                useWebAccount: fullConn.useWebAccount,
+                              ),
+                            ),
+                          );
+                        }
+                      } else if (fullConn.type == 'vnc') {
+                        if (mounted) {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (context) => VNCViewerScreen(
+                                host: fullConn.host,
+                                port: fullConn.port,
+                                password: fullConn.password,
+                                connectionName: fullConn.name,
+                              ),
+                            ),
+                          );
+                        }
+                      }
+                    }
+                    return;
+                  }
                 }
 
                 if (success) {
@@ -10797,56 +11068,468 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   void _showPortForwarding() {
+    // 檢查是否有 SSH 連線
+    final currentTab = _terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex] : null;
+    final sshClient = currentTab?.sshClient;
+
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.settings_ethernet, color: Colors.white),
-            const SizedBox(width: 12),
-            Text(t('port_forwarding'), style: const TextStyle(color: Colors.white)),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Row(
+            children: [
+              Icon(Icons.settings_ethernet, color: Colors.white),
+              const SizedBox(width: 12),
+              Text(t('port_forwarding'), style: const TextStyle(color: Colors.white)),
+            ],
+          ),
+          content: SizedBox(
+            width: 500,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 連線狀態
+                if (sshClient == null)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade900.withOpacity(0.3),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade400),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.warning, color: Colors.red.shade400, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '需要 SSH 連線才能使用通訊轉發功能',
+                            style: TextStyle(color: Colors.red.shade300, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade900.withOpacity(0.3),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.green.shade400),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.check_circle, color: Colors.green.shade400, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '已連線至 ${currentTab?.connectedHost ?? "SSH"}',
+                            style: TextStyle(color: Colors.green.shade300, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 16),
+
+                // 現有轉發列表
+                if (_portForwards.isNotEmpty) ...[
+                  Text('目前轉發', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  const SizedBox(height: 8),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 150),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: _portForwards.length,
+                      itemBuilder: (context, index) {
+                        final pf = _portForwards[index];
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E1E2E),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                pf.type == 'local' ? Icons.arrow_forward : Icons.arrow_back,
+                                color: pf.type == 'local' ? Colors.blue.shade400 : Colors.orange.shade400,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      pf.type == 'local' ? '本地轉發 (Local)' : '遠端轉發 (Remote)',
+                                      style: TextStyle(color: Colors.white70, fontSize: 11),
+                                    ),
+                                    Text(
+                                      'localhost:${pf.localPort} → ${pf.remoteHost}:${pf.remotePort}',
+                                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: pf.isActive ? Colors.green.shade700 : Colors.grey.shade700,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  pf.isActive ? '運行中' : '已停止',
+                                  style: const TextStyle(color: Colors.white, fontSize: 10),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton(
+                                icon: Icon(Icons.close, color: Colors.red.shade400, size: 18),
+                                onPressed: () {
+                                  pf.close();
+                                  setState(() {
+                                    _portForwards.removeAt(index);
+                                  });
+                                  setDialogState(() {});
+                                },
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                // 新增轉發按鈕
+                if (sshClient != null)
+                  Center(
+                    child: ElevatedButton.icon(
+                      onPressed: () => _showAddPortForwardDialog(sshClient, setDialogState),
+                      icon: const Icon(Icons.add, color: Colors.white),
+                      label: Text(t('add_tunnel'), style: const TextStyle(color: Colors.white)),
+                      style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade400),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('close'), style: const TextStyle(color: Colors.white)),
+            ),
           ],
         ),
-        content: SizedBox(
-          width: 450,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+      ),
+    );
+  }
+
+  void _showAddPortForwardDialog(SSHClient sshClient, StateSetter parentSetState) {
+    final localPortController = TextEditingController(text: '8080');
+    final remoteHostController = TextEditingController(text: 'localhost');
+    final remotePortController = TextEditingController(text: '80');
+    String forwardType = 'local';
+    String? errorMessage;
+    bool isLoading = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E2E),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Column(
+              Icon(Icons.add_circle, color: Colors.orange.shade400),
+              const SizedBox(width: 12),
+              const Text('新增通道', style: TextStyle(color: Colors.white)),
+            ],
+          ),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 轉發類型選擇
+                const Text('轉發類型', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                const SizedBox(height: 8),
+                Row(
                   children: [
-                    Icon(Icons.info_outline, size: 32, color: Colors.grey.shade500),
-                    const SizedBox(height: 12),
-                    Text(
-                      t('port_forwarding_desc'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white, fontSize: 13),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => forwardType = 'local'),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: forwardType == 'local' ? Colors.blue.shade400.withOpacity(0.2) : const Color(0xFF1E1E2E),
+                            border: Border.all(color: forwardType == 'local' ? Colors.blue.shade400 : Colors.grey.shade700),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Column(
+                            children: [
+                              Icon(Icons.arrow_forward, color: forwardType == 'local' ? Colors.blue.shade400 : Colors.grey.shade500),
+                              const SizedBox(height: 4),
+                              Text('本地轉發', style: TextStyle(color: forwardType == 'local' ? Colors.blue.shade300 : Colors.grey.shade400, fontSize: 12)),
+                              Text('Local → Remote', style: TextStyle(color: Colors.grey.shade600, fontSize: 10)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => forwardType = 'remote'),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: forwardType == 'remote' ? Colors.orange.shade400.withOpacity(0.2) : const Color(0xFF1E1E2E),
+                            border: Border.all(color: forwardType == 'remote' ? Colors.orange.shade400 : Colors.grey.shade700),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Column(
+                            children: [
+                              Icon(Icons.arrow_back, color: forwardType == 'remote' ? Colors.orange.shade400 : Colors.grey.shade500),
+                              const SizedBox(height: 4),
+                              Text('遠端轉發', style: TextStyle(color: forwardType == 'remote' ? Colors.orange.shade300 : Colors.grey.shade400, fontSize: 12)),
+                              Text('Remote → Local', style: TextStyle(color: Colors.grey.shade600, fontSize: 10)),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                onPressed: () {},
-                icon: const Icon(Icons.add, color: Colors.white),
-                label: Text(t('add_tunnel'), style: TextStyle(color: Colors.white)),
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade400),
-              ),
-            ],
+                const SizedBox(height: 16),
+
+                // 本地端口
+                const Text('本地端口', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: localPortController,
+                  style: const TextStyle(color: Colors.white),
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    hintText: '例: 8080',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: Colors.grey.shade700),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // 遠端主機
+                const Text('遠端主機', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: remoteHostController,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText: '例: localhost 或 192.168.1.100',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: Colors.grey.shade700),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // 遠端端口
+                const Text('遠端端口', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: remotePortController,
+                  style: const TextStyle(color: Colors.white),
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    hintText: '例: 80, 3306, 5432',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: Colors.grey.shade700),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+
+                // 錯誤訊息
+                if (errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade900.withOpacity(0.3),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.error, color: Colors.red.shade400, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            errorMessage!,
+                            style: TextStyle(color: Colors.red.shade300, fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消', style: TextStyle(color: Colors.white70)),
+            ),
+            ElevatedButton(
+              onPressed: isLoading ? null : () async {
+                final localPort = int.tryParse(localPortController.text);
+                final remoteHost = remoteHostController.text.trim();
+                final remotePort = int.tryParse(remotePortController.text);
+
+                if (localPort == null || localPort < 1 || localPort > 65535) {
+                  setDialogState(() => errorMessage = '本地端口必須是 1-65535 之間的數字');
+                  return;
+                }
+                if (remoteHost.isEmpty) {
+                  setDialogState(() => errorMessage = '請輸入遠端主機');
+                  return;
+                }
+                if (remotePort == null || remotePort < 1 || remotePort > 65535) {
+                  setDialogState(() => errorMessage = '遠端端口必須是 1-65535 之間的數字');
+                  return;
+                }
+
+                setDialogState(() {
+                  isLoading = true;
+                  errorMessage = null;
+                });
+
+                try {
+                  if (forwardType == 'local') {
+                    // 本地轉發：監聽本地端口，轉發到遠端
+                    final serverSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, localPort);
+
+                    final portForward = _PortForward(
+                      id: DateTime.now().millisecondsSinceEpoch.toString(),
+                      type: 'local',
+                      localPort: localPort,
+                      remoteHost: remoteHost,
+                      remotePort: remotePort,
+                      serverSocket: serverSocket,
+                    );
+
+                    // 處理連線
+                    serverSocket.listen((Socket clientSocket) async {
+                      try {
+                        final channel = await sshClient.forwardLocal(remoteHost, remotePort);
+                        // 雙向轉發資料
+                        clientSocket.listen(
+                          (data) => channel.sink.add(data),
+                          onDone: () => channel.sink.close(),
+                          onError: (_) => channel.sink.close(),
+                        );
+                        channel.stream.listen(
+                          (data) => clientSocket.add(data),
+                          onDone: () => clientSocket.close(),
+                          onError: (_) => clientSocket.close(),
+                        );
+                      } catch (e) {
+                        debugPrint('Forward error: $e');
+                        clientSocket.close();
+                      }
+                    });
+
+                    setState(() {
+                      _portForwards.add(portForward);
+                    });
+
+                    _showOverlayToast('本地轉發已建立: localhost:$localPort → $remoteHost:$remotePort', Icons.check_circle);
+                  } else {
+                    // 遠端轉發
+                    final remoteForward = await sshClient.forwardRemote(
+                      host: remoteHost,
+                      port: remotePort,
+                    );
+
+                    if (remoteForward == null) {
+                      throw Exception('無法建立遠端轉發');
+                    }
+
+                    final portForward = _PortForward(
+                      id: DateTime.now().millisecondsSinceEpoch.toString(),
+                      type: 'remote',
+                      localPort: localPort,
+                      remoteHost: remoteHost,
+                      remotePort: remotePort,
+                      remoteForward: remoteForward,
+                    );
+
+                    // 處理來自遠端的連線
+                    remoteForward.connections.listen((connection) async {
+                      try {
+                        final localSocket = await Socket.connect(InternetAddress.loopbackIPv4, localPort);
+                        // 雙向轉發
+                        connection.stream.listen(
+                          (data) => localSocket.add(data),
+                          onDone: () => localSocket.close(),
+                          onError: (_) => localSocket.close(),
+                        );
+                        localSocket.listen(
+                          (data) => connection.sink.add(data),
+                          onDone: () => connection.sink.close(),
+                          onError: (_) => connection.sink.close(),
+                        );
+                      } catch (e) {
+                        debugPrint('Remote forward error: $e');
+                      }
+                    });
+
+                    setState(() {
+                      _portForwards.add(portForward);
+                    });
+
+                    _showOverlayToast('遠端轉發已建立: $remoteHost:$remotePort → localhost:$localPort', Icons.check_circle);
+                  }
+
+                  Navigator.pop(context);
+                  parentSetState(() {});
+                } catch (e) {
+                  setDialogState(() {
+                    isLoading = false;
+                    errorMessage = '建立通道失敗: $e';
+                  });
+                }
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue),
+              child: isLoading
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('建立', style: TextStyle(color: Colors.white)),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('close'), style: TextStyle(color: Colors.white)),
-          ),
-        ],
       ),
     );
   }
@@ -11648,13 +12331,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
     // 從伺服器載入金鑰
     try {
       final syncService = SyncService();
+      print('[SSH] SyncService instance: ${syncService.hashCode}, hasAuthToken: ${syncService.hasAuthToken}');
+
       final serverKeys = await syncService.getSSHKeys();
       print('[SSH] Server keys found: ${serverKeys.length}');
+
+      if (serverKeys.isEmpty) {
+        print('[SSH] WARNING: No SSH keys returned from server!');
+      }
 
       for (final key in serverKeys) {
         final keyIdStr = key['id']?.toString() ?? '';
         final keyName = key['name']?.toString() ?? '';
-        print('[SSH] Key id: "$keyIdStr", name: "$keyName", hasPrivateKey: ${key['privateKey'] != null}');
+        print('[SSH] Checking key - id: "$keyIdStr", name: "$keyName", hasPrivateKey: ${key['privateKey'] != null}');
 
         // 支援以 ID 或 name 匹配 (向後相容)
         if (keyIdStr == keyId || keyName == keyId) {
@@ -11662,9 +12351,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
           return key;
         }
       }
-      print('[SSH] No matching key found on server');
-    } catch (e) {
+      print('[SSH] No matching key found for: "$keyId"');
+    } catch (e, stackTrace) {
       print('[SSH] Error loading key from server: $e');
+      print('[SSH] Stack trace: $stackTrace');
     }
 
     return null;
@@ -12705,13 +13395,12 @@ del "%~f0"
                         ),
                         const SizedBox(height: 16),
 
-                        // 本月 Token 用量
+                        // 今日 Token 用量（從後台同步）
                         Builder(builder: (context) {
-                          final limits = license.tokenLimits;
-                          final usedPercent = _tokenUsage.usedPercentage(limits);
+                          final usedPercent = _aiService.usedPercentage;
                           final remainPercent = (100 - usedPercent).clamp(0, 100);
-                          final isNearLimit = _tokenUsage.isNearLimit(limits);
-                          final isOverLimit = _tokenUsage.isOverLimit(limits);
+                          final isNearLimit = _aiService.isNearLimit;
+                          final isOverLimit = _aiService.isOverLimit;
 
                           return Container(
                             padding: const EdgeInsets.all(16),
@@ -12732,7 +13421,7 @@ del "%~f0"
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text('本月 Token 用量', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                    Text('今日 Token 用量', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                                     Text(
                                       '${remainPercent.toStringAsFixed(1)}% 剩餘',
                                       style: TextStyle(
@@ -12769,12 +13458,27 @@ del "%~f0"
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
                                     Text(
-                                      '已使用: ${TokenLimits.formatNumber(_tokenUsage.totalTokensUsed)}',
+                                      '已使用: ${TokenLimits.formatNumber(_aiService.totalUsed)}',
                                       style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                                     ),
                                     Text(
-                                      '限額: ${license.tokenLimitText}',
+                                      '限額: ${TokenLimits.formatNumber(_aiService.totalLimit)} tokens/日',
                                       style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                // Input/Output 分開顯示
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      '輸入: ${TokenLimits.formatNumber(_aiService.inputUsed)} / ${TokenLimits.formatNumber(_aiService.inputLimit)}',
+                                      style: TextStyle(color: Colors.cyan.shade400, fontSize: 10),
+                                    ),
+                                    Text(
+                                      '輸出: ${TokenLimits.formatNumber(_aiService.outputUsed)} / ${TokenLimits.formatNumber(_aiService.outputLimit)}',
+                                      style: TextStyle(color: Colors.purple.shade400, fontSize: 10),
                                     ),
                                   ],
                                 ),
@@ -14344,14 +15048,49 @@ del "%~f0"
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        _aiService.isAvailable ? 'AI 服務可用' : 'AI 服務不可用',
-                        style: TextStyle(
-                          color: _aiService.isAvailable ? Colors.green.shade300 : Colors.red.shade300,
-                          fontSize: 13,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _aiService.isAvailable ? 'AI 服務可用' : 'AI 服務不可用',
+                              style: TextStyle(
+                                color: _aiService.isAvailable ? Colors.green.shade300 : Colors.red.shade300,
+                                fontSize: 13,
+                              ),
+                            ),
+                            if (!_aiService.isAvailable)
+                              Text(
+                                '授權: ${_aiService.licenseType}, tier: ${_aiService.tier}',
+                                style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
+                              ),
+                          ],
                         ),
                       ),
-                      const Spacer(),
+                      // 刷新按鈕
+                      StatefulBuilder(
+                        builder: (context, setRefreshState) {
+                          bool isRefreshing = false;
+                          return IconButton(
+                            icon: isRefreshing
+                                ? SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
+                                  )
+                                : Icon(Icons.refresh, size: 18, color: Colors.white54),
+                            tooltip: '重新連線',
+                            padding: EdgeInsets.zero,
+                            constraints: BoxConstraints(minWidth: 32, minHeight: 32),
+                            onPressed: () async {
+                              setRefreshState(() => isRefreshing = true);
+                              await _aiService.checkAvailability();
+                              setRefreshState(() => isRefreshing = false);
+                              setDialogState(() {});  // 刷新整個對話框
+                            },
+                          );
+                        },
+                      ),
                       if (_aiService.isAdmin)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -14409,15 +15148,14 @@ del "%~f0"
 
                   const SizedBox(height: 20),
 
-                  // Token 用量顯示
-                  Text('本月 Token 用量', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                  // Token 用量顯示（從後台同步）
+                  Text('今日 Token 用量', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
                   Builder(
                     builder: (context) {
-                      final limits = widget.user.license.tokenLimits;
-                      final usedPercent = _tokenUsage.usedPercentage(limits);
-                      final isNearLimit = _tokenUsage.isNearLimit(limits);
-                      final isOverLimit = _tokenUsage.isOverLimit(limits);
+                      final usedPercent = _aiService.usedPercentage;
+                      final isNearLimit = _aiService.isNearLimit;
+                      final isOverLimit = _aiService.isOverLimit;
 
                       return Container(
                         padding: const EdgeInsets.all(12),
@@ -14476,11 +15214,11 @@ del "%~f0"
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  '已使用: ${TokenLimits.formatNumber(_tokenUsage.totalTokensUsed)}',
+                                  '已使用: ${TokenLimits.formatNumber(_aiService.totalUsed)}',
                                   style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                                 ),
                                 Text(
-                                  '限額: ${widget.user.license.tokenLimitText}',
+                                  '限額: ${TokenLimits.formatNumber(_aiService.totalLimit)} tokens/日',
                                   style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                                 ),
                               ],
@@ -14491,11 +15229,11 @@ del "%~f0"
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  '輸入: ${TokenLimits.formatNumber(_tokenUsage.inputTokensUsed)} / ${TokenLimits.formatNumber(limits.inputLimit)}',
+                                  '輸入: ${TokenLimits.formatNumber(_aiService.inputUsed)} / ${TokenLimits.formatNumber(_aiService.inputLimit)}',
                                   style: TextStyle(color: Colors.cyan.shade400, fontSize: 10),
                                 ),
                                 Text(
-                                  '輸出: ${TokenLimits.formatNumber(_tokenUsage.outputTokensUsed)} / ${TokenLimits.formatNumber(limits.outputLimit)}',
+                                  '輸出: ${TokenLimits.formatNumber(_aiService.outputUsed)} / ${TokenLimits.formatNumber(_aiService.outputLimit)}',
                                   style: TextStyle(color: Colors.purple.shade400, fontSize: 10),
                                 ),
                               ],
@@ -14507,7 +15245,7 @@ del "%~f0"
                                   Icon(Icons.warning_amber, size: 14, color: Colors.red.shade400),
                                   const SizedBox(width: 4),
                                   Text(
-                                    '已達到本月用量限制',
+                                    '已達到今日用量限制',
                                     style: TextStyle(color: Colors.red.shade400, fontSize: 11),
                                   ),
                                 ],
@@ -14519,7 +15257,7 @@ del "%~f0"
                                   Icon(Icons.info_outline, size: 14, color: Colors.orange.shade400),
                                   const SizedBox(width: 4),
                                   Text(
-                                    '接近本月用量限制 (80%)',
+                                    '接近今日用量限制 (80%)',
                                     style: TextStyle(color: Colors.orange.shade400, fontSize: 11),
                                   ),
                                 ],
@@ -15025,7 +15763,7 @@ del "%~f0"
       final body = jsonEncode({
         'agreed_at': DateTime.now().toUtc().toIso8601String(),
         'permission_level': 'full',
-        'client_version': '1.0.0',
+        'client_version': _currentVersion,
       });
 
       print('[Disclaimer] Sending to: $url');
@@ -15069,7 +15807,7 @@ del "%~f0"
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Version 1.0.0', style: GoogleFonts.notoSansTc(color: Colors.grey.shade400)),
+            Text('Version $_currentVersion', style: GoogleFonts.notoSansTc(color: Colors.grey.shade400)),
             const SizedBox(height: 8),
             Text('Modern Terminal Application', style: GoogleFonts.notoSansTc(color: Colors.grey.shade400)),
             const SizedBox(height: 16),
@@ -15259,7 +15997,7 @@ del "%~f0"
                           dropdownColor: const Color(0xFF3A3A4E),
                           style: const TextStyle(color: Colors.white),
                           items: sshKeys.map((key) => DropdownMenuItem<String>(
-                            value: key['path'] as String? ?? key['name'] as String? ?? '',
+                            value: key['id']?.toString() ?? key['name'] as String? ?? '',
                             child: Row(
                               children: [
                                 Icon(Icons.vpn_key, size: 16, color: Colors.white),
@@ -17086,6 +17824,87 @@ negotiate security layer:i:1
     });
   }
 
+  /// 顯示資料遷移對話框
+  void _showMigrationDialog(int sourceUserId, String sourceEmail, int connectionCount) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF2A2A3E),
+        title: Row(
+          children: [
+            Icon(Icons.sync_problem, color: Colors.orange.shade400),
+            const SizedBox(width: 12),
+            Text('發現其他帳戶資料', style: GoogleFonts.notoSansTc(color: Colors.white)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '您目前登入的帳戶沒有連線資料，但系統發現以下帳戶有 $connectionCount 個連線：',
+              style: TextStyle(color: Colors.white70),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.black26,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.person, color: Colors.blue.shade400),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('User ID: $sourceUserId', style: TextStyle(color: Colors.white, fontFamily: 'monospace')),
+                      Text(sourceEmail, style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              '是否要將這些資料遷移到您目前的帳戶？',
+              style: TextStyle(color: Colors.white),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('稍後再說', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              // 執行遷移
+              final syncService = SyncService();
+              final token = await _authService.getToken();
+              if (token != null) {
+                syncService.setAuthToken(token);
+              }
+              final result = await syncService.migrateConnections(sourceUserId);
+              if (result != null && result['success'] == true) {
+                _showOverlayToast('遷移成功: ${result['message']}', Icons.check_circle);
+                // 重新載入連線
+                await _loadConnections();
+              } else {
+                _showOverlayToast('遷移失敗', Icons.error, isSuccess: false);
+              }
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade600),
+            child: Text('遷移資料', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showOverlayToast(String message, IconData icon, {bool isSuccess = true}) {
     final overlay = Overlay.of(context);
     late OverlayEntry entry;
@@ -17561,9 +18380,9 @@ negotiate security layer:i:1
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Tiprow Terminal v1.0.0',
-                  style: TextStyle(color: Colors.white, fontSize: 18),
+                Text(
+                  'Tiprow Terminal v$_currentVersion',
+                  style: const TextStyle(color: Colors.white, fontSize: 18),
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -18140,5 +18959,34 @@ class _CubeLoadingAnimationState extends State<CubeLoadingAnimation>
 
     final colorIndex = ((adjustedProgress * 4).floor()) % 4;
     return colors[colorIndex];
+  }
+}
+
+// Port Forward class for SSH tunneling
+class _PortForward {
+  final String id;
+  final String type; // 'local' or 'remote'
+  final int localPort;
+  final String remoteHost;
+  final int remotePort;
+  final SSHRemoteForward? remoteForward;
+  final ServerSocket? serverSocket;
+  bool isActive;
+
+  _PortForward({
+    required this.id,
+    required this.type,
+    required this.localPort,
+    required this.remoteHost,
+    required this.remotePort,
+    this.remoteForward,
+    this.serverSocket,
+    this.isActive = true,
+  });
+
+  void close() {
+    isActive = false;
+    serverSocket?.close();
+    remoteForward?.close();
   }
 }
