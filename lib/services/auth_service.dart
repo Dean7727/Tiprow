@@ -268,7 +268,7 @@ class AuthService {
       final response = await http.get(
         Uri.parse('${ApiConfig.baseUrl}${ApiConfig.verifyToken}'),
         headers: ApiConfig.authHeaders(token),
-      );
+      ).timeout(const Duration(seconds: 10));
 
       final data = jsonDecode(response.body);
 
