@@ -7765,6 +7765,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 在終端機顯示結語
         final doneMessage = result.message ?? '任務完成';
         tab.terminal.write('\r\n\x1B[32m✓ AI: $doneMessage\x1B[0m\r\n');
+
+        // 記錄完成結語到模型日誌
+        await _saveAILog(type: 'complete', content: '✓ $doneMessage');
         return;
 
       } else {
