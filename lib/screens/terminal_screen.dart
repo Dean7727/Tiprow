@@ -8815,22 +8815,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
         leading: Icon(Icons.desktop_windows, size: 18, color: Colors.purple.shade300),
-        title: Row(
-          children: [
-            Text(
-              t('remote'),
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-            ),
-            const Spacer(),
-            IconButton(
-              icon: const Icon(Icons.add, size: 16),
-              color: Colors.purple.shade300,
-              onPressed: _showAddRemoteConnectionDialog,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-              tooltip: t('add_remote'),
-            ),
-          ],
+        title: Text(
+          t('remote'),
+          style: const TextStyle(color: Colors.white, fontSize: 12),
         ),
         tilePadding: const EdgeInsets.only(left: 8, right: 8),
         childrenPadding: EdgeInsets.zero,
@@ -9050,6 +9037,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     int screenHeight = existingConn?.screenHeight ?? 1080;
     bool fullscreen = existingConn?.fullscreen ?? false;
     bool useWebAccount = existingConn?.useWebAccount ?? false;
+    bool saveConnection = true; // 預設儲存連線
 
     showDialog(
       context: context,
@@ -9278,6 +9266,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       contentPadding: EdgeInsets.zero,
                     ),
                   ],
+                  // 儲存連線選項
+                  if (!isEdit) ...[
+                    const Divider(color: Colors.grey),
+                    CheckboxListTile(
+                      title: Text('儲存連線', style: TextStyle(color: Colors.white, fontSize: 13)),
+                      subtitle: Text('將連線資訊儲存到側邊欄', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
+                      value: saveConnection,
+                      onChanged: (v) => setDialogState(() => saveConnection = v!),
+                      activeColor: Colors.purple.shade300,
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -9325,7 +9326,38 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   useWebAccount: useWebAccount,
                 );
 
-                // quickConnect 模式：直接連線，不需要儲存到伺服器
+                // 如果需要儲存連線
+                if (saveConnection && !isEdit) {
+                  // 檢查是否已登入
+                  final token = await _authService.getToken();
+                  if (token == null) {
+                    _showOverlayToast('請先登入以儲存連線', Icons.warning);
+                  } else {
+                    final created = await _remoteService.createConnection(newConn);
+                    if (created != null) {
+                      await _loadRemoteConnections();
+                      _showOverlayToast(t('remote_added'), Icons.check);
+                    } else {
+                      // 儲存失敗但仍可繼續連線
+                      _showOverlayToast('儲存失敗，請檢查網路連線', Icons.warning);
+                    }
+                  }
+                }
+
+                // 編輯模式：更新連線
+                if (isEdit) {
+                  final success = await _remoteService.updateConnection(existingConn.id, connectionData);
+                  if (success) {
+                    Navigator.pop(context);
+                    await _loadRemoteConnections();
+                    _showOverlayToast(t('remote_updated'), Icons.check);
+                  } else {
+                    _showOverlayToast(t('operation_failed'), Icons.error);
+                  }
+                  return;
+                }
+
+                // quickConnect 模式：直接連線
                 if (quickConnect) {
                   Navigator.pop(context);
                   if (selectedType == 'rdp') {
@@ -9365,22 +9397,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   return;
                 }
 
-                // 非 quickConnect 模式：儲存到伺服器
-                bool success;
-                if (isEdit) {
-                  success = await _remoteService.updateConnection(existingConn.id, connectionData);
-                } else {
-                  final created = await _remoteService.createConnection(newConn);
-                  success = created != null;
-                }
-
-                if (success) {
-                  Navigator.pop(context);
-                  await _loadRemoteConnections();
-                  _showOverlayToast(isEdit ? t('remote_updated') : t('remote_added'), Icons.check);
-                } else {
-                  _showOverlayToast(t('operation_failed'), Icons.error);
-                }
+                // 只儲存不連線
+                Navigator.pop(context);
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.purple.shade400,
