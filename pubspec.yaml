@@ -2,7 +2,7 @@ name: tiprow
 description: "Tiprow - Modern Terminal Application"
 publish_to: 'none'
 
-version: 1.3.0+1
+version: 1.4.0+1
 
 environment:
   sdk: ^3.10.0
@@ -32,6 +32,8 @@ dependencies:
   url_launcher: ^6.2.2
   # Cryptography for secure data transmission
   crypto: ^3.0.3
+  # DES encryption for VNC authentication
+  pointycastle: ^3.9.1
   # SSH client
   dartssh2: ^2.9.0
   # MySQL client

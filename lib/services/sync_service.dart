@@ -50,7 +50,7 @@ class SyncService {
         final data = jsonDecode(response.body);
         if (data['success'] == true) {
           final keys = List<Map<String, dynamic>>.from(data['keys'] ?? []);
-          // Decrypt private keys
+          // Decrypt private keys and passphrases
           for (var key in keys) {
             final encryptedKey = key['privateKey'] ?? key['private_key_encrypted'];
             if (encryptedKey != null && _encryption.isInitialized) {
@@ -58,6 +58,15 @@ class SyncService {
                 key['privateKey'] = _encryption.decrypt(encryptedKey);
               } catch (e) {
                 key['privateKey'] = null;
+              }
+            }
+            // Decrypt passphrase if present
+            final encryptedPassphrase = key['passphrase'] ?? key['passphrase_encrypted'];
+            if (encryptedPassphrase != null && _encryption.isInitialized) {
+              try {
+                key['passphrase'] = _encryption.decrypt(encryptedPassphrase);
+              } catch (e) {
+                key['passphrase'] = null;
               }
             }
           }
@@ -77,6 +86,7 @@ class SyncService {
     required String publicKey,
     required String privateKey,
     bool hasPassphrase = false,
+    String? passphrase,  // 新增 passphrase 參數
   }) async {
     print('[SyncService] saveSSHKey called: name=$name');
     print('[SyncService] _authToken is ${_authToken == null ? "NULL" : "SET"}');
@@ -90,6 +100,10 @@ class SyncService {
     try {
       // Encrypt private key before sending
       final encryptedPrivateKey = _encryption.encrypt(privateKey);
+      // Encrypt passphrase if provided
+      final encryptedPassphrase = passphrase != null && passphrase.isNotEmpty
+          ? _encryption.encrypt(passphrase)
+          : null;
 
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/sync/ssh-keys'),
@@ -100,6 +114,7 @@ class SyncService {
           'public_key': publicKey,
           'private_key_encrypted': encryptedPrivateKey,
           'has_passphrase': hasPassphrase,
+          'passphrase_encrypted': encryptedPassphrase,  // 加密後的 passphrase
         }),
       ).timeout(const Duration(seconds: 10));
 

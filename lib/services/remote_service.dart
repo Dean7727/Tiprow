@@ -126,14 +126,24 @@ class RemoteService {
 
   /// 建立新連線
   Future<RemoteConnection?> createConnection(RemoteConnection connection) async {
-    if (_authToken == null) return null;
+    if (_authToken == null) {
+      print('[RemoteService] createConnection failed: auth token is null');
+      return null;
+    }
 
     try {
+      final url = '${ApiConfig.baseUrl}/remote/connections';
+      print('[RemoteService] Creating connection: POST $url');
+      print('[RemoteService] Connection data: ${connection.toJson()}');
+
       final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/remote/connections'),
+        Uri.parse(url),
         headers: ApiConfig.authHeaders(_authToken!),
         body: jsonEncode(connection.toJson()),
       ).timeout(const Duration(seconds: 10));
+
+      print('[RemoteService] Response status: ${response.statusCode}');
+      print('[RemoteService] Response body: ${response.body}');
 
       if (response.statusCode == 201) {
         final data = jsonDecode(response.body);
@@ -145,10 +155,15 @@ class RemoteService {
             host: data['connection']['host'],
             port: data['connection']['port'],
           );
+        } else {
+          print('[RemoteService] Response success=${data['success']}, connection=${data['connection']}');
         }
+      } else {
+        print('[RemoteService] Unexpected status code: ${response.statusCode}');
       }
-    } catch (e) {
+    } catch (e, stack) {
       print('[RemoteService] Error creating connection: $e');
+      print('[RemoteService] Stack: $stack');
     }
     return null;
   }

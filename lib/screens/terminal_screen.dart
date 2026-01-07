@@ -107,7 +107,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   bool _intentionalShellStop = false;
 
   // Update check
-  static const String _currentVersion = '1.2.0';
+  static const String _currentVersion = '1.3.0';
   String? _latestVersion;
   String? _updateUrl;
   bool _hasUpdate = false;
@@ -4210,22 +4210,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       } else if (result.tool == 'done') {
         // 完成
+        final doneMessage = result.message ?? '任務完成';
+
         setState(() {
-          _currentAgentStep = '✓ ${result.message ?? "完成"}';
+          _currentAgentStep = '✓ $doneMessage';
           _aiProcessing = false;
         });
 
-        // 記錄完成
-        await _saveAILog(type: 'response', content: result.message ?? '任務完成');
+        // 記錄完成結語（使用 'complete' 類型標記任務完成）
+        await _saveAILog(type: 'complete', content: '✓ $doneMessage');
 
         // 在終端機顯示結語
-        final doneMessage = result.message ?? '任務完成';
         _terminal.write('\r\n\x1B[32m✓ AI: $doneMessage\x1B[0m\r\n');
 
         // 顯示完成通知
         _showAICompletionNotification(
           success: true,
-          message: result.message ?? '任務已成功完成',
+          message: doneMessage,
         );
         // 2秒後清除狀態
         Future.delayed(const Duration(seconds: 2), () {
@@ -8812,23 +8813,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Section Header - 使用與 ExpansionTile 相同的樣式
-          ListTile(
-            dense: true,
-            visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-            contentPadding: const EdgeInsets.only(left: 8, right: 8),
-            leading: Icon(Icons.desktop_windows, size: 18, color: Colors.purple.shade300),
-            title: Text(
+      child: ExpansionTile(
+        leading: Icon(Icons.desktop_windows, size: 18, color: Colors.purple.shade300),
+        title: Row(
+          children: [
+            Text(
               t('remote'),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-              ),
+              style: const TextStyle(color: Colors.white, fontSize: 12),
             ),
-            trailing: IconButton(
+            const Spacer(),
+            IconButton(
               icon: const Icon(Icons.add, size: 16),
               color: Colors.purple.shade300,
               onPressed: _showAddRemoteConnectionDialog,
@@ -8836,36 +8830,55 @@ class _TerminalScreenState extends State<TerminalScreen> {
               constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
               tooltip: t('add_remote'),
             ),
-          ),
-
+          ],
+        ),
+        tilePadding: const EdgeInsets.only(left: 8, right: 8),
+        childrenPadding: EdgeInsets.zero,
+        iconColor: Colors.purple.shade300,
+        collapsedIconColor: Colors.purple.shade300.withOpacity(0.7),
+        shape: const RoundedRectangleBorder(),
+        collapsedShape: const RoundedRectangleBorder(),
+        initiallyExpanded: true,
+        children: [
           // RDP Connections
           if (rdpConnections.isNotEmpty)
             ExpansionTile(
-              leading: Icon(Icons.computer, size: 16, color: Colors.white),
-              title: Text('RDP', style: TextStyle(color: Colors.white, fontSize: 11)),
-              tilePadding: const EdgeInsets.only(left: 12, right: 8),
+              leading: Icon(Icons.computer, size: 16, color: Colors.blue.shade300),
+              title: Text('RDP (${rdpConnections.length})', style: TextStyle(color: Colors.white, fontSize: 11)),
+              tilePadding: const EdgeInsets.only(left: 20, right: 8),
               childrenPadding: EdgeInsets.zero,
               iconColor: Colors.blue.shade300,
               collapsedIconColor: Colors.blue.shade300.withOpacity(0.7),
               shape: const RoundedRectangleBorder(),
               collapsedShape: const RoundedRectangleBorder(),
+              initiallyExpanded: true,
               children: rdpConnections.map((conn) => _buildRemoteConnectionItem(conn)).toList(),
             ),
 
           // VNC Connections
           if (vncConnections.isNotEmpty)
             ExpansionTile(
-              leading: Icon(Icons.screen_share, size: 16, color: Colors.white),
-              title: Text('VNC', style: TextStyle(color: Colors.white, fontSize: 11)),
-              tilePadding: const EdgeInsets.only(left: 12, right: 8),
+              leading: Icon(Icons.screen_share, size: 16, color: Colors.green.shade300),
+              title: Text('VNC (${vncConnections.length})', style: TextStyle(color: Colors.white, fontSize: 11)),
+              tilePadding: const EdgeInsets.only(left: 20, right: 8),
               childrenPadding: EdgeInsets.zero,
               iconColor: Colors.green.shade300,
               collapsedIconColor: Colors.green.shade300.withOpacity(0.7),
               shape: const RoundedRectangleBorder(),
               collapsedShape: const RoundedRectangleBorder(),
+              initiallyExpanded: true,
               children: vncConnections.map((conn) => _buildRemoteConnectionItem(conn)).toList(),
             ),
 
+          // 沒有連線時顯示提示
+          if (rdpConnections.isEmpty && vncConnections.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Text(
+                '點擊 + 新增遠端連線',
+                style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
+              ),
+            ),
         ],
       ),
     );
@@ -8875,7 +8888,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     return ListTile(
       dense: true,
       visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-      contentPadding: const EdgeInsets.only(left: 32, right: 8),
+      contentPadding: const EdgeInsets.only(left: 40, right: 8),
       title: Text(
         conn.name,
         style: TextStyle(color: Colors.white, fontSize: 11),
@@ -9296,72 +9309,69 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   'use_web_account': useWebAccount,
                 };
 
+                final newConn = RemoteConnection(
+                  id: 0,
+                  name: connectionData['name'] as String,
+                  type: connectionData['type'] as String,
+                  host: connectionData['host'] as String,
+                  port: connectionData['port'] as int,
+                  username: connectionData['username'] as String?,
+                  password: connectionData['password'] as String?,
+                  domain: connectionData['domain'] as String?,
+                  colorDepth: colorDepth,
+                  screenWidth: screenWidth,
+                  screenHeight: screenHeight,
+                  fullscreen: fullscreen,
+                  useWebAccount: useWebAccount,
+                );
+
+                // quickConnect 模式：直接連線，不需要儲存到伺服器
+                if (quickConnect) {
+                  Navigator.pop(context);
+                  if (selectedType == 'rdp') {
+                    if (mounted) {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (context) => RDPConnectionScreen(
+                            host: newConn.host,
+                            port: newConn.port,
+                            username: newConn.username,
+                            password: newConn.password,
+                            domain: newConn.domain,
+                            connectionName: newConn.name,
+                            fullscreen: newConn.fullscreen,
+                            screenWidth: newConn.screenWidth,
+                            screenHeight: newConn.screenHeight,
+                            colorDepth: newConn.colorDepth,
+                            useWebAccount: newConn.useWebAccount,
+                          ),
+                        ),
+                      );
+                    }
+                  } else if (selectedType == 'vnc') {
+                    if (mounted) {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (context) => VNCViewerScreen(
+                            host: newConn.host,
+                            port: newConn.port,
+                            password: newConn.password,
+                            connectionName: newConn.name,
+                          ),
+                        ),
+                      );
+                    }
+                  }
+                  return;
+                }
+
+                // 非 quickConnect 模式：儲存到伺服器
                 bool success;
                 if (isEdit) {
                   success = await _remoteService.updateConnection(existingConn.id, connectionData);
                 } else {
-                  final newConn = RemoteConnection(
-                    id: 0,
-                    name: connectionData['name'] as String,
-                    type: connectionData['type'] as String,
-                    host: connectionData['host'] as String,
-                    port: connectionData['port'] as int,
-                    username: connectionData['username'] as String?,
-                    password: connectionData['password'] as String?,
-                    domain: connectionData['domain'] as String?,
-                    colorDepth: colorDepth,
-                    screenWidth: screenWidth,
-                    screenHeight: screenHeight,
-                    fullscreen: fullscreen,
-                    useWebAccount: useWebAccount,
-                  );
                   final created = await _remoteService.createConnection(newConn);
                   success = created != null;
-
-                  // quickConnect 模式：直接連線
-                  if (success && quickConnect && created != null) {
-                    Navigator.pop(context);
-                    await _loadRemoteConnections();
-                    // 取得完整連線資訊並連線
-                    final fullConn = await _remoteService.connect(created.id);
-                    if (fullConn != null) {
-                      if (fullConn.type == 'rdp') {
-                        if (mounted) {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (context) => RDPConnectionScreen(
-                                host: fullConn.host,
-                                port: fullConn.port,
-                                username: fullConn.username,
-                                password: fullConn.password,
-                                domain: fullConn.domain,
-                                connectionName: fullConn.name,
-                                fullscreen: fullConn.fullscreen,
-                                screenWidth: fullConn.screenWidth,
-                                screenHeight: fullConn.screenHeight,
-                                colorDepth: fullConn.colorDepth,
-                                useWebAccount: fullConn.useWebAccount,
-                              ),
-                            ),
-                          );
-                        }
-                      } else if (fullConn.type == 'vnc') {
-                        if (mounted) {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (context) => VNCViewerScreen(
-                                host: fullConn.host,
-                                port: fullConn.port,
-                                password: fullConn.password,
-                                connectionName: fullConn.name,
-                              ),
-                            ),
-                          );
-                        }
-                      }
-                    }
-                    return;
-                  }
                 }
 
                 if (success) {
@@ -10490,6 +10500,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                         iconColor = Colors.teal.shade400;
                                         typeLabel = '結果';
                                         break;
+                                      case 'complete':
+                                        icon = Icons.task_alt;
+                                        iconColor = Colors.green.shade300;
+                                        typeLabel = '結語';
+                                        break;
                                       default:
                                         icon = Icons.info;
                                         iconColor = Colors.grey;
@@ -10863,20 +10878,76 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
 
   void _showFileTransfer() {
-    // 檢查是否有 SSH 連線
-    if (_sshClient == null) {
+    // 檢查是否有 SSH 連線（優先使用當前 Tab 的連線）
+    final currentTab = _terminalTabs.isNotEmpty && _activeTerminalTabIndex < _terminalTabs.length ? _terminalTabs[_activeTerminalTabIndex] : null;
+    final sshClient = currentTab?.sshClient ?? _sshClient;
+
+    if (sshClient == null) {
       _showOverlayToast('請先建立 SSH 連線', Icons.warning);
       return;
+    }
+
+    // 遠端檔案瀏覽狀態
+    String currentPath = '/';
+    List<Map<String, dynamic>> remoteFiles = [];
+    bool isLoading = true;
+    String? selectedFile;
+    String? errorMessage;
+    SftpClient? sftpClient;
+    final pathController = TextEditingController(text: '/');
+
+    // 載入遠端目錄
+    Future<void> loadRemoteDirectory(String path, StateSetter setDialogState) async {
+      setDialogState(() {
+        isLoading = true;
+        errorMessage = null;
+        selectedFile = null;
+      });
+
+      try {
+        sftpClient ??= await sshClient.sftp();
+        final items = await sftpClient!.listdir(path);
+        final files = <Map<String, dynamic>>[];
+
+        for (final item in items) {
+          if (item.filename == '.' || item.filename == '..') continue;
+          files.add({
+            'name': item.filename,
+            'isDir': item.attr.isDirectory,
+            'size': item.attr.size ?? 0,
+            'path': path == '/' ? '/${item.filename}' : '$path/${item.filename}',
+          });
+        }
+
+        // 排序：目錄優先，然後按名稱排序
+        files.sort((a, b) {
+          if (a['isDir'] && !b['isDir']) return -1;
+          if (!a['isDir'] && b['isDir']) return 1;
+          return (a['name'] as String).compareTo(b['name'] as String);
+        });
+
+        setDialogState(() {
+          currentPath = path;
+          pathController.text = path;
+          remoteFiles = files;
+          isLoading = false;
+        });
+      } catch (e) {
+        setDialogState(() {
+          errorMessage = '無法載入目錄: $e';
+          isLoading = false;
+        });
+      }
     }
 
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          bool isUploading = false;
-          bool isDownloading = false;
-          String? statusMessage;
-          double progress = 0;
+          // 首次載入
+          if (isLoading && remoteFiles.isEmpty && errorMessage == null) {
+            loadRemoteDirectory(currentPath, setDialogState);
+          }
 
           return AlertDialog(
             backgroundColor: const Color(0xFF2A2A3E),
@@ -10888,32 +10959,35 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ],
             ),
             content: SizedBox(
-              width: 500,
-              height: 350,
-              child: Column(
+              width: 700,
+              height: 500,
+              child: Row(
                 children: [
-                  // 上傳區域
+                  // 左側：上傳區域
                   Expanded(
+                    flex: 2,
                     child: Container(
                       decoration: BoxDecoration(
                         color: const Color(0xFF1E1E2E),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.grey.shade700, style: BorderStyle.solid),
+                        border: Border.all(color: Colors.grey.shade700),
                       ),
                       child: Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.cloud_upload, size: 48, color: Colors.white),
+                            Icon(Icons.cloud_upload, size: 48, color: Colors.blue.shade300),
                             const SizedBox(height: 16),
-                            Text(t('drag_drop_files'), textAlign: TextAlign.center, style: TextStyle(color: Colors.white)),
+                            Text('上傳檔案', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 8),
+                            Text(t('drag_drop_files'), textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
                             const SizedBox(height: 16),
                             ElevatedButton.icon(
-                              onPressed: isUploading ? null : () async {
-                                await _uploadFileViaSFTP(setDialogState);
+                              onPressed: () async {
+                                await _uploadFileViaSFTP(sshClient, setDialogState);
                               },
-                              icon: const Icon(Icons.upload_file, color: Colors.white),
-                              label: Text(isUploading ? '上傳中...' : '上傳檔案', style: TextStyle(color: Colors.white)),
+                              icon: const Icon(Icons.upload_file, color: Colors.white, size: 18),
+                              label: Text('選擇檔案', style: TextStyle(color: Colors.white)),
                               style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade400),
                             ),
                           ],
@@ -10921,60 +10995,273 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  // 下載區域
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E1E2E),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            style: const TextStyle(color: Colors.white, fontSize: 12),
-                            decoration: InputDecoration(
-                              hintText: '遠端檔案路徑 (例: /home/user/file.txt)',
-                              hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-                              border: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
-                              enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
-                              focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                              isDense: true,
-                            ),
-                            onSubmitted: (path) async {
-                              if (path.isNotEmpty) {
-                                await _downloadFileViaSFTP(path, setDialogState);
-                              }
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        ElevatedButton.icon(
-                          onPressed: isDownloading ? null : () {
-                            _showOverlayToast('請輸入遠端檔案路徑後按 Enter', Icons.info);
-                          },
-                          icon: const Icon(Icons.download, size: 18, color: Colors.white),
-                          label: Text(isDownloading ? '下載中...' : '下載', style: TextStyle(color: Colors.white)),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.blue.shade600,
+                  const SizedBox(width: 12),
+                  // 右側：遠端檔案瀏覽器 (下載)
+                  Expanded(
+                    flex: 3,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E1E2E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.grey.shade700),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 標題列
+                          Container(
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: Colors.green.shade700.withOpacity(0.3),
+                              borderRadius: const BorderRadius.vertical(top: Radius.circular(7)),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.cloud_download, color: Colors.green.shade300, size: 20),
+                                const SizedBox(width: 8),
+                                Text('遠端檔案瀏覽器', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                          // 路徑導航列
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                            decoration: BoxDecoration(
+                              border: Border(bottom: BorderSide(color: Colors.grey.shade700)),
+                            ),
+                            child: Row(
+                              children: [
+                                // 上一層按鈕
+                                IconButton(
+                                  onPressed: currentPath == '/' ? null : () {
+                                    final parent = currentPath.substring(0, currentPath.lastIndexOf('/'));
+                                    loadRemoteDirectory(parent.isEmpty ? '/' : parent, setDialogState);
+                                  },
+                                  icon: Icon(Icons.arrow_upward, color: currentPath == '/' ? Colors.grey.shade600 : Colors.white, size: 18),
+                                  tooltip: '上一層',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                ),
+                                // 首頁按鈕
+                                IconButton(
+                                  onPressed: () => loadRemoteDirectory('/', setDialogState),
+                                  icon: Icon(Icons.home, color: Colors.white, size: 18),
+                                  tooltip: '根目錄',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                ),
+                                // 重新整理
+                                IconButton(
+                                  onPressed: () => loadRemoteDirectory(currentPath, setDialogState),
+                                  icon: Icon(Icons.refresh, color: Colors.white, size: 18),
+                                  tooltip: '重新整理',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                ),
+                                const SizedBox(width: 8),
+                                // 當前路徑（可編輯）
+                                Expanded(
+                                  child: TextField(
+                                    controller: pathController,
+                                    style: TextStyle(color: Colors.grey.shade300, fontSize: 12, fontFamily: 'monospace'),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                      filled: true,
+                                      fillColor: const Color(0xFF2A2A3E),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(4),
+                                        borderSide: BorderSide.none,
+                                      ),
+                                      hintText: '輸入路徑...',
+                                      hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                                    ),
+                                    onSubmitted: (path) {
+                                      if (path.isNotEmpty) {
+                                        loadRemoteDirectory(path, setDialogState);
+                                      }
+                                    },
+                                  ),
+                                ),
+                                // 前往按鈕
+                                IconButton(
+                                  onPressed: () {
+                                    final path = pathController.text.trim();
+                                    if (path.isNotEmpty) {
+                                      loadRemoteDirectory(path, setDialogState);
+                                    }
+                                  },
+                                  icon: Icon(Icons.arrow_forward, color: Colors.white, size: 18),
+                                  tooltip: '前往',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                ),
+                              ],
+                            ),
+                          ),
+                          // 快速路徑
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacity(0.2),
+                            ),
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  _buildQuickPathButton('/home', Icons.person, setDialogState, loadRemoteDirectory),
+                                  _buildQuickPathButton('/opt', Icons.folder, setDialogState, loadRemoteDirectory),
+                                  _buildQuickPathButton('/var/www', Icons.web, setDialogState, loadRemoteDirectory),
+                                  _buildQuickPathButton('/var/log', Icons.article, setDialogState, loadRemoteDirectory),
+                                  _buildQuickPathButton('/tmp', Icons.folder_open, setDialogState, loadRemoteDirectory),
+                                  _buildQuickPathButton('/etc', Icons.settings, setDialogState, loadRemoteDirectory),
+                                ],
+                              ),
+                            ),
+                          ),
+                          // 檔案列表
+                          Expanded(
+                            child: isLoading
+                                ? Center(child: CircularProgressIndicator(color: Colors.green.shade300))
+                                : errorMessage != null
+                                    ? Center(
+                                        child: Column(
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          children: [
+                                            Icon(Icons.error_outline, color: Colors.red.shade300, size: 40),
+                                            const SizedBox(height: 8),
+                                            Text(errorMessage!, style: TextStyle(color: Colors.red.shade300, fontSize: 12)),
+                                            const SizedBox(height: 8),
+                                            TextButton(
+                                              onPressed: () => loadRemoteDirectory(currentPath, setDialogState),
+                                              child: Text('重試', style: TextStyle(color: Colors.blue.shade300)),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    : remoteFiles.isEmpty
+                                        ? Center(
+                                            child: Text('此目錄是空的', style: TextStyle(color: Colors.grey.shade500)),
+                                          )
+                                        : ListView.builder(
+                                            itemCount: remoteFiles.length,
+                                            itemBuilder: (context, index) {
+                                              final file = remoteFiles[index];
+                                              final isDir = file['isDir'] as bool;
+                                              final name = file['name'] as String;
+                                              final path = file['path'] as String;
+                                              final size = file['size'] as int;
+                                              final isSelected = selectedFile == path;
+
+                                              return InkWell(
+                                                onTap: () {
+                                                  if (isDir) {
+                                                    loadRemoteDirectory(path, setDialogState);
+                                                  } else {
+                                                    setDialogState(() => selectedFile = path);
+                                                  }
+                                                },
+                                                onDoubleTap: () {
+                                                  if (isDir) {
+                                                    loadRemoteDirectory(path, setDialogState);
+                                                  } else {
+                                                    // 雙擊下載
+                                                    sftpClient?.close();
+                                                    sftpClient = null;
+                                                    Navigator.pop(context);
+                                                    _downloadFileViaSFTP(sshClient, path, setDialogState);
+                                                  }
+                                                },
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                                  color: isSelected ? Colors.green.withOpacity(0.3) : Colors.transparent,
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(
+                                                        isDir ? Icons.folder : _getFileIcon(name),
+                                                        color: isDir ? Colors.amber : Colors.grey.shade400,
+                                                        size: 20,
+                                                      ),
+                                                      const SizedBox(width: 12),
+                                                      Expanded(
+                                                        child: Text(
+                                                          name,
+                                                          style: TextStyle(
+                                                            color: Colors.white,
+                                                            fontSize: 13,
+                                                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                                          ),
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
+                                                      ),
+                                                      if (!isDir)
+                                                        Text(
+                                                          _formatFileSize(size),
+                                                          style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                          ),
+                          // 底部操作列
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              border: Border(top: BorderSide(color: Colors.grey.shade700)),
+                            ),
+                            child: Row(
+                              children: [
+                                if (selectedFile != null) ...[
+                                  Expanded(
+                                    child: Text(
+                                      selectedFile!.split('/').last,
+                                      style: TextStyle(color: Colors.grey.shade300, fontSize: 12),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                ] else ...[
+                                  Expanded(
+                                    child: Text(
+                                      '選擇檔案或雙擊下載',
+                                      style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                                ElevatedButton.icon(
+                                  onPressed: selectedFile == null ? null : () {
+                                    final path = selectedFile!;
+                                    sftpClient?.close();
+                                    sftpClient = null;
+                                    Navigator.pop(context);
+                                    _downloadFileViaSFTP(sshClient, path, setDialogState);
+                                  },
+                                  icon: const Icon(Icons.download, color: Colors.white, size: 16),
+                                  label: Text('下載', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: selectedFile == null ? Colors.grey.shade700 : Colors.green.shade600,
+                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                  if (statusMessage != null) ...[
-                    const SizedBox(height: 8),
-                    Text(statusMessage!, style: TextStyle(color: Colors.white, fontSize: 11)),
-                  ],
                 ],
               ),
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context),
+                onPressed: () {
+                  sftpClient?.close();
+                  Navigator.pop(context);
+                },
                 child: Text(t('close'), style: TextStyle(color: Colors.white)),
               ),
             ],
@@ -10984,12 +11271,92 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
-  Future<void> _uploadFileViaSFTP(StateSetter setDialogState) async {
-    if (_sshClient == null) {
-      _showOverlayToast('SSH 未連線', Icons.error);
-      return;
-    }
+  Widget _buildQuickPathButton(String path, IconData icon, StateSetter setDialogState, Function(String, StateSetter) loadRemoteDirectory) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: TextButton.icon(
+        onPressed: () => loadRemoteDirectory(path, setDialogState),
+        icon: Icon(icon, size: 14, color: Colors.grey.shade400),
+        label: Text(path, style: TextStyle(color: Colors.grey.shade300, fontSize: 11)),
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+    );
+  }
 
+  IconData _getFileIcon(String filename) {
+    final ext = filename.split('.').last.toLowerCase();
+    switch (ext) {
+      case 'txt':
+      case 'log':
+      case 'md':
+        return Icons.description;
+      case 'py':
+      case 'js':
+      case 'ts':
+      case 'dart':
+      case 'java':
+      case 'c':
+      case 'cpp':
+      case 'h':
+      case 'go':
+      case 'rs':
+        return Icons.code;
+      case 'json':
+      case 'xml':
+      case 'yaml':
+      case 'yml':
+      case 'toml':
+        return Icons.data_object;
+      case 'jpg':
+      case 'jpeg':
+      case 'png':
+      case 'gif':
+      case 'bmp':
+      case 'svg':
+        return Icons.image;
+      case 'mp4':
+      case 'avi':
+      case 'mov':
+      case 'mkv':
+        return Icons.movie;
+      case 'mp3':
+      case 'wav':
+      case 'flac':
+        return Icons.audio_file;
+      case 'zip':
+      case 'tar':
+      case 'gz':
+      case 'rar':
+      case '7z':
+        return Icons.archive;
+      case 'pdf':
+        return Icons.picture_as_pdf;
+      case 'doc':
+      case 'docx':
+        return Icons.article;
+      case 'xls':
+      case 'xlsx':
+        return Icons.table_chart;
+      case 'sh':
+      case 'bash':
+        return Icons.terminal;
+      default:
+        return Icons.insert_drive_file;
+    }
+  }
+
+  String _formatFileSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+  }
+
+  Future<void> _uploadFileViaSFTP(SSHClient sshClient, StateSetter setDialogState) async {
     try {
       // 開啟檔案選擇器
       final result = await FilePicker.platform.pickFiles();
@@ -11004,7 +11371,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _showOverlayToast('正在上傳 ${file.name}...', Icons.upload);
 
       // 建立 SFTP 連線
-      final sftp = await _sshClient!.sftp();
+      final sftp = await sshClient.sftp();
 
       // 讀取本地檔案
       final localFile = File(file.path!);
@@ -11025,17 +11392,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  Future<void> _downloadFileViaSFTP(String remotePath, StateSetter setDialogState) async {
-    if (_sshClient == null) {
-      _showOverlayToast('SSH 未連線', Icons.error);
-      return;
-    }
-
+  Future<void> _downloadFileViaSFTP(SSHClient sshClient, String remotePath, StateSetter setDialogState) async {
     try {
       _showOverlayToast('正在下載...', Icons.download);
 
       // 建立 SFTP 連線
-      final sftp = await _sshClient!.sftp();
+      final sftp = await sshClient.sftp();
 
       // 讀取遠端檔案
       final remoteFile = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
@@ -12258,6 +12620,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'name': name,
           'type': type,
           'hasPassphrase': passphrase.isNotEmpty,
+          'passphrase': passphrase.isNotEmpty ? passphrase : null,  // 儲存 passphrase
           'publicKey': publicKey.trim(),
           'privateKeyPath': keyPath,
           'createdAt': DateTime.now().toIso8601String(),
@@ -12310,6 +12673,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         publicKey: keyData['publicKey'] ?? '',
         privateKey: privateKeyContent,
         hasPassphrase: keyData['hasPassphrase'] ?? false,
+        passphrase: keyData['passphrase'],  // 傳送 passphrase
       );
 
       print('[SSH] hasPassphrase: ${keyData['hasPassphrase']}');
@@ -12328,36 +12692,65 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Future<Map<String, dynamic>?> _loadSSHKeyById(String keyId) async {
     print('[SSH] _loadSSHKeyById called with keyId: "$keyId"');
 
-    // 從伺服器載入金鑰
+    Map<String, dynamic>? result;
+    String? matchedKeyName;
+
+    // 1. 先從本地儲存查找（優先，因為本地有 passphrase）
     try {
-      final syncService = SyncService();
-      print('[SSH] SyncService instance: ${syncService.hashCode}, hasAuthToken: ${syncService.hasAuthToken}');
-
-      final serverKeys = await syncService.getSSHKeys();
-      print('[SSH] Server keys found: ${serverKeys.length}');
-
-      if (serverKeys.isEmpty) {
-        print('[SSH] WARNING: No SSH keys returned from server!');
-      }
-
-      for (final key in serverKeys) {
-        final keyIdStr = key['id']?.toString() ?? '';
-        final keyName = key['name']?.toString() ?? '';
-        print('[SSH] Checking key - id: "$keyIdStr", name: "$keyName", hasPrivateKey: ${key['privateKey'] != null}');
-
-        // 支援以 ID 或 name 匹配 (向後相容)
-        if (keyIdStr == keyId || keyName == keyId) {
-          print('[SSH] Found matching server key!');
-          return key;
+      final prefs = await SharedPreferences.getInstance();
+      final keysJson = prefs.getString('ssh_keys');
+      print('[SSH] Local keys JSON exists: ${keysJson != null}');
+      if (keysJson != null) {
+        final List<dynamic> localKeys = jsonDecode(keysJson);
+        print('[SSH] Local keys count: ${localKeys.length}');
+        for (final localKey in localKeys) {
+          final localKeyName = localKey['name']?.toString() ?? '';
+          final localKeyServerId = localKey['serverId']?.toString() ?? localKey['id']?.toString() ?? '';
+          print('[SSH] Checking local key: $localKeyName (serverId: $localKeyServerId), hasPassphrase: ${localKey['passphrase'] != null}');
+          // 匹配名稱或伺服器 ID
+          if (localKeyName == keyId || localKeyServerId == keyId) {
+            print('[SSH] Found matching local key: $localKeyName with passphrase: ${localKey['passphrase'] != null}');
+            result = Map<String, dynamic>.from(localKey);
+            matchedKeyName = localKeyName;
+            break;
+          }
         }
       }
-      print('[SSH] No matching key found for: "$keyId"');
-    } catch (e, stackTrace) {
-      print('[SSH] Error loading key from server: $e');
-      print('[SSH] Stack trace: $stackTrace');
+    } catch (e) {
+      print('[SSH] Error loading from local: $e');
     }
 
-    return null;
+    // 2. 如果本地沒有，從伺服器載入金鑰
+    if (result == null) {
+      try {
+        final syncService = SyncService();
+        final serverKeys = await syncService.getSSHKeys();
+        print('[SSH] Server keys found: ${serverKeys.length}');
+
+        for (final key in serverKeys) {
+          final keyIdStr = key['id']?.toString() ?? '';
+          final keyName = key['name']?.toString() ?? '';
+
+          // 支援以 ID 或 name 匹配
+          if (keyIdStr == keyId || keyName == keyId) {
+            print('[SSH] Found matching server key: $keyName, serverPassphrase: ${key['passphrase'] != null}');
+            result = Map<String, dynamic>.from(key);
+            matchedKeyName = keyName;
+            break;
+          }
+        }
+      } catch (e) {
+        print('[SSH] Error loading key from server: $e');
+      }
+    }
+
+    if (result != null) {
+      print('[SSH] Final key data - name: $matchedKeyName, hasPassphrase: ${result['passphrase'] != null}');
+    } else {
+      print('[SSH] No matching key found for: "$keyId"');
+    }
+
+    return result;
   }
 
   /// 彈出對話框要求輸入 SSH 金鑰的 passphrase
@@ -12764,6 +13157,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   'name': keyName,
                   'type': keyType,
                   'hasPassphrase': passphrase.isNotEmpty,
+                  'passphrase': passphrase.isNotEmpty ? passphrase : null,  // 儲存 passphrase
                   'publicKey': pubKey,
                   'privateKeyPath': keyPath,
                   'createdAt': DateTime.now().toIso8601String(),
@@ -16755,25 +17149,37 @@ negotiate security layer:i:1
             }
 
             if (pemContent != null) {
-                String? passphrase;
-                if (hasPassphrase) {
-                  // 彈出對話框要求輸入 passphrase
+                // 先嘗試使用已儲存的 passphrase
+                String? storedPassphrase = keyData['passphrase'] as String?;
+                String? passphrase = storedPassphrase;
+
+                _terminal.write('[金鑰: ${keyData['name']}, hasPassphrase: $hasPassphrase, storedPassphrase: ${storedPassphrase != null ? "有" : "無"}]\r\n');
+
+                // 如果沒有儲存的 passphrase 但金鑰需要密碼，才詢問用戶
+                if (hasPassphrase && storedPassphrase == null) {
+                  _terminal.write('[需要輸入密碼...]\r\n');
                   passphrase = await _showPassphraseDialog(keyData['name'] as String? ?? 'SSH Key');
                   if (passphrase == null) {
-                    // 用戶取消
                     socket.close();
                     _terminal.write('\r\n[已取消]\r\n');
                     return;
                   }
+                } else if (storedPassphrase != null) {
+                  _terminal.write('[使用已儲存的密碼]\r\n');
                 }
 
-                // 嘗試載入金鑰，如果需要 passphrase 會自動偵測
+                // 嘗試載入金鑰
                 bool keyLoaded = false;
+                bool needToSavePassphrase = false;
                 try {
                   final keyPairs = SSHKeyPair.fromPem(pemContent, passphrase);
                   identities.addAll(keyPairs);
                   _terminal.write('[使用金鑰: ${keyData['name']}]\r\n');
                   keyLoaded = true;
+                  // 如果成功且是新輸入的 passphrase，標記需要儲存
+                  if (passphrase != null && storedPassphrase == null) {
+                    needToSavePassphrase = true;
+                  }
                 } catch (e) {
                   // 如果金鑰需要 passphrase，彈出對話框
                   if (e.toString().contains('passphrase') || e.toString().contains('encrypted')) {
@@ -16790,6 +17196,7 @@ negotiate security layer:i:1
                       identities.addAll(keyPairs);
                       _terminal.write('[使用金鑰: ${keyData['name']}]\r\n');
                       keyLoaded = true;
+                      needToSavePassphrase = true;  // 標記需要儲存
                     } catch (e2) {
                       _terminal.write('[密碼錯誤或金鑰無效: $e2]\r\n');
                       socket.close();
@@ -16805,6 +17212,15 @@ negotiate security layer:i:1
                     _isConnecting = false;
                     return;
                   }
+                }
+
+                // 儲存 passphrase 以便下次使用
+                if (needToSavePassphrase && passphrase != null) {
+                  _terminal.write('[正在儲存密碼...]\r\n');
+                  await _savePassphraseToKey(keyData['name'] as String, passphrase);
+                  _terminal.write('[已記住金鑰密碼]\r\n');
+                } else {
+                  _terminal.write('[不需儲存密碼: needToSave=$needToSavePassphrase, passphrase=${passphrase != null ? "有" : "無"}]\r\n');
                 }
 
                 if (!keyLoaded) {
@@ -18059,6 +18475,8 @@ negotiate security layer:i:1
                 style: const TextStyle(color: Colors.white),
                 decoration: InputDecoration(
                   labelText: t('host'),
+                  hintText: 'user@hostname 或 hostname',
+                  hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
                   labelStyle: TextStyle(color: Colors.white),
                   prefixIcon: Icon(Icons.computer, color: Colors.grey.shade500),
                   enabledBorder: OutlineInputBorder(
@@ -18068,6 +18486,16 @@ negotiate security layer:i:1
                     borderSide: BorderSide(color: Colors.blue.shade400),
                   ),
                 ),
+                onChanged: (value) {
+                  // 自動解析 user@host 格式
+                  if (value.contains('@')) {
+                    final parts = value.split('@');
+                    if (parts.length == 2 && parts[0].isNotEmpty) {
+                      userController.text = parts[0];
+                      // 不自動更新 host，讓用戶繼續輸入
+                    }
+                  }
+                },
               ),
               const SizedBox(height: 12),
               TextField(
@@ -18108,7 +18536,9 @@ negotiate security layer:i:1
                 style: const TextStyle(color: Colors.white),
                 obscureText: true,
                 decoration: InputDecoration(
-                  labelText: t('password'),
+                  labelText: '${t('password')} (可選)',
+                  hintText: '優先使用已存金鑰',
+                  hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
                   labelStyle: TextStyle(color: Colors.white),
                   prefixIcon: Icon(Icons.lock, color: Colors.grey.shade500),
                   enabledBorder: OutlineInputBorder(
@@ -18118,6 +18548,11 @@ negotiate security layer:i:1
                     borderSide: BorderSide(color: Colors.blue.shade400),
                   ),
                 ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '💡 將自動嘗試所有已存 SSH 金鑰進行配對',
+                style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
               ),
             ],
           ),
@@ -18130,12 +18565,28 @@ negotiate security layer:i:1
           ElevatedButton.icon(
             onPressed: () {
               Navigator.pop(context);
-              _connectSSH(
-                hostController.text,
-                int.tryParse(portController.text) ?? 22,
-                userController.text,
-                passController.text,
-              );
+
+              // 解析 user@host 格式
+              String host = hostController.text.trim();
+              String username = userController.text.trim();
+
+              if (host.contains('@')) {
+                final parts = host.split('@');
+                if (parts.length == 2) {
+                  username = parts[0];
+                  host = parts[1];
+                }
+              }
+
+              // 解析 host:port 格式
+              int port = int.tryParse(portController.text) ?? 22;
+              if (host.contains(':')) {
+                final parts = host.split(':');
+                host = parts[0];
+                port = int.tryParse(parts[1]) ?? 22;
+              }
+
+              _connectSSH(host, port, username, passController.text);
             },
             icon: const Icon(Icons.login),
             label: Text(t('connect')),
@@ -18575,11 +19026,290 @@ negotiate security layer:i:1
     );
   }
 
-  // SSH 連線
-  void _connectSSH(String host, int port, String username, String password) {
-    _terminal.write('\r\n${t('connecting_to')} $username@$host:$port...\r\n');
-    // TODO: 實作實際 SSH 連線
-    _terminal.write('${t('connection_feature_coming_soon')}\r\n');
+  // SSH 快速連線 - 自動嘗試所有金鑰
+  Future<void> _connectSSH(String host, int port, String username, String password) async {
+    final tab = _terminalTabs[_currentTabIndex];
+    tab.terminal.write('\r\n連線中 $username@$host:$port...\r\n');
+    tab.terminal.write('(Ctrl+C 取消)\r\n');
+
+    _isConnecting = true;
+    _connectionCancelled = false;
+
+    try {
+      // 先停止本地 shell
+      _stopLocalShell(intentional: true);
+
+      // 建立 SSH socket
+      SSHSocket socket;
+      try {
+        socket = await SSHSocket.connect(host, port);
+      } catch (e) {
+        tab.terminal.write('[連線失敗: $e]\r\n');
+        _isConnecting = false;
+        _startShellForTab(tab);
+        return;
+      }
+
+      if (_connectionCancelled) {
+        socket.close();
+        _isConnecting = false;
+        return;
+      }
+
+      // 載入所有 SSH 金鑰
+      final allKeys = await _loadAllSSHKeys();
+      tab.terminal.write('[找到 ${allKeys.length} 組金鑰，嘗試自動配對...]\r\n');
+
+      // 準備所有金鑰的 identities
+      List<SSHKeyPair> identities = [];
+      List<String> loadedKeyNames = [];
+
+      for (final keyData in allKeys) {
+        try {
+          final keyName = keyData['name'] as String? ?? 'Unknown';
+          final privateKeyPath = keyData['privateKeyPath'] as String?;
+          final privateKeyContent = keyData['privateKey'] as String?;
+          final hasPassphrase = keyData['hasPassphrase'] as bool? ?? false;
+          final storedPassphrase = keyData['passphrase'] as String?;  // 取得儲存的 passphrase
+
+          String? pemContent;
+
+          // 優先使用本地檔案
+          if (privateKeyPath != null) {
+            final keyFile = File(privateKeyPath);
+            if (await keyFile.exists()) {
+              pemContent = await keyFile.readAsString();
+            }
+          }
+
+          // 備用：使用伺服器同步的金鑰
+          if (pemContent == null && privateKeyContent != null && privateKeyContent.isNotEmpty) {
+            pemContent = privateKeyContent;
+          }
+
+          if (pemContent != null) {
+            try {
+              // 使用儲存的 passphrase 載入金鑰
+              final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
+              identities.addAll(keyPairs);
+              loadedKeyNames.add(keyName);
+            } catch (e) {
+              // 金鑰可能需要 passphrase 但沒有儲存，或格式不支援
+              if (e.toString().contains('passphrase') || e.toString().contains('encrypted')) {
+                if (hasPassphrase && storedPassphrase == null) {
+                  tab.terminal.write('[跳過 $keyName: 需重新輸入密碼]\r\n');
+                } else {
+                  tab.terminal.write('[跳過 $keyName: 密碼錯誤或金鑰損壞]\r\n');
+                }
+              }
+              // 其他錯誤靜默跳過
+            }
+          }
+        } catch (e) {
+          // 跳過載入失敗的金鑰
+        }
+      }
+
+      if (loadedKeyNames.isNotEmpty) {
+        tab.terminal.write('[載入金鑰: ${loadedKeyNames.join(", ")}]\r\n');
+      }
+
+      // 建立 SSH client，嘗試金鑰認證
+      SSHClient client;
+      try {
+        client = SSHClient(
+          socket,
+          username: username,
+          identities: identities,
+          onPasswordRequest: () {
+            // 如果金鑰全部失敗，嘗試密碼認證
+            if (password.isNotEmpty) {
+              tab.terminal.write('[嘗試密碼認證...]\r\n');
+              return password;
+            }
+            return null;
+          },
+        );
+
+        await client.authenticated;
+        tab.terminal.write('[認證成功!]\r\n');
+      } catch (e) {
+        tab.terminal.write('[認證失敗: $e]\r\n');
+        socket.close();
+        _isConnecting = false;
+        _startShellForTab(tab);
+        return;
+      }
+
+      if (_connectionCancelled) {
+        client.close();
+        _isConnecting = false;
+        return;
+      }
+
+      // 建立 SSH session
+      final session = await client.shell(
+        pty: SSHPtyConfig(
+          width: tab.terminal.viewWidth,
+          height: tab.terminal.viewHeight,
+        ),
+      );
+
+      // 綁定 session
+      tab.sshClient = client;
+      tab.sshSession = session;
+      tab.isConnected = true;
+      tab.connectedHost = '$username@$host';
+      tab.name = '$username@${host.split('.').first}';
+
+      // 監聽輸出
+      session.stdout.listen((data) {
+        tab.terminal.write(String.fromCharCodes(data));
+      });
+
+      session.stderr.listen((data) {
+        tab.terminal.write(String.fromCharCodes(data));
+      });
+
+      session.done.then((_) {
+        tab.terminal.write('\r\n[連線已關閉]\r\n');
+        tab.isConnected = false;
+        tab.connectedHost = null;
+        tab.sshClient = null;
+        tab.sshSession = null;
+        _startShellForTab(tab);
+        if (mounted) setState(() {});
+      });
+
+      _isConnecting = false;
+      if (mounted) setState(() {});
+
+    } catch (e) {
+      tab.terminal.write('[錯誤: $e]\r\n');
+      _isConnecting = false;
+      _startShellForTab(tab);
+    }
+  }
+
+  // 載入所有 SSH 金鑰
+  Future<List<Map<String, dynamic>>> _loadAllSSHKeys() async {
+    List<Map<String, dynamic>> allKeys = [];
+
+    try {
+      // 從本地載入
+      final prefs = await SharedPreferences.getInstance();
+      final keysJson = prefs.getString('ssh_keys');
+      if (keysJson != null) {
+        final keysList = jsonDecode(keysJson) as List;
+        for (final key in keysList) {
+          if (key is Map<String, dynamic>) {
+            allKeys.add(key);
+          }
+        }
+      }
+
+      // 從伺服器載入 (如果有登入)
+      final serverKeys = await SyncService().getSSHKeys();
+      if (serverKeys.isNotEmpty) {
+        for (final serverKey in serverKeys) {
+          // 檢查是否已存在（by name）
+          final exists = allKeys.any((k) => k['name'] == serverKey['name']);
+          if (!exists) {
+            allKeys.add(serverKey);
+          }
+        }
+      }
+    } catch (e) {
+      print('[SSH Keys] Error loading all keys: $e');
+    }
+
+    return allKeys;
+  }
+
+  // 儲存 passphrase 到金鑰（本地 + 伺服器）
+  Future<void> _savePassphraseToKey(String keyName, String passphrase) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keysJson = prefs.getString('ssh_keys');
+      List<dynamic> keys = [];
+
+      if (keysJson != null) {
+        keys = jsonDecode(keysJson);
+      }
+
+      // 尋找本地是否有這個金鑰
+      bool found = false;
+      for (int i = 0; i < keys.length; i++) {
+        if (keys[i]['name'] == keyName) {
+          keys[i]['passphrase'] = passphrase;
+          keys[i]['hasPassphrase'] = true;
+          found = true;
+          print('[SSH] Updated local passphrase for: $keyName');
+          break;
+        }
+      }
+
+      // 如果本地沒有，從伺服器取得金鑰資料並加入本地
+      if (!found) {
+        try {
+          final syncService = SyncService();
+          final serverKeys = await syncService.getSSHKeys();
+          for (final serverKey in serverKeys) {
+            if (serverKey['name'] == keyName) {
+              // 建立本地記錄
+              final localKey = Map<String, dynamic>.from(serverKey);
+              localKey['passphrase'] = passphrase;
+              localKey['hasPassphrase'] = true;
+              keys.add(localKey);
+              found = true;
+              print('[SSH] Created local key with passphrase for: $keyName');
+              break;
+            }
+          }
+        } catch (e) {
+          print('[SSH] Error getting server key: $e');
+        }
+      }
+
+      if (found) {
+        // 儲存到本地
+        await prefs.setString('ssh_keys', jsonEncode(keys));
+        print('[SSH] Saved to local storage');
+
+        // 同步 passphrase 到伺服器
+        final syncService = SyncService();
+        for (final key in keys) {
+          if (key['name'] == keyName) {
+            String privateKeyContent = key['privateKey'] ?? '';
+            if (privateKeyContent.isEmpty && key['privateKeyPath'] != null) {
+              try {
+                final keyFile = File(key['privateKeyPath']);
+                if (await keyFile.exists()) {
+                  privateKeyContent = await keyFile.readAsString();
+                }
+              } catch (e) {
+                print('[SSH] Error reading private key: $e');
+              }
+            }
+
+            if (privateKeyContent.isNotEmpty) {
+              await syncService.saveSSHKey(
+                name: key['name'] ?? '',
+                keyType: key['type'] ?? 'ed25519',
+                publicKey: key['publicKey'] ?? '',
+                privateKey: privateKeyContent,
+                hasPassphrase: true,
+                passphrase: passphrase,
+              );
+              print('[SSH] Synced passphrase to server');
+            }
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      print('[SSH] Error saving passphrase: $e');
+    }
   }
 }
 

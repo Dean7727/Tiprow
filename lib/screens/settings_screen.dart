@@ -383,61 +383,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
           const SizedBox(height: 24),
 
-          // Update Section
-          _buildSection(
-            '更新',
-            [
-              ListTile(
-                leading: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: Colors.blue.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(Icons.system_update, color: Colors.blue.shade400, size: 20),
-                ),
-                title: Text('目前版本', style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
-                subtitle: Text(
-                  'v${UpdateService.currentVersion} (Build ${UpdateService.buildNumber})',
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
-                ),
-                trailing: _isCheckingUpdate
-                    ? const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : _isDownloading
-                        ? SizedBox(
-                            width: 100,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                LinearProgressIndicator(value: _downloadProgress),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${(_downloadProgress * 100).toInt()}%',
-                                  style: TextStyle(color: Colors.grey.shade400, fontSize: 10),
-                                ),
-                              ],
-                            ),
-                          )
-                        : ElevatedButton(
-                            onPressed: _checkForUpdates,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.blue.shade700,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                            ),
-                            child: const Text('檢查更新', style: TextStyle(fontSize: 12)),
-                          ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-
           // Logout Button
           Center(
             child: ElevatedButton.icon(
@@ -452,19 +397,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
-          const SizedBox(height: 40),
-
-          // Version Info
-          Center(
-            child: Text(
-              t('version'),
-              textAlign: TextAlign.center,
-              style: GoogleFonts.notoSansTc(
-                color: Colors.grey.shade600,
-                fontSize: 12,
-              ),
-            ),
-          ),
         ],
       ),
     );

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
+import 'package:pointycastle/pointycastle.dart';
 
 /// VNC Client implementation using RFB (Remote Framebuffer) Protocol
 /// Supports RFB 3.3, 3.7, 3.8
@@ -500,12 +501,12 @@ class VNCClient {
 
   // DES encryption for VNC authentication
   Uint8List _encryptChallenge(Uint8List challenge, String password) {
-    // VNC uses a modified DES where bits are reversed
+    // VNC uses a modified DES where bits in each key byte are reversed
     final key = Uint8List(8);
-    final pwd = password.padRight(8, '\x00').codeUnits;
+    final pwd = password.padRight(8, '\x00').substring(0, 8).codeUnits;
 
     for (int i = 0; i < 8; i++) {
-      // Reverse bits
+      // Reverse bits in each byte (VNC-specific modification)
       int b = pwd[i];
       int rb = 0;
       for (int j = 0; j < 8; j++) {
@@ -514,12 +515,15 @@ class VNCClient {
       key[i] = rb;
     }
 
-    // Simple XOR-based "encryption" for demo
-    // In production, use proper DES implementation
+    // Use proper DES encryption with pointycastle registry
+    final cipher = BlockCipher('DES/ECB')..init(true, KeyParameter(key));
+
     final result = Uint8List(16);
-    for (int i = 0; i < 16; i++) {
-      result[i] = challenge[i] ^ key[i % 8];
-    }
+
+    // Encrypt first 8-byte block
+    cipher.processBlock(challenge, 0, result, 0);
+    // Encrypt second 8-byte block
+    cipher.processBlock(challenge, 8, result, 8);
 
     return result;
   }
