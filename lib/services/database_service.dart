@@ -21,29 +21,55 @@ class DatabaseService {
     required String username,
     required String password,
     String? database,
-    int timeoutSeconds = 10,
+    int timeoutSeconds = 15,
   }) async {
     try {
-      _mysqlConnection = await MySQLConnection.createConnection(
-        host: host,
-        port: port,
-        userName: username,
-        password: password,
-        databaseName: database,
-        secure: false, // 嘗試不使用 SSL 連線
-      );
+      print('[MySQL] 嘗試連接 $host:$port 用戶: $username');
+
+      // 先嘗試 SSL 連線（MySQL 8+ caching_sha2_password 需要）
+      // 如果失敗再嘗試非 SSL
+      try {
+        _mysqlConnection = await MySQLConnection.createConnection(
+          host: host,
+          port: port,
+          userName: username,
+          password: password,
+          databaseName: database,
+          secure: true,  // 使用 SSL
+          collation: 'utf8mb4_general_ci',
+        );
+      } catch (sslError) {
+        print('[MySQL] SSL 連線失敗，嘗試非 SSL: $sslError');
+        _mysqlConnection = await MySQLConnection.createConnection(
+          host: host,
+          port: port,
+          userName: username,
+          password: password,
+          databaseName: database,
+          secure: false,
+          collation: 'utf8mb4_general_ci',
+        );
+      }
+
+      print('[MySQL] 連線物件已建立，正在連接...');
+
       // 添加連線超時
       await _mysqlConnection!.connect().timeout(
         Duration(seconds: timeoutSeconds),
         onTimeout: () {
+          print('[MySQL] 連線逾時 (${timeoutSeconds}s)');
           _mysqlConnection = null;
           throw Exception('連線逾時 (${timeoutSeconds}s)');
         },
       );
+
+      print('[MySQL] 連線成功！');
       _currentType = DatabaseType.mysql;
       _currentDatabase = database;
       return true;
-    } catch (e) {
+    } catch (e, stackTrace) {
+      print('[MySQL] 連線錯誤: $e');
+      print('[MySQL] 堆疊: $stackTrace');
       _mysqlConnection = null;
       rethrow;
     }
