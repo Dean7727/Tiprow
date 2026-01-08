@@ -4793,7 +4793,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // Agent 循環 - 直接輸出到終端
   Future<void> _runAgentLoopTerminal(TerminalTab tab, String task) async {
     int stepCount = 0;
-    const maxSteps = 20;
+    const maxSteps = 50;  // 增加步數上限，讓複雜任務能完成
 
     while (stepCount < maxSteps && _aiProcessing) {
       stepCount++;
@@ -5002,13 +5002,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final tab = _pendingAgentTab!;
     final task = _pendingAgentTask ?? '';
 
-    // 清除待確認狀態
+    // 清除待確認狀態並確保 _aiProcessing 為 true
     setState(() {
       _pendingAgentCommand = null;
       _pendingAgentTab = null;
       _pendingAgentTask = null;
       tab.pendingCommand = null;  // 同時清除 AI 面板的待確認狀態
       _currentAgentStep = '執行中...';
+      _aiProcessing = true;  // 確保繼續執行
     });
 
     // 執行指令
@@ -8907,7 +8908,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // Agent 循環執行
   Future<void> _runAgentLoop(TerminalTab tab, String task) async {
     int stepCount = 0;
-    const maxSteps = 20;  // 防止無限循環
+    const maxSteps = 50;  // 增加步數上限，讓複雜任務能完成
 
     while (stepCount < maxSteps && _aiProcessing) {
       stepCount++;
