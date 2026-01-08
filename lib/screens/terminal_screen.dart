@@ -9205,36 +9205,28 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final beforeLength = beforeContent.length;
 
     // 發送指令到終端 (Windows PTY 需要 \r，SSH 使用 \n)
+    // 重要：只使用當前 Tab 的 session，不使用全局狀態，避免跨 Tab 干擾
     final lineEnding = Platform.isWindows ? '\r' : '\n';
     final bytes = const Utf8Encoder().convert('$command$lineEnding');
 
-    // 優先使用 SSH（如果有活動的 SSH 連線）
-    // 檢查順序：全局 SSH > tab SSH > tab PTY > 全局 PTY > tab shellProcess > 全局 shellProcess
-    if (_sshSession != null) {
-      // 使用全局 SSH session（主要 SSH 連線方式）
-      debugPrint('[AI Execute] 使用全局 _sshSession 發送指令');
-      _sshSession!.write(bytes);
-    } else if (tab.sshSession != null) {
+    // 只使用當前 Tab 的連線，不使用全局狀態
+    // 優先順序：tab SSH > tab PTY > tab shellProcess
+    if (tab.sshSession != null) {
+      // 當前 Tab 有 SSH 連線
       debugPrint('[AI Execute] 使用 tab.sshSession 發送指令');
       tab.sshSession!.write(bytes);
     } else if (tab.pty != null) {
+      // 當前 Tab 有本地 PTY
       debugPrint('[AI Execute] 使用 tab.pty 發送指令');
       tab.pty!.write(bytes);
-    } else if (_pty != null) {
-      debugPrint('[AI Execute] 使用全局 _pty 發送指令');
-      _pty!.write(bytes);
     } else if (tab.shellProcess != null) {
-      // 使用 tab 的 shellProcess (Windows fallback)
+      // 當前 Tab 有 shellProcess (Windows fallback)
       debugPrint('[AI Execute] 使用 tab.shellProcess 發送指令');
       tab.shellProcess!.stdin.write('$command$lineEnding');
       await tab.shellProcess!.stdin.flush();
-    } else if (_shellProcess != null) {
-      debugPrint('[AI Execute] 使用全局 _shellProcess 發送指令');
-      _shellProcess!.stdin.add(bytes);
-      await _shellProcess!.stdin.flush();
     } else {
-      // 最後嘗試直接寫入終端（用於顯示錯誤）
-      debugPrint('[AI Execute] 錯誤: 沒有可用的 shell');
+      // 當前 Tab 沒有任何連線
+      debugPrint('[AI Execute] 錯誤: 當前 Tab 沒有可用的 shell');
       tab.terminal.write('\r\n\x1B[31m[AI 錯誤] 無法執行指令 - 終端未連接\x1B[0m\r\n');
       tab.terminal.write('\x1B[33m請先連接到 SSH 或啟動本地 Shell\x1B[0m\r\n');
       return '錯誤: 終端未連接';
