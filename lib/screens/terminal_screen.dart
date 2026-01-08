@@ -17515,15 +17515,21 @@ del "%~f0"
   }
 
   void _connectTo(Connection conn) async {
-    _terminal.write('\r\n${t('connecting_to')} ${conn.name} (${conn.host}:${conn.port})...\r\n');
-    _terminal.write('[DEBUG] 類型: "${conn.type}", 用戶: ${conn.username}, 密碼: ${conn.password != null ? "有" : "無"}, SSH Key: ${conn.sshKeyId ?? "無"}\r\n');
+    // 取得當前 Tab
+    if (_terminalTabs.isEmpty) return;
+    final currentTab = _terminalTabs[_activeTerminalTabIndex];
+
+    currentTab.terminal.write('\r\n${t('connecting_to')} ${conn.name} (${conn.host}:${conn.port})...\r\n');
+    currentTab.terminal.write('[DEBUG] 類型: "${conn.type}", 用戶: ${conn.username}, 密碼: ${conn.password != null ? "有" : "無"}, SSH Key: ${conn.sshKeyId ?? "無"}\r\n');
+
+    // 儲存連線資訊到當前 Tab
     setState(() {
-      _currentConnection = conn.name;
+      currentTab.connectedHost = conn.name;
       _lastConnectedConnection = conn;
     });
 
-    // 關閉現有連線
-    await _disconnectSSH();
+    // 只關閉當前 Tab 的 SSH 連線
+    await _disconnectCurrentTabSSH();
     await _dbService.disconnect();
 
     // 根據連線類型處理
@@ -18216,9 +18222,12 @@ negotiate security layer:i:1
 
       _terminal.write('${t('ssh_connected')}\r\n');
 
-      // 同時設定當前 tab 的 sshClient（用於通訊轉發等功能）
-      if (_terminalTabs.isNotEmpty) {
-        _terminalTabs[_activeTerminalTabIndex].sshClient = _sshClient;
+      // 設定當前 tab 的 sshClient（每個 tab 獨立連線）
+      final currentTab = _terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex] : null;
+      if (currentTab != null) {
+        currentTab.sshClient = _sshClient;
+        currentTab.isConnected = true;
+        currentTab.connectedHost = conn.name;
       }
 
       // 開啟 Shell Session (設定 xterm-256color 終端類型)
@@ -18230,53 +18239,76 @@ negotiate security layer:i:1
         ),
       );
 
+      // 儲存當前 tab 的 sshSession（在設置 handler 之前）
+      if (currentTab != null) {
+        currentTab.sshSession = _sshSession;
+      }
+
+      // 捕獲 tab 引用用於 stdout/stderr（避免切換 tab 後寫入錯誤的終端）
+      final tabForOutput = currentTab;
+
       // 讀取 SSH 輸出 (使用 UTF-8 解碼以正確顯示 Unicode 字元)
       _sshSession!.stdout.listen((data) {
-        _terminal.write(utf8.decode(data, allowMalformed: true));
+        if (tabForOutput != null) {
+          tabForOutput.terminal.write(utf8.decode(data, allowMalformed: true));
+        } else {
+          _terminal.write(utf8.decode(data, allowMalformed: true));
+        }
       });
 
       _sshSession!.stderr.listen((data) {
-        _terminal.write(utf8.decode(data, allowMalformed: true));
+        if (tabForOutput != null) {
+          tabForOutput.terminal.write(utf8.decode(data, allowMalformed: true));
+        } else {
+          _terminal.write(utf8.decode(data, allowMalformed: true));
+        }
       });
 
-      // 連接終端輸入到 SSH
-      _terminal.onOutput = (data) {
-        // 檢測 Ctrl+C (ASCII 3)
-        if (data == '\x03') {
-          final now = DateTime.now();
-          if (_lastCtrlC != null &&
-              now.difference(_lastCtrlC!).inMilliseconds < 500) {
-            // 雙擊 Ctrl+C，斷開連線
-            _terminal.write('\r\n[${t('disconnecting')}...]\r\n');
-            _disconnectSSH();
-            _startShell(); // 重新啟動本地 shell
-            return;
+      // 捕獲 currentTab 引用，避免切換 tab 後使用錯誤的連線
+      final capturedTabForIO = currentTab;
+
+      // 連接終端輸入到 SSH（使用捕獲的引用）
+      if (capturedTabForIO != null) {
+        capturedTabForIO.terminal.onOutput = (data) {
+          // 檢測 Ctrl+C (ASCII 3)
+          if (data == '\x03') {
+            final now = DateTime.now();
+            if (_lastCtrlC != null &&
+                now.difference(_lastCtrlC!).inMilliseconds < 500) {
+              // 雙擊 Ctrl+C，斷開該 tab 的連線
+              capturedTabForIO.terminal.write('\r\n[${t('disconnecting')}...]\r\n');
+              _disconnectTabSSH(capturedTabForIO);
+              _startShellForTab(capturedTabForIO);
+              return;
+            }
+            _lastCtrlC = now;
           }
-          _lastCtrlC = now;
-        }
-        _sshSession?.write(utf8.encode(data));
-      };
+          // 使用該 tab 的 sshSession
+          capturedTabForIO.sshSession?.write(utf8.encode(data));
+        };
 
-      // 處理終端大小變更
-      _terminal.onResize = (width, height, pixelWidth, pixelHeight) {
-        _sshSession?.resizeTerminal(width, height);
-      };
+        // 處理終端大小變更（使用捕獲的引用）
+        capturedTabForIO.terminal.onResize = (width, height, pixelWidth, pixelHeight) {
+          capturedTabForIO.sshSession?.resizeTerminal(width, height);
+        };
+      }
 
-      // 監聽連線關閉
+      // 監聯連線關閉（使用 captured currentTab 避免切換 tab 後更新錯誤的 tab）
+      final capturedTab = currentTab;
       _sshSession!.done.then((_) {
-        _terminal.write('\r\n[${t('ssh_disconnected')}]\r\n');
-        _sshClient?.close();
+        if (capturedTab != null) {
+          capturedTab.terminal.write('\r\n[${t('ssh_disconnected')}]\r\n');
+          capturedTab.sshClient?.close();
+          capturedTab.sshClient = null;
+          capturedTab.sshSession = null;
+          capturedTab.isConnected = false;
+          capturedTab.connectedHost = null;
+          // 為這個 tab 重新啟動本地 shell
+          _startShellForTab(capturedTab);
+        }
         _sshClient = null;
         _sshSession = null;
-        // 清除 tab 的 sshClient
-        if (_terminalTabs.isNotEmpty) {
-          _terminalTabs[_activeTerminalTabIndex].sshClient = null;
-        }
-        setState(() {
-          _currentConnection = null;
-        });
-        // 重新啟動本地 shell
-        _startShell();
+        setState(() {});
       });
 
     } catch (e) {
@@ -18286,13 +18318,14 @@ negotiate security layer:i:1
       _sshClient?.close();
       _sshClient = null;
       _sshSession = null;
-      // 清除 tab 的 sshClient
-      if (_terminalTabs.isNotEmpty) {
-        _terminalTabs[_activeTerminalTabIndex].sshClient = null;
+      // 清除 tab 的連線狀態
+      if (currentTab != null) {
+        currentTab.sshClient = null;
+        currentTab.sshSession = null;
+        currentTab.isConnected = false;
+        currentTab.connectedHost = null;
       }
-      setState(() {
-        _currentConnection = null;
-      });
+      setState(() {});
       // 連線失敗，重新啟動本地 shell
       _startShell();
     } finally {
@@ -18336,6 +18369,64 @@ negotiate security layer:i:1
     _terminal.write('\r\n[${t('ssh_disconnected')}]\r\n');
     // 重新啟動本地 shell
     _startShell();
+  }
+
+  /// 只斷開當前 Tab 的 SSH 連線（不影響其他 Tab）
+  Future<void> _disconnectCurrentTabSSH() async {
+    if (_terminalTabs.isEmpty) return;
+    final currentTab = _terminalTabs[_activeTerminalTabIndex];
+
+    // 關閉當前 Tab 的 SSH Session
+    if (currentTab.sshSession != null) {
+      currentTab.sshSession!.close();
+      currentTab.sshSession = null;
+    }
+    // 關閉當前 Tab 的 SSH Client
+    if (currentTab.sshClient != null) {
+      currentTab.sshClient!.close();
+      currentTab.sshClient = null;
+    }
+    // 停止當前 Tab 的本地 shell
+    if (currentTab.pty != null) {
+      currentTab.pty!.kill();
+      currentTab.pty = null;
+    }
+    if (currentTab.shellProcess != null) {
+      currentTab.shellProcess!.kill();
+      currentTab.shellProcess = null;
+    }
+
+    setState(() {
+      currentTab.isConnected = false;
+      currentTab.connectedHost = null;
+    });
+  }
+
+  /// 斷開指定 Tab 的 SSH 連線（用於 captured tab reference）
+  void _disconnectTabSSH(TerminalTab tab) {
+    // 關閉該 Tab 的 SSH Session
+    if (tab.sshSession != null) {
+      tab.sshSession!.close();
+      tab.sshSession = null;
+    }
+    // 關閉該 Tab 的 SSH Client
+    if (tab.sshClient != null) {
+      tab.sshClient!.close();
+      tab.sshClient = null;
+    }
+    // 停止該 Tab 的本地 shell（如果有的話）
+    if (tab.pty != null) {
+      tab.pty!.kill();
+      tab.pty = null;
+    }
+    if (tab.shellProcess != null) {
+      tab.shellProcess!.kill();
+      tab.shellProcess = null;
+    }
+
+    tab.isConnected = false;
+    tab.connectedHost = null;
+    setState(() {});
   }
 
   // Toolbar Actions
