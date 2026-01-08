@@ -87,12 +87,19 @@ class TokenLimits {
     }
   }
 
-  /// 格式化顯示數字 (如 100,000)
+  /// 格式化顯示數字 (中文格式)
   static String formatNumber(int number) {
-    if (number >= 1000000) {
-      return '${(number / 1000000).toStringAsFixed(1)}M';
+    if (number >= 10000000) {
+      // 千萬以上
+      return '${(number / 10000000).toStringAsFixed(0)} 千萬';
+    } else if (number >= 1000000) {
+      // 百萬
+      return '${(number / 10000).toStringAsFixed(0)} 萬';
+    } else if (number >= 10000) {
+      // 萬
+      return '${(number / 10000).toStringAsFixed(0)} 萬';
     } else if (number >= 1000) {
-      return '${(number / 1000).toStringAsFixed(0)}K';
+      return '${(number / 1000).toStringAsFixed(0)} 千';
     }
     return number.toString();
   }
@@ -294,6 +301,6 @@ class LicenseInfo {
   String get tokenLimitText {
     final limits = tokenLimits;
     if (limits.totalLimit == 0) return '無 AI 用量';
-    return '${TokenLimits.formatNumber(limits.totalLimit)} tokens/日';
+    return '每日 ${TokenLimits.formatNumber(limits.totalLimit)}';
   }
 }

@@ -8838,12 +8838,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
     });
   }
 
-  // 格式化 Token 數量顯示
+  // 格式化 Token 數量顯示 (中文格式)
   String _formatTokenCount(int count) {
-    if (count >= 1000000) {
-      return '${(count / 1000000).toStringAsFixed(1)}M';
+    if (count >= 10000000) {
+      return '${(count / 10000000).toStringAsFixed(0)} 千萬';
+    } else if (count >= 10000) {
+      return '${(count / 10000).toStringAsFixed(0)} 萬';
     } else if (count >= 1000) {
-      return '${(count / 1000).toStringAsFixed(1)}K';
+      return '${(count / 1000).toStringAsFixed(0)} 千';
     }
     return count.toString();
   }
@@ -15421,7 +15423,7 @@ del "%~f0"
                                       style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                                     ),
                                     Text(
-                                      '限額: ${TokenLimits.formatNumber(_aiService.totalLimit)} tokens/日',
+                                      '每日限額: ${TokenLimits.formatNumber(_aiService.totalLimit)}',
                                       style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                                     ),
                                   ],
@@ -15617,10 +15619,12 @@ del "%~f0"
   }
 
   String _formatTokens(int tokens) {
-    if (tokens >= 1000000) {
-      return '${(tokens / 1000000).toStringAsFixed(1)}M';
+    if (tokens >= 10000000) {
+      return '${(tokens / 10000000).toStringAsFixed(0)} 千萬';
+    } else if (tokens >= 10000) {
+      return '${(tokens / 10000).toStringAsFixed(0)} 萬';
     } else if (tokens >= 1000) {
-      return '${(tokens / 1000).toStringAsFixed(1)}K';
+      return '${(tokens / 1000).toStringAsFixed(0)} 千';
     }
     return tokens.toString();
   }
@@ -17177,7 +17181,7 @@ del "%~f0"
                                   style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                                 ),
                                 Text(
-                                  '限額: ${TokenLimits.formatNumber(_aiService.totalLimit)} tokens/日',
+                                  '每日限額: ${TokenLimits.formatNumber(_aiService.totalLimit)}',
                                   style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                                 ),
                               ],
