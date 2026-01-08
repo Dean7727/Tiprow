@@ -1642,20 +1642,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final prefs = await SharedPreferences.getInstance();
     final shortcutsJson = prefs.getString('keyboard_shortcuts');
 
-    // 先載入所有預設快捷鍵
+    // 先載入所有預設快捷鍵 (使用 Alt 避免與終端機衝突)
     final Map<String, ShortcutConfig> defaultShortcuts = {
           // === 連線管理 ===
-          'add_connection': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyN, label: 'Ctrl+N'),
-          'disconnect': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyD, label: 'Ctrl+D'),
-          'reconnect': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyR, label: 'Ctrl+R'),
+          'add_connection': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyN, label: 'Alt+N'),
+          'disconnect': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyD, label: 'Alt+D'),
+          'reconnect': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyR, label: 'Alt+R'),
           'exit': ShortcutConfig(alt: true, key: LogicalKeyboardKey.f4, label: 'Alt+F4'),
 
           // === 終端操作 ===
-          'copy': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyC, label: 'Ctrl+C'),
-          'paste': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+V'),
-          'select_all': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+A'),
-          'clear_screen': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyL, label: 'Ctrl+L'),
-          'encoding': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyE, label: 'Ctrl+E'),
+          'copy': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyC, label: 'Ctrl+Shift+C'),
+          'paste': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+Shift+V'),
+          'select_all': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+Shift+A'),
+          'clear_screen': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyL, label: 'Alt+L'),
+          'encoding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyE, label: 'Alt+E'),
           'clear_scrollback': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyK, label: 'Ctrl+Shift+K'),
 
           // === 搜尋 ===
@@ -1663,23 +1663,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'command_search': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyK, label: 'Alt+K'),
 
           // === 工具 ===
-          'file_transfer': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyT, label: 'Ctrl+T'),
-          'port_forwarding': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyF, label: 'Ctrl+F'),
-          'ssh_keys': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyK, label: 'Ctrl+K'),
-          'screenshot': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyS, label: 'Ctrl+S'),
-          'sidebar_groups': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyG, label: 'Ctrl+G'),
-          'open_ai': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyX, label: 'Ctrl+X'),
+          'file_transfer': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyT, label: 'Alt+T'),
+          'port_forwarding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyF, label: 'Alt+F'),
+          'ssh_keys': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyY, label: 'Alt+Y'),
+          'screenshot': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyS, label: 'Alt+S'),
+          'sidebar_groups': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyG, label: 'Alt+G'),
+          'open_ai': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyX, label: 'Alt+X'),
 
           // === 視窗操作 ===
           'fullscreen': ShortcutConfig(key: LogicalKeyboardKey.f11, label: 'F11'),
-          'toggle_sidebar': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyB, label: 'Ctrl+B'),
+          'toggle_sidebar': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyB, label: 'Alt+B'),
           'zoom_in': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.equal, label: 'Ctrl++'),
           'zoom_out': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.minus, label: 'Ctrl+-'),
-          'zoom_reset': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyO, label: 'Ctrl+O'),
+          'zoom_reset': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyO, label: 'Alt+O'),
 
           // === 設定與外觀 ===
           'settings': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.comma, label: 'Ctrl+,'),
-          'theme': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyU, label: 'Ctrl+U'),
+          'theme': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyU, label: 'Alt+U'),
           'language': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyL, label: 'Ctrl+Shift+L'),
           'sessions': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyS, label: 'Ctrl+Shift+S'),
           'model_logs': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+Shift+A'),
@@ -4563,23 +4563,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
           // File Menu (檔案)
           _buildMenuButton(t('file'), [
-            _MenuItem(t('new_connection'), Icons.add_link, () => _showNewConnectionDialog(), shortcut: 'Ctrl+N'),
-            _MenuItem(t('disconnect'), Icons.link_off, () => _disconnect(), shortcut: 'Ctrl+D'),
-            _MenuItem(t('reconnect'), Icons.refresh, () => _reconnect(), shortcut: 'Ctrl+R'),
+            _MenuItem(t('new_connection'), Icons.add_link, () => _showNewConnectionDialog(), shortcut: 'Alt+N'),
+            _MenuItem(t('disconnect'), Icons.link_off, () => _disconnect(), shortcut: 'Alt+D'),
+            _MenuItem(t('reconnect'), Icons.refresh, () => _reconnect(), shortcut: 'Alt+R'),
             _MenuDivider(),
             _MenuItem(t('exit'), Icons.exit_to_app, () => _exitApp(), shortcut: 'Alt+F4'),
           ]),
 
           // Edit Menu (編輯)
           _buildMenuButton(t('edit'), [
-            _MenuItem(t('copy'), Icons.copy, () => _copyToClipboard(), shortcut: 'Ctrl+C'),
-            _MenuItem(t('paste'), Icons.paste, () => _pasteFromClipboard(), shortcut: 'Ctrl+V'),
-            _MenuItem(t('select_all'), Icons.select_all, () => _selectAll(), shortcut: 'Ctrl+A'),
+            _MenuItem(t('copy'), Icons.copy, () => _copyToClipboard(), shortcut: 'Ctrl+Shift+C'),
+            _MenuItem(t('paste'), Icons.paste, () => _pasteFromClipboard(), shortcut: 'Ctrl+Shift+V'),
+            _MenuItem(t('select_all'), Icons.select_all, () => _selectAll(), shortcut: 'Ctrl+Shift+A'),
             _MenuDivider(),
-            _MenuItem(t('clear_screen'), Icons.clear, () => _clearTerminal(), shortcut: 'Ctrl+L'),
+            _MenuItem(t('clear_screen'), Icons.clear, () => _clearTerminal(), shortcut: 'Alt+L'),
             _MenuItem(t('clear_scrollback'), Icons.cleaning_services, () => _clearScrollback(), shortcut: 'Ctrl+Shift+K'),
             _MenuDivider(),
-            _MenuItem(t('screenshot'), Icons.screenshot, () => _showScreenshotSettings(), shortcut: 'Ctrl+S'),
+            _MenuItem(t('screenshot'), Icons.screenshot, () => _showScreenshotSettings(), shortcut: 'Alt+S'),
             _MenuItem(t('change_language'), Icons.translate, () => _showLanguageDialog(), shortcut: 'Ctrl+Shift+L'),
           ]),
 
@@ -4588,22 +4588,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('sessions'), Icons.dns, () => _showSessionsManager(), shortcut: 'Ctrl+Shift+S'),
             _MenuItem('模型日誌', Icons.history, () => _showAILogs(), shortcut: 'Ctrl+Shift+A'),
             _MenuDivider(),
-            _MenuItem(t('encoding'), Icons.text_format, () => _showEncodingDialog(), shortcut: 'Ctrl+E'),
+            _MenuItem(t('encoding'), Icons.text_format, () => _showEncodingDialog(), shortcut: 'Alt+E'),
             _MenuDivider(),
             _MenuItem(t('zoom_in'), Icons.zoom_in, () => _zoomIn(), shortcut: 'Ctrl++'),
             _MenuItem(t('zoom_out'), Icons.zoom_out, () => _zoomOut(), shortcut: 'Ctrl+-'),
-            _MenuItem(t('reset_zoom'), Icons.zoom_out_map, () => _resetZoom(), shortcut: 'Ctrl+O'),
+            _MenuItem(t('reset_zoom'), Icons.zoom_out_map, () => _resetZoom(), shortcut: 'Alt+O'),
             _MenuDivider(),
             _MenuItem(t('fullscreen'), Icons.fullscreen, () => _toggleFullscreen(), shortcut: 'F11'),
-            _MenuItem(t('toggle_sidebar'), Icons.view_sidebar, () => setState(() => _sidebarExpanded = !_sidebarExpanded), shortcut: 'Ctrl+B'),
+            _MenuItem(t('toggle_sidebar'), Icons.view_sidebar, () => setState(() => _sidebarExpanded = !_sidebarExpanded), shortcut: 'Alt+B'),
           ]),
 
           // Tools Menu (工具)
           _buildMenuButton(t('tools'), [
             // SSH/連線工具
-            _MenuItem(t('ssh_keys'), Icons.vpn_key, () => _openSSHKeys(), shortcut: 'Ctrl+K'),
-            _MenuItem(t('file_transfer'), Icons.swap_horiz, () => _showFileTransfer(), shortcut: 'Ctrl+T'),
-            _MenuItem(t('port_forwarding'), Icons.settings_ethernet, () => _showPortForwarding(), shortcut: 'Ctrl+F'),
+            _MenuItem(t('ssh_keys'), Icons.vpn_key, () => _openSSHKeys(), shortcut: 'Alt+Y'),
+            _MenuItem(t('file_transfer'), Icons.swap_horiz, () => _showFileTransfer(), shortcut: 'Alt+T'),
+            _MenuItem(t('port_forwarding'), Icons.settings_ethernet, () => _showPortForwarding(), shortcut: 'Alt+F'),
             _MenuDivider(),
             // 遠端桌面
             _MenuItem(t('vnc_remote'), Icons.desktop_windows, () => _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true), shortcut: 'Ctrl+Shift+V'),
@@ -5107,21 +5107,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
           actions: [
             TextButton(
               onPressed: () async {
-                // Reset to defaults - 完整快捷鍵列表
+                // Reset to defaults - 完整快捷鍵列表 (使用 Alt 避免與終端機衝突)
                 setState(() {
                   _shortcuts = {
                     // === 連線管理 ===
-                    'add_connection': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyN, label: 'Ctrl+N'),
-                    'disconnect': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyD, label: 'Ctrl+D'),
-                    'reconnect': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyR, label: 'Ctrl+R'),
+                    'add_connection': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyN, label: 'Alt+N'),
+                    'disconnect': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyD, label: 'Alt+D'),
+                    'reconnect': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyR, label: 'Alt+R'),
                     'exit': ShortcutConfig(alt: true, key: LogicalKeyboardKey.f4, label: 'Alt+F4'),
 
                     // === 終端操作 ===
-                    'copy': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyC, label: 'Ctrl+C'),
-                    'paste': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+V'),
-                    'select_all': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+A'),
-                    'clear_screen': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyL, label: 'Ctrl+L'),
-                    'encoding': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyE, label: 'Ctrl+E'),
+                    'copy': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyC, label: 'Ctrl+Shift+C'),
+                    'paste': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+Shift+V'),
+                    'select_all': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+Shift+A'),
+                    'clear_screen': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyL, label: 'Alt+L'),
+                    'encoding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyE, label: 'Alt+E'),
                     'clear_scrollback': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyK, label: 'Ctrl+Shift+K'),
 
                     // === 搜尋 ===
@@ -5129,23 +5129,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     'command_search': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyK, label: 'Alt+K'),
 
                     // === 工具 ===
-                    'file_transfer': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyT, label: 'Ctrl+T'),
-                    'port_forwarding': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyF, label: 'Ctrl+F'),
-                    'ssh_keys': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyK, label: 'Ctrl+K'),
-                    'screenshot': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyS, label: 'Ctrl+S'),
-                    'sidebar_groups': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyG, label: 'Ctrl+G'),
-                    'open_ai': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyX, label: 'Ctrl+X'),
+                    'file_transfer': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyT, label: 'Alt+T'),
+                    'port_forwarding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyF, label: 'Alt+F'),
+                    'ssh_keys': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyY, label: 'Alt+Y'),
+                    'screenshot': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyS, label: 'Alt+S'),
+                    'sidebar_groups': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyG, label: 'Alt+G'),
+                    'open_ai': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyX, label: 'Alt+X'),
 
                     // === 視窗操作 ===
                     'fullscreen': ShortcutConfig(key: LogicalKeyboardKey.f11, label: 'F11'),
-                    'toggle_sidebar': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyB, label: 'Ctrl+B'),
+                    'toggle_sidebar': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyB, label: 'Alt+B'),
                     'zoom_in': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.equal, label: 'Ctrl++'),
                     'zoom_out': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.minus, label: 'Ctrl+-'),
-                    'zoom_reset': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyO, label: 'Ctrl+O'),
+                    'zoom_reset': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyO, label: 'Alt+O'),
 
                     // === 設定與外觀 ===
                     'settings': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.comma, label: 'Ctrl+,'),
-                    'theme': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.keyU, label: 'Ctrl+U'),
+                    'theme': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyU, label: 'Alt+U'),
                     'language': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyL, label: 'Ctrl+Shift+L'),
                     'sessions': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyS, label: 'Ctrl+Shift+S'),
                     'model_logs': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+Shift+A'),
