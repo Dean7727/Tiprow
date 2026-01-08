@@ -2390,6 +2390,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         default:
           _aiPanelPosition = 'bottom';
       }
+      debugPrint('[AI Panel] Position changed to: $_aiPanelPosition');
     });
     _saveAIPanelSettings();
   }
@@ -4401,6 +4402,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Widget _buildTerminalWithAIPanel() {
     final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
     final terminalWidget = Expanded(child: _buildTerminalView());
+    debugPrint('[AI Panel Layout] showAI=$showAI, position=$_aiPanelPosition');
 
     // 如果 AI 模式關閉，只顯示終端機
     if (!showAI) {
@@ -4595,11 +4597,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
 
+    // 根據位置決定邊框方向
+    Border panelBorder;
+    switch (_aiPanelPosition) {
+      case 'top':
+        panelBorder = Border(bottom: BorderSide(color: Colors.grey.shade800));
+        break;
+      case 'left':
+        panelBorder = Border(right: BorderSide(color: Colors.grey.shade800));
+        break;
+      case 'right':
+        panelBorder = Border(left: BorderSide(color: Colors.grey.shade800));
+        break;
+      default: // bottom, window
+        panelBorder = Border(top: BorderSide(color: Colors.grey.shade800));
+    }
+
     return Container(
-      padding: const EdgeInsets.only(left: 4, right: 12, top: 8, bottom: 8),
+      padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
         color: const Color(0xFF1E1E2E),
-        border: Border(top: BorderSide(color: Colors.grey.shade800)),
+        border: panelBorder,
       ),
       child: Row(
         children: [
@@ -4887,6 +4905,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             icon: Icon(Icons.dashboard_customize, size: 16, color: Colors.grey.shade500),
             tooltip: '面板位置: ${_getAIPanelPositionLabel()}',
             onSelected: (pos) {
+              debugPrint('[AI Panel] Position selected: $pos');
               setState(() => _aiPanelPosition = pos);
               _saveAIPanelSettings();
             },
