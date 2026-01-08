@@ -1705,29 +1705,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'terminal_4': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.digit4, label: 'Ctrl+4'),
     };
 
-    // 如果有已儲存的快捷鍵，合併（用戶設定覆蓋預設）
-    if (shortcutsJson != null) {
-      final Map<String, dynamic> decoded = jsonDecode(shortcutsJson);
-      final savedShortcuts = decoded.map((key, value) => MapEntry(
-        key,
-        ShortcutConfig.fromJson(value),
-      ));
-
-      // 合併：預設快捷鍵 + 用戶自訂（用戶設定優先）
-      setState(() {
-        _shortcuts = {...defaultShortcuts, ...savedShortcuts};
-      });
-
-      // 如果有新增的預設快捷鍵，自動儲存
-      if (_shortcuts.length > savedShortcuts.length) {
-        _saveShortcuts();
-      }
-    } else {
-      // 沒有儲存過，使用預設快捷鍵
-      setState(() {
-        _shortcuts = defaultShortcuts;
-      });
-    }
+    // 強制使用新的預設快捷鍵（Alt 版本），忽略舊的儲存值
+    // 這樣可以確保 Alt 快捷鍵生效，避免與 nano/vi 衝突
+    setState(() {
+      _shortcuts = defaultShortcuts;
+    });
+    // 儲存新的預設快捷鍵
+    _saveShortcuts();
   }
 
   Future<void> _saveShortcuts() async {
@@ -13111,16 +13095,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   void _showKeyboardShortcuts() {
     final shortcuts = [
-      ('Ctrl+N', t('new_connection')),
-      ('Ctrl+D', t('disconnect')),
-      ('Ctrl+R', t('reconnect')),
-      ('Ctrl+C', t('copy')),
-      ('Ctrl+V', t('paste')),
-      ('Ctrl+A', t('select_all')),
-      ('Ctrl+L', t('clear_screen')),
-      ('Ctrl+K', t('ssh_keys')),
-      ('Ctrl+T', t('file_transfer')),
-      ('Ctrl+B', t('toggle_sidebar')),
+      ('Alt+N', t('new_connection')),
+      ('Alt+D', t('disconnect')),
+      ('Alt+R', t('reconnect')),
+      ('Ctrl+Shift+C', t('copy')),
+      ('Ctrl+Shift+V', t('paste')),
+      ('Ctrl+Shift+A', t('select_all')),
+      ('Alt+L', t('clear_screen')),
+      ('Alt+Y', t('ssh_keys')),
+      ('Alt+T', t('file_transfer')),
+      ('Alt+B', t('toggle_sidebar')),
+      ('Alt+X', t('open_ai')),
       ('Ctrl++', t('zoom_in')),
       ('Ctrl+-', t('zoom_out')),
       ('Ctrl+Shift+V', t('vnc_remote')),
