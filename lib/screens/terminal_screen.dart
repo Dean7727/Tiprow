@@ -18319,11 +18319,12 @@ negotiate security layer:i:1
       _sshClient = null;
       _sshSession = null;
       // 清除 tab 的連線狀態
-      if (currentTab != null) {
-        currentTab.sshClient = null;
-        currentTab.sshSession = null;
-        currentTab.isConnected = false;
-        currentTab.connectedHost = null;
+      if (_terminalTabs.isNotEmpty) {
+        final errorTab = _terminalTabs[_activeTerminalTabIndex];
+        errorTab.sshClient = null;
+        errorTab.sshSession = null;
+        errorTab.isConnected = false;
+        errorTab.connectedHost = null;
       }
       setState(() {});
       // 連線失敗，重新啟動本地 shell
