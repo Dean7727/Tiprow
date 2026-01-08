@@ -2408,12 +2408,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
         };
 
         tab.pty!.exitCode.then((code) {
-          tab.terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
           tab.pty = null;
+          // 如果 tab 有 SSH 連線，不自動重啟 shell
+          if (tab.isConnected || tab.sshSession != null) {
+            return;
+          }
+          tab.terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
           // 自動重啟 shell
           tab.terminal.write('[自動重啟 Shell...]\r\n');
           Future.delayed(const Duration(milliseconds: 500), () {
-            _startShellForTab(tab);
+            // 再次檢查，避免在延遲期間建立了 SSH 連線
+            if (!tab.isConnected && tab.sshSession == null) {
+              _startShellForTab(tab);
+            }
           });
         });
 
@@ -2457,12 +2464,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
       };
 
       tab.shellProcess!.exitCode.then((code) {
-        tab.terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
         tab.shellProcess = null;
+        // 如果 tab 有 SSH 連線，不自動重啟 shell
+        if (tab.isConnected || tab.sshSession != null) {
+          return;
+        }
+        tab.terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
         // 自動重啟 shell
         tab.terminal.write('[自動重啟 Shell...]\r\n');
         Future.delayed(const Duration(milliseconds: 500), () {
-          _startShellForTab(tab);
+          // 再次檢查，避免在延遲期間建立了 SSH 連線
+          if (!tab.isConnected && tab.sshSession == null) {
+            _startShellForTab(tab);
+          }
         });
       });
     } catch (e) {
@@ -2503,12 +2517,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
       };
 
       tab.pty!.exitCode.then((code) {
-        tab.terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
         tab.pty = null;
+        // 如果 tab 有 SSH 連線，不自動重啟 shell
+        if (tab.isConnected || tab.sshSession != null) {
+          return;
+        }
+        tab.terminal.write('\r\n[Shell 已結束，代碼: $code]\r\n');
         // 自動重啟 shell
         tab.terminal.write('[自動重啟 Shell...]\r\n');
         Future.delayed(const Duration(milliseconds: 500), () {
-          _startShellForTab(tab);
+          // 再次檢查，避免在延遲期間建立了 SSH 連線
+          if (!tab.isConnected && tab.sshSession == null) {
+            _startShellForTab(tab);
+          }
         });
       });
     } catch (e) {
