@@ -652,6 +652,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
   double _aiPanelHeight = 250.0;
   static const double _minAiPanelHeight = 150.0;
   static const double _maxAiPanelHeight = 500.0;
+  // AI Panel 位置模式: 'bottom', 'right', 'left', 'window'
+  String _aiPanelPosition = 'bottom';
+  double _aiPanelWidth = 400.0;  // 左右模式時的寬度
+  static const double _minAiPanelWidth = 300.0;
+  static const double _maxAiPanelWidth = 600.0;
   // AI Agent 當前步驟狀態
   String _currentAgentStep = '';
 
@@ -2345,6 +2350,59 @@ class _TerminalScreenState extends State<TerminalScreen> {
     });
     // 儲存新的預設快捷鍵
     _saveShortcuts();
+
+    // 載入 AI 面板位置設定
+    final aiPanelPos = prefs.getString('ai_panel_position') ?? 'bottom';
+    final aiPanelH = prefs.getDouble('ai_panel_height') ?? 250.0;
+    final aiPanelW = prefs.getDouble('ai_panel_width') ?? 400.0;
+    setState(() {
+      _aiPanelPosition = aiPanelPos;
+      _aiPanelHeight = aiPanelH;
+      _aiPanelWidth = aiPanelW;
+    });
+  }
+
+  Future<void> _saveAIPanelSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('ai_panel_position', _aiPanelPosition);
+    await prefs.setDouble('ai_panel_height', _aiPanelHeight);
+    await prefs.setDouble('ai_panel_width', _aiPanelWidth);
+  }
+
+  void _cycleAIPanelPosition() {
+    setState(() {
+      switch (_aiPanelPosition) {
+        case 'bottom':
+          _aiPanelPosition = 'top';
+          break;
+        case 'top':
+          _aiPanelPosition = 'right';
+          break;
+        case 'right':
+          _aiPanelPosition = 'left';
+          break;
+        case 'left':
+          _aiPanelPosition = 'window';
+          break;
+        case 'window':
+          _aiPanelPosition = 'bottom';
+          break;
+        default:
+          _aiPanelPosition = 'bottom';
+      }
+    });
+    _saveAIPanelSettings();
+  }
+
+  String _getAIPanelPositionLabel() {
+    switch (_aiPanelPosition) {
+      case 'bottom': return '下方';
+      case 'top': return '上方';
+      case 'right': return '右側';
+      case 'left': return '左側';
+      case 'window': return '浮動視窗';
+      default: return '下方';
+    }
   }
 
   Future<void> _saveShortcuts() async {
@@ -4255,100 +4313,197 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ],
           ),
         ),
-        // Terminal Area (always visible, AI bar at bottom when enabled)
+        // Terminal Area with AI panel (position depends on _aiPanelPosition)
         Expanded(
           child: Padding(
             padding: const EdgeInsets.all(5),
-            child: Column(
-              children: [
-                // Terminal - always visible
-                Expanded(
-                  child: ClipRect(
-                    child: Listener(
-                      onPointerSignal: (event) {
-                        // Ctrl + 滾輪縮放
-                        if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
-                          if (event.scrollDelta.dy < 0) {
-                            _zoomIn();
-                          } else if (event.scrollDelta.dy > 0) {
-                            _zoomOut();
-                          }
-                        }
-                      },
-                      child: Stack(
+            child: _buildTerminalWithAIPanel(),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // 建構終端機視圖 (不含 AI 面板)
+  Widget _buildTerminalView() {
+    return ClipRect(
+      child: Listener(
+        onPointerSignal: (event) {
+          // Ctrl + 滾輪縮放
+          if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
+            if (event.scrollDelta.dy < 0) {
+              _zoomIn();
+            } else if (event.scrollDelta.dy > 0) {
+              _zoomOut();
+            }
+          }
+        },
+        child: Stack(
+          children: [
+            // Terminal 底層
+            Listener(
+              onPointerUp: (_) {
+                Future.delayed(const Duration(milliseconds: 50), () {
+                  _onTerminalSelectionEnd();
+                });
+              },
+              child: Focus(
+                onKeyEvent: (node, event) {
+                  // 攔截所有 Alt+字母、Ctrl+字母、Ctrl+Shift+字母 快捷鍵，避免被終端機處理
+                  if (event is KeyDownEvent) {
+                    final isAlt = HardwareKeyboard.instance.isAltPressed;
+                    final isCtrl = HardwareKeyboard.instance.isControlPressed;
+                    final isShift = HardwareKeyboard.instance.isShiftPressed;
+                    final key = event.logicalKey;
+
+                    // 檢查是否為字母鍵 (A-Z)
+                    final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId &&
+                                        key.keyId <= LogicalKeyboardKey.keyZ.keyId;
+
+                    // Alt+任何字母、Ctrl+任何字母、Ctrl+Shift+任何字母 都要攔截
+                    if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) {
+                      return KeyEventResult.handled;
+                    }
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: TerminalView(
+                  _terminal,
+                  key: ValueKey('terminal_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
+                  controller: _terminalController,
+                  focusNode: _terminalFocusNode,
+                  autofocus: true,
+                  readOnly: false,
+                  hardwareKeyboardOnly: false,
+                  theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                  textStyle: TerminalStyle(
+                    fontFamily: _currentFont,
+                    fontSize: _fontSize,
+                  ),
+                  onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
+                  onKeyEvent: _handleTerminalKeyEvent,
+                ),
+              ),
+            ),
+            // 終端機指令搜尋 Overlay
+            if (_showTerminalCommandSearch)
+              _buildTerminalCommandSearchOverlay(),
+            // IME 中文輸入 Overlay (Alt+I 開啟)
+            if (_showImeInput)
+              _buildImeInputOverlay(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 根據 AI 面板位置建構佈局
+  Widget _buildTerminalWithAIPanel() {
+    final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
+    final terminalWidget = Expanded(child: _buildTerminalView());
+
+    // 如果 AI 模式關閉，只顯示終端機
+    if (!showAI) {
+      return _buildTerminalView();
+    }
+
+    // 浮動視窗模式 - 終端機全螢幕，AI 面板另開 overlay
+    if (_aiPanelPosition == 'window') {
+      return Stack(
+        children: [
+          _buildTerminalView(),
+          // 浮動 AI 視窗
+          Positioned(
+            right: 20,
+            bottom: 20,
+            width: _aiPanelWidth,
+            height: _aiPanelHeight + 100,
+            child: Material(
+              elevation: 8,
+              borderRadius: BorderRadius.circular(12),
+              color: const Color(0xFF1E1E2E),
+              child: Column(
+                children: [
+                  // 標題列 (可拖動調整位置)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade800,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(12),
+                        topRight: Radius.circular(12),
+                      ),
+                    ),
+                    child: Row(
                       children: [
-                        // Terminal 底層
-                        Listener(
-                          onPointerUp: (_) {
-                            Future.delayed(const Duration(milliseconds: 50), () {
-                              _onTerminalSelectionEnd();
+                        Icon(Icons.smart_toy, size: 16, color: Colors.blue.shade400),
+                        const SizedBox(width: 8),
+                        const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
+                        const Spacer(),
+                        // 位置切換按鈕
+                        IconButton(
+                          icon: const Icon(Icons.swap_horiz, size: 16, color: Colors.white70),
+                          onPressed: _cycleAIPanelPosition,
+                          tooltip: '切換位置: ${_getAIPanelPositionLabel()}',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 16, color: Colors.white70),
+                          onPressed: () {
+                            setState(() {
+                              _terminalTabs[_activeTerminalTabIndex].showAIMode = false;
                             });
                           },
-                          child: Focus(
-                            onKeyEvent: (node, event) {
-                              // 攔截所有 Alt+字母、Ctrl+字母、Ctrl+Shift+字母 快捷鍵，避免被終端機處理
-                              if (event is KeyDownEvent) {
-                                final isAlt = HardwareKeyboard.instance.isAltPressed;
-                                final isCtrl = HardwareKeyboard.instance.isControlPressed;
-                                final isShift = HardwareKeyboard.instance.isShiftPressed;
-                                final key = event.logicalKey;
-
-                                // 檢查是否為字母鍵 (A-Z)
-                                final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId &&
-                                                    key.keyId <= LogicalKeyboardKey.keyZ.keyId;
-
-                                // Alt+任何字母、Ctrl+任何字母、Ctrl+Shift+任何字母 都要攔截
-                                if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) {
-                                  return KeyEventResult.handled;
-                                }
-                              }
-                              return KeyEventResult.ignored;
-                            },
-                            child: TerminalView(
-                              _terminal,
-                              key: ValueKey('terminal_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
-                              controller: _terminalController,
-                              focusNode: _terminalFocusNode,
-                              autofocus: true,
-                              readOnly: false,
-                              hardwareKeyboardOnly: false, // 已修復 viewId bug
-                              theme: _themes[_currentTheme] ?? _themes['Dracula']!,
-                              textStyle: TerminalStyle(
-                                fontFamily: _currentFont,
-                                fontSize: _fontSize,
-                              ),
-                              onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
-                              onKeyEvent: _handleTerminalKeyEvent,
-                            ),
-                          ),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                         ),
-                        // 終端機指令搜尋 Overlay
-                        if (_showTerminalCommandSearch)
-                          _buildTerminalCommandSearchOverlay(),
-                        // IME 中文輸入 Overlay (Alt+I 開啟)
-                        if (_showImeInput)
-                          _buildImeInputOverlay(),
                       ],
                     ),
                   ),
-                ),
+                  Expanded(child: _buildCLIStyleAIBar()),
+                ],
               ),
-                // 終端和 AI bar 之間的間距
-                if (_terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode)
-                  const SizedBox(height: 15),
-                // AI Input Bar - Claude Code 風格 (底部簡單輸入列)
-                Builder(builder: (context) {
-                  final shouldShow = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
-                  debugPrint('[AI Bar] shouldShow=$shouldShow, tabs=${_terminalTabs.length}, showAIMode=${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].showAIMode : "N/A"}');
-                  if (shouldShow) {
-                    return _buildCLIStyleAIBar();
-                  }
-                  return const SizedBox.shrink();
-                }),
-              ],
             ),
           ),
-        ),
+        ],
+      );
+    }
+
+    // 上下分割模式
+    if (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') {
+      final aiPanel = SizedBox(
+        height: _aiPanelHeight,
+        child: _buildCLIStyleAIBar(),
+      );
+
+      return Column(
+        children: _aiPanelPosition == 'top'
+            ? [aiPanel, const SizedBox(height: 8), terminalWidget]
+            : [terminalWidget, const SizedBox(height: 8), aiPanel],
+      );
+    }
+
+    // 左右分割模式
+    if (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') {
+      final aiPanel = SizedBox(
+        width: _aiPanelWidth,
+        child: _buildCLIStyleAIBar(),
+      );
+
+      return Row(
+        children: _aiPanelPosition == 'left'
+            ? [aiPanel, const SizedBox(width: 8), terminalWidget]
+            : [terminalWidget, const SizedBox(width: 8), aiPanel],
+      );
+    }
+
+    // 預設底部
+    return Column(
+      children: [
+        terminalWidget,
+        const SizedBox(height: 8),
+        SizedBox(height: _aiPanelHeight, child: _buildCLIStyleAIBar()),
       ],
     );
   }
@@ -4727,10 +4882,48 @@ class _TerminalScreenState extends State<TerminalScreen> {
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
           ),
+          // AI 面板位置切換
+          PopupMenuButton<String>(
+            icon: Icon(Icons.dashboard_customize, size: 16, color: Colors.grey.shade500),
+            tooltip: '面板位置: ${_getAIPanelPositionLabel()}',
+            onSelected: (pos) {
+              setState(() => _aiPanelPosition = pos);
+              _saveAIPanelSettings();
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(value: 'bottom', child: Row(children: [
+                Icon(_aiPanelPosition == 'bottom' ? Icons.check : null, size: 16, color: Colors.green),
+                const SizedBox(width: 8),
+                const Text('下方'),
+              ])),
+              PopupMenuItem(value: 'top', child: Row(children: [
+                Icon(_aiPanelPosition == 'top' ? Icons.check : null, size: 16, color: Colors.green),
+                const SizedBox(width: 8),
+                const Text('上方'),
+              ])),
+              PopupMenuItem(value: 'right', child: Row(children: [
+                Icon(_aiPanelPosition == 'right' ? Icons.check : null, size: 16, color: Colors.green),
+                const SizedBox(width: 8),
+                const Text('右側'),
+              ])),
+              PopupMenuItem(value: 'left', child: Row(children: [
+                Icon(_aiPanelPosition == 'left' ? Icons.check : null, size: 16, color: Colors.green),
+                const SizedBox(width: 8),
+                const Text('左側'),
+              ])),
+              PopupMenuItem(value: 'window', child: Row(children: [
+                Icon(_aiPanelPosition == 'window' ? Icons.check : null, size: 16, color: Colors.green),
+                const SizedBox(width: 8),
+                const Text('浮動視窗'),
+              ])),
+            ],
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          ),
           // 關閉 AI 模式
           IconButton(
             icon: Icon(Icons.close, size: 16, color: Colors.grey.shade500),
-            tooltip: '關閉 AI 模式 (Alt+P)',
+            tooltip: '關閉 AI 模式 (Alt+X)',
             onPressed: () {
               setState(() {
                 _aiProcessing = false; // 同時停止處理
