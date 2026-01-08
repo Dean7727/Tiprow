@@ -1333,8 +1333,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
 
     // Ctrl+特定字母 (應用級快捷鍵，非終端控制字符)
+    // 重要：當有 SSH 連線時，不攔截 Ctrl+單鍵，讓 nano/vi 等終端程式正常運作
     if (isCtrl && !isShift) {
-      // 這些是應用快捷鍵，需要攔截
+      // 檢查當前分頁是否有 SSH 連線
+      final hasSSHConnection = _terminalTabs.isNotEmpty &&
+          _terminalTabs[_activeTerminalTabIndex].isConnected;
+
+      // 如果有 SSH 連線，只攔截不會影響終端的快捷鍵
+      if (hasSSHConnection) {
+        final safeShortcutKeys = {
+          LogicalKeyboardKey.comma, // 設定 (Ctrl+,)
+          LogicalKeyboardKey.equal, // 放大 (Ctrl++)
+          LogicalKeyboardKey.minus, // 縮小 (Ctrl+-)
+        };
+        if (safeShortcutKeys.contains(key)) {
+          return KeyEventResult.handled;
+        }
+        // 其他 Ctrl+單鍵 不攔截，讓終端處理（nano/vi 優先）
+        return KeyEventResult.ignored;
+      }
+
+      // 沒有 SSH 連線時，攔截所有應用快捷鍵
       final appShortcutKeys = {
         LogicalKeyboardKey.keyN,  // 新連線
         LogicalKeyboardKey.keyD,  // 中斷連線
@@ -1430,7 +1449,33 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
 
     // === Ctrl 單獨 ===
+    // 重要：當有 SSH 連線時，不攔截 Ctrl+單鍵，讓 nano/vi 等終端程式正常運作
+    // Ctrl+單鍵 在 SSH 連線時會直接發送到遠端終端
     if (isCtrl && !isShift && !isAlt) {
+      // 檢查當前分頁是否有 SSH 連線
+      final hasSSHConnection = _terminalTabs.isNotEmpty &&
+          _terminalTabs[_activeTerminalTabIndex].isConnected;
+
+      // 如果有 SSH 連線，只處理少數不會影響終端的快捷鍵
+      if (hasSSHConnection) {
+        // 這些快捷鍵即使在 SSH 連線時也可以使用（不會與 nano/vi 衝突）
+        if (key == LogicalKeyboardKey.comma) {
+          _openSettings();  // 設定 (Ctrl+,)
+          return true;
+        }
+        if (key == LogicalKeyboardKey.equal) {
+          _zoomIn();  // 放大 (Ctrl++)
+          return true;
+        }
+        if (key == LogicalKeyboardKey.minus) {
+          _zoomOut();  // 縮小 (Ctrl+-)
+          return true;
+        }
+        // 其他 Ctrl+單鍵 讓終端處理（nano/vi 優先）
+        return false;
+      }
+
+      // 沒有 SSH 連線時，處理所有 Ctrl+單鍵 快捷鍵（本地 shell 模式）
       if (key == LogicalKeyboardKey.keyN) {
         _addConnection();  // 新增連線
         return true;
