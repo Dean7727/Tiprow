@@ -135,7 +135,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   static final Map<String, TerminalTheme> _themes = {
     'Dracula': TerminalTheme(
       cursor: const Color(0xFFBD93F9),
-      selection: const Color(0x3344475A),  // 20% opacity
+      selection: const Color(0x8044475A),  // 50% opacity - 更明顯的選取
       foreground: const Color(0xFFF8F8F2),
       background: const Color(0xFF282A36),
       black: const Color(0xFF21222C),
@@ -160,7 +160,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Monokai Pro': TerminalTheme(
       cursor: const Color(0xFFFFD866),
-      selection: const Color(0x3349483E),  // 20% opacity
+      selection: const Color(0x8049483E),  // 50% opacity
       foreground: const Color(0xFFFCFCFA),
       background: const Color(0xFF2D2A2E),
       black: const Color(0xFF1A181A),
@@ -185,7 +185,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Nord': TerminalTheme(
       cursor: const Color(0xFFD8DEE9),
-      selection: const Color(0x33434C5E),  // 20% opacity
+      selection: const Color(0x80434C5E),  // 50% opacity
       foreground: const Color(0xFFD8DEE9),
       background: const Color(0xFF2E3440),
       black: const Color(0xFF3B4252),
@@ -210,7 +210,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'One Dark': TerminalTheme(
       cursor: const Color(0xFF528BFF),
-      selection: const Color(0x333E4451),  // 20% opacity
+      selection: const Color(0x803E4451),  // 50% opacity
       foreground: const Color(0xFFABB2BF),
       background: const Color(0xFF282C34),
       black: const Color(0xFF282C34),
@@ -235,7 +235,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Solarized Dark': TerminalTheme(
       cursor: const Color(0xFF839496),
-      selection: const Color(0x33073642),  // 20% opacity
+      selection: const Color(0x80073642),  // 50% opacity
       foreground: const Color(0xFF839496),
       background: const Color(0xFF002B36),
       black: const Color(0xFF073642),
@@ -260,7 +260,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Solarized Light': TerminalTheme(
       cursor: const Color(0xFF657B83),
-      selection: const Color(0x33EEE8D5),  // 20% opacity
+      selection: const Color(0x33EEE8D5),  // 50% opacity
       foreground: const Color(0xFF657B83),
       background: const Color(0xFFFDF6E3),
       black: const Color(0xFF073642),
@@ -285,7 +285,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Gruvbox Dark': TerminalTheme(
       cursor: const Color(0xFFEBDBB2),
-      selection: const Color(0x33504945),  // 20% opacity
+      selection: const Color(0x33504945),  // 50% opacity
       foreground: const Color(0xFFEBDBB2),
       background: const Color(0xFF282828),
       black: const Color(0xFF282828),
@@ -310,7 +310,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Tokyo Night': TerminalTheme(
       cursor: const Color(0xFFC0CAF5),
-      selection: const Color(0x3333467C),  // 20% opacity
+      selection: const Color(0x3333467C),  // 50% opacity
       foreground: const Color(0xFFC0CAF5),
       background: const Color(0xFF1A1B26),
       black: const Color(0xFF15161E),
@@ -335,7 +335,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Catppuccin Mocha': TerminalTheme(
       cursor: const Color(0xFFF5E0DC),
-      selection: const Color(0x3345475A),  // 20% opacity
+      selection: const Color(0x3345475A),  // 50% opacity
       foreground: const Color(0xFFCDD6F4),
       background: const Color(0xFF1E1E2E),
       black: const Color(0xFF45475A),
@@ -360,7 +360,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'GitHub Dark': TerminalTheme(
       cursor: const Color(0xFFC9D1D9),
-      selection: const Color(0x33388BFD),  // 20% opacity
+      selection: const Color(0x33388BFD),  // 50% opacity
       foreground: const Color(0xFFC9D1D9),
       background: const Color(0xFF0D1117),
       black: const Color(0xFF484F58),
@@ -385,7 +385,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Ayu Dark': TerminalTheme(
       cursor: const Color(0xFFFFCC66),
-      selection: const Color(0x33253340),  // 20% opacity
+      selection: const Color(0x33253340),  // 50% opacity
       foreground: const Color(0xFFB3B1AD),
       background: const Color(0xFF0A0E14),
       black: const Color(0xFF01060E),
@@ -410,7 +410,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Material Dark': TerminalTheme(
       cursor: const Color(0xFFFFCC00),
-      selection: const Color(0x333F3F3F),  // 20% opacity
+      selection: const Color(0x333F3F3F),  // 50% opacity
       foreground: const Color(0xFFEEFFFF),
       background: const Color(0xFF212121),
       black: const Color(0xFF000000),
@@ -435,7 +435,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Synthwave 84': TerminalTheme(
       cursor: const Color(0xFFFF7EDB),
-      selection: const Color(0x33614D85),  // 20% opacity
+      selection: const Color(0x33614D85),  // 50% opacity
       foreground: const Color(0xFFF4EEE4),
       background: const Color(0xFF262335),
       black: const Color(0xFF241B2F),
@@ -460,7 +460,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Cyberpunk': TerminalTheme(
       cursor: const Color(0xFF00FF00),
-      selection: const Color(0x331A4D2E),  // 20% opacity
+      selection: const Color(0x331A4D2E),  // 50% opacity
       foreground: const Color(0xFF00FF00),
       background: const Color(0xFF0D0208),
       black: const Color(0xFF0D0208),
@@ -485,7 +485,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Night Owl': TerminalTheme(
       cursor: const Color(0xFF80A4C2),
-      selection: const Color(0x331D3B53),  // 20% opacity
+      selection: const Color(0x331D3B53),  // 50% opacity
       foreground: const Color(0xFFD6DEEB),
       background: const Color(0xFF011627),
       black: const Color(0xFF011627),
@@ -510,7 +510,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Everforest': TerminalTheme(
       cursor: const Color(0xFFD3C6AA),
-      selection: const Color(0x33503946),  // 20% opacity
+      selection: const Color(0x33503946),  // 50% opacity
       foreground: const Color(0xFFD3C6AA),
       background: const Color(0xFF2D353B),
       black: const Color(0xFF343F44),
@@ -535,7 +535,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     ),
     'Palenight': TerminalTheme(
       cursor: const Color(0xFFFFCC00),
-      selection: const Color(0x33444267),  // 20% opacity
+      selection: const Color(0x33444267),  // 50% opacity
       foreground: const Color(0xFFA6ACCD),
       background: const Color(0xFF292D3E),
       black: const Color(0xFF292D3E),
@@ -553,6 +553,56 @@ class _TerminalScreenState extends State<TerminalScreen> {
       brightBlue: const Color(0xFF82AAFF),
       brightMagenta: const Color(0xFFC792EA),
       brightCyan: const Color(0xFF89DDFF),
+      brightWhite: const Color(0xFFFFFFFF),
+      searchHitBackground: Colors.yellow.withOpacity(0.3),
+      searchHitBackgroundCurrent: Colors.orange.withOpacity(0.5),
+      searchHitForeground: Colors.black,
+    ),
+    'Classic Light': TerminalTheme(
+      cursor: const Color(0xFF000000),
+      selection: const Color(0x33000000),  // 50% opacity
+      foreground: const Color(0xFF000000),
+      background: const Color(0xFFFFFFFF),
+      black: const Color(0xFF000000),
+      red: const Color(0xFFCC0000),
+      green: const Color(0xFF008800),
+      yellow: const Color(0xFFCC6600),
+      blue: const Color(0xFF0000CC),
+      magenta: const Color(0xFF880088),
+      cyan: const Color(0xFF008888),
+      white: const Color(0xFFFFFFFF),
+      brightBlack: const Color(0xFF555555),
+      brightRed: const Color(0xFFFF0000),
+      brightGreen: const Color(0xFF00CC00),
+      brightYellow: const Color(0xFFFFCC00),
+      brightBlue: const Color(0xFF0000FF),
+      brightMagenta: const Color(0xFFCC00CC),
+      brightCyan: const Color(0xFF00CCCC),
+      brightWhite: const Color(0xFFFFFFFF),
+      searchHitBackground: Colors.yellow.withOpacity(0.5),
+      searchHitBackgroundCurrent: Colors.orange.withOpacity(0.7),
+      searchHitForeground: Colors.black,
+    ),
+    'VGA': TerminalTheme(
+      cursor: const Color(0xFFAAAAAA),
+      selection: const Color(0x33AAAAAA),  // 50% opacity
+      foreground: const Color(0xFFAAAAAA),
+      background: const Color(0xFF000000),
+      black: const Color(0xFF000000),
+      red: const Color(0xFFAA0000),
+      green: const Color(0xFF00AA00),
+      yellow: const Color(0xFFAA5500),
+      blue: const Color(0xFF0000AA),
+      magenta: const Color(0xFFAA00AA),
+      cyan: const Color(0xFF00AAAA),
+      white: const Color(0xFFAAAAAA),
+      brightBlack: const Color(0xFF555555),
+      brightRed: const Color(0xFFFF5555),
+      brightGreen: const Color(0xFF55FF55),
+      brightYellow: const Color(0xFFFFFF55),
+      brightBlue: const Color(0xFF5555FF),
+      brightMagenta: const Color(0xFFFF55FF),
+      brightCyan: const Color(0xFF55FFFF),
       brightWhite: const Color(0xFFFFFFFF),
       searchHitBackground: Colors.yellow.withOpacity(0.3),
       searchHitBackgroundCurrent: Colors.orange.withOpacity(0.5),
@@ -662,6 +712,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // AI 紀錄 (本地存儲) - 按對話分組
   List<Map<String, dynamic>> _aiLogs = [];
+
+  // Ctrl+X 兩次退出 SSH 追蹤
+  DateTime? _lastCtrlXTime;
   String? _currentAISessionId;
   String? _currentAISessionTitle;
 
@@ -1934,6 +1987,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       // 如果有 SSH 連線，只攔截不會影響終端的快捷鍵
       if (hasSSHConnection) {
+        // Ctrl+X 兩次快速退出 SSH (不攔截第一次，讓 nano 等程式正常使用)
+        if (key == LogicalKeyboardKey.keyX) {
+          final now = DateTime.now();
+          if (_lastCtrlXTime != null &&
+              now.difference(_lastCtrlXTime!).inMilliseconds < 300) {
+            // 兩次 Ctrl+X 在 300ms 內，中斷 SSH 連線
+            _lastCtrlXTime = null;
+            _disconnect();
+            _showOverlayToast('SSH 已中斷 (Ctrl+X x2)', Icons.link_off);
+            return KeyEventResult.handled;
+          }
+          _lastCtrlXTime = now;
+          // 不攔截第一次，讓終端程式正常使用 Ctrl+X
+          return KeyEventResult.ignored;
+        }
+
         final safeShortcutKeys = {
           LogicalKeyboardKey.comma, // 設定 (Ctrl+,)
           LogicalKeyboardKey.equal, // 放大 (Ctrl++)
@@ -3451,87 +3520,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
               // Toolbar
               _buildToolbar(),
 
-              // Main Content
+              // Main Content with AI Panel at top level
               Expanded(
-                child: Row(
-                  children: [
-                    // Left Sidebar
-                    _buildSidebar(),
-
-                    // Terminal + Database Panel with Tabs
-                    Expanded(
-                      child: Column(
-                        children: [
-                          // Tab Bar with Terminal Tabs
-                          Container(
-                            height: 36,
-                            color: themeBackground,
-                            child: Row(
-                              children: [
-                                // Terminal Tabs + Add Button (一起滾動)
-                                Expanded(
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: Row(
-                                      children: [
-                                        // Terminal Tabs
-                                        for (int index = 0; index < _terminalTabs.length; index++)
-                                          _buildTerminalTabItem(
-                                            _terminalTabs[index],
-                                            index,
-                                            index == _activeTerminalTabIndex && _currentTabIndex == 0,
-                                          ),
-                                        // Add Tab Button (緊跟在最後一個 tab 後面)
-                                        Container(
-                                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                                          child: InkWell(
-                                            onTap: _addTab,
-                                            borderRadius: BorderRadius.circular(4),
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                              child: Icon(
-                                                Icons.add,
-                                                size: 16,
-                                                color: themeTextSecondary,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                // Database Tab (如果已連接) - 固定在右側
-                                if (_showDatabasePanel)
-                                  _buildTab('Database', Icons.storage, 1, onClose: () {
-                                    _dbService.disconnect();
-                                    setState(() {
-                                      _showDatabasePanel = false;
-                                      _currentTabIndex = 0;
-                                      _lastQueryResult = null;
-                                      _databases = [];
-                                      _tables = [];
-                                      _currentConnection = null;
-                                      _sidebarExpanded = true; // 恢復主側邊欄
-                                    });
-                                  }),
-                              ],
-                            ),
-                          ),
-                          // Tab Content
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.all(5),
-                              child: _currentTabIndex == 0
-                                  ? _buildTerminalArea()
-                                  : _buildDatabasePanel(),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                child: _buildMainContentWithAI(),
               ),
             ],
           ),
@@ -4472,31 +4463,45 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
 
-    // 上下分割模式
+    // 上下分割模式 (像 VSCode 的 panel)
     if (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') {
-      final aiPanel = SizedBox(
+      final aiPanel = Container(
         height: _aiPanelHeight,
-        child: _buildCLIStyleAIBar(),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E2E),
+          border: Border(
+            top: _aiPanelPosition == 'bottom' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
+            bottom: _aiPanelPosition == 'top' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
+          ),
+        ),
+        child: _buildFullAIPanel(isHorizontal: true),
       );
 
       return Column(
         children: _aiPanelPosition == 'top'
-            ? [aiPanel, const SizedBox(height: 8), terminalWidget]
-            : [terminalWidget, const SizedBox(height: 8), aiPanel],
+            ? [aiPanel, terminalWidget]
+            : [terminalWidget, aiPanel],
       );
     }
 
-    // 左右分割模式
+    // 左右分割模式 (像 VSCode 的 sidebar)
     if (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') {
-      final aiPanel = SizedBox(
+      final aiPanel = Container(
         width: _aiPanelWidth,
-        child: _buildCLIStyleAIBar(),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E2E),
+          border: Border(
+            left: _aiPanelPosition == 'right' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
+            right: _aiPanelPosition == 'left' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
+          ),
+        ),
+        child: _buildFullAIPanel(isHorizontal: false),
       );
 
       return Row(
         children: _aiPanelPosition == 'left'
-            ? [aiPanel, const SizedBox(width: 8), terminalWidget]
-            : [terminalWidget, const SizedBox(width: 8), aiPanel],
+            ? [aiPanel, terminalWidget]
+            : [terminalWidget, aiPanel],
       );
     }
 
@@ -4504,10 +4509,277 @@ class _TerminalScreenState extends State<TerminalScreen> {
     return Column(
       children: [
         terminalWidget,
-        const SizedBox(height: 8),
-        SizedBox(height: _aiPanelHeight, child: _buildCLIStyleAIBar()),
+        Container(
+          height: _aiPanelHeight,
+          decoration: BoxDecoration(
+            color: const Color(0xFF1E1E2E),
+            border: Border(top: BorderSide(color: Colors.blue.shade700, width: 2)),
+          ),
+          child: _buildFullAIPanel(isHorizontal: true),
+        ),
       ],
     );
+  }
+
+  // 完整 AI 面板 (支援水平和垂直佈局)
+  Widget _buildFullAIPanel({required bool isHorizontal}) {
+    if (_terminalTabs.isEmpty) return const SizedBox();
+    final currentTab = _terminalTabs[_activeTerminalTabIndex];
+
+    // 權限圖示和顏色
+    IconData permissionIcon;
+    Color permissionColor;
+    String permissionLabel;
+    switch (_aiPermissionLevel) {
+      case 'none':
+        permissionIcon = Icons.block;
+        permissionColor = Colors.red;
+        permissionLabel = '禁用';
+        break;
+      case 'readonly':
+        permissionIcon = Icons.visibility;
+        permissionColor = Colors.orange;
+        permissionLabel = '唯讀';
+        break;
+      case 'approval':
+        permissionIcon = Icons.check_circle_outline;
+        permissionColor = Colors.yellow;
+        permissionLabel = '需確認';
+        break;
+      case 'full':
+        permissionIcon = Icons.flash_on;
+        permissionColor = Colors.green;
+        permissionLabel = '完整';
+        break;
+      default:
+        permissionIcon = Icons.check_circle_outline;
+        permissionColor = Colors.yellow;
+        permissionLabel = '需確認';
+    }
+
+    // 標題列
+    Widget headerBar = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade900,
+        border: Border(bottom: BorderSide(color: Colors.grey.shade800)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.smart_toy, size: 18, color: Colors.blue.shade400),
+          const SizedBox(width: 6),
+          // 模型選擇下拉選單
+          PopupMenuButton<String>(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.blue.shade900,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(_aiService.modelName, style: TextStyle(color: Colors.blue.shade300, fontSize: 14, fontWeight: FontWeight.w500)),
+                  Icon(Icons.arrow_drop_down, size: 20, color: Colors.blue.shade300),
+                ],
+              ),
+            ),
+            onSelected: (model) {
+              _aiService.setModel(model);
+              setState(() {});
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(value: 'claude-3-5-sonnet-20241022', child: Text('Claude 3.5 Sonnet', style: TextStyle(fontSize: 15))),
+              PopupMenuItem(value: 'claude-3-opus-20240229', child: Text('Claude 3 Opus', style: TextStyle(fontSize: 15))),
+              PopupMenuItem(value: 'gpt-4o', child: Text('GPT-4o', style: TextStyle(fontSize: 15))),
+              PopupMenuItem(value: 'gpt-4o-mini', child: Text('GPT-4o Mini', style: TextStyle(fontSize: 15))),
+              PopupMenuItem(value: 'llama3.2', child: Text('Llama 3.2', style: TextStyle(fontSize: 15))),
+            ],
+          ),
+          if (currentTab.aiProcessing) ...[
+            const SizedBox(width: 8),
+            SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.blue.shade400)),
+          ],
+          const Spacer(),
+          // 權限選擇下拉選單
+          PopupMenuButton<String>(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: permissionColor.withOpacity(0.2),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(permissionIcon, size: 16, color: permissionColor),
+                  const SizedBox(width: 6),
+                  Text(permissionLabel, style: TextStyle(color: permissionColor, fontSize: 14, fontWeight: FontWeight.w500)),
+                  Icon(Icons.arrow_drop_down, size: 20, color: permissionColor),
+                ],
+              ),
+            ),
+            onSelected: (level) {
+              setState(() => _aiPermissionLevel = level);
+              _saveSettings();
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(value: 'none', child: Row(children: [
+                Icon(Icons.block, size: 18, color: Colors.red),
+                const SizedBox(width: 10),
+                Text('禁用', style: TextStyle(fontSize: 15)),
+              ])),
+              PopupMenuItem(value: 'readonly', child: Row(children: [
+                Icon(Icons.visibility, size: 18, color: Colors.orange),
+                const SizedBox(width: 10),
+                Text('唯讀', style: TextStyle(fontSize: 15)),
+              ])),
+              PopupMenuItem(value: 'approval', child: Row(children: [
+                Icon(Icons.check_circle_outline, size: 18, color: Colors.yellow),
+                const SizedBox(width: 10),
+                Text('需確認', style: TextStyle(fontSize: 15)),
+              ])),
+              PopupMenuItem(value: 'full', child: Row(children: [
+                Icon(Icons.flash_on, size: 18, color: Colors.green),
+                const SizedBox(width: 10),
+                Text('完整權限', style: TextStyle(fontSize: 15)),
+              ])),
+            ],
+          ),
+          const SizedBox(width: 8),
+          // 位置切換
+          PopupMenuButton<String>(
+            child: Icon(Icons.dashboard_customize, size: 20, color: Colors.grey.shade400),
+            tooltip: '面板位置',
+            onSelected: (pos) {
+              setState(() => _aiPanelPosition = pos);
+              _saveAIPanelSettings();
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(value: 'bottom', child: Text('下方', style: TextStyle(fontSize: 14))),
+              PopupMenuItem(value: 'top', child: Text('上方', style: TextStyle(fontSize: 14))),
+              PopupMenuItem(value: 'right', child: Text('右側', style: TextStyle(fontSize: 14))),
+              PopupMenuItem(value: 'left', child: Text('左側', style: TextStyle(fontSize: 14))),
+              PopupMenuItem(value: 'window', child: Text('浮動視窗', style: TextStyle(fontSize: 14))),
+            ],
+          ),
+          const SizedBox(width: 4),
+          // 關閉
+          IconButton(
+            icon: Icon(Icons.close, size: 18, color: Colors.grey.shade400),
+            tooltip: '關閉',
+            onPressed: () => setState(() {
+              currentTab.aiProcessing = false;
+              currentTab.pendingCommand = null;
+              currentTab.showAIMode = false;
+            }),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      ),
+    );
+
+    // 訊息區域
+    Widget messageArea = Expanded(
+      child: currentTab.aiMessages.isEmpty
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.chat_bubble_outline, size: 40, color: Colors.grey.shade700),
+                  const SizedBox(height: 12),
+                  Text('輸入指令開始對話', style: TextStyle(color: Colors.grey.shade500, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  Text('例如: 列出目前目錄的檔案', style: TextStyle(color: Colors.grey.shade600, fontSize: 11)),
+                ],
+              ),
+            )
+          : ListView.builder(
+              controller: currentTab.aiScrollController,
+              padding: const EdgeInsets.all(12),
+              itemCount: currentTab.aiMessages.length,
+              itemBuilder: (context, index) {
+                final msg = currentTab.aiMessages[index];
+                return _buildAIMessageBubble(msg, currentTab);
+              },
+            ),
+    );
+
+    // 輸入區域
+    Widget inputArea = Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade900.withOpacity(0.5),
+        border: Border(top: BorderSide(color: Colors.grey.shade800)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: RawKeyboardListener(
+              focusNode: FocusNode(),
+              onKey: (event) {
+                if (event is RawKeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.enter &&
+                    !HardwareKeyboard.instance.isShiftPressed) {
+                  _sendAICommandToTerminal(currentTab);
+                }
+              },
+              child: TextField(
+                controller: currentTab.aiInputController,
+                focusNode: currentTab.aiInputFocusNode,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+                maxLines: 3,
+                minLines: 1,
+                textInputAction: TextInputAction.send,
+                decoration: InputDecoration(
+                  hintText: '輸入指令給 AI... (Enter 發送, Shift+Enter 換行)',
+                  hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                  filled: true,
+                  fillColor: Colors.black.withOpacity(0.4),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: currentTab.aiProcessing ? Colors.red.shade700 : Colors.blue.shade700,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: IconButton(
+              icon: Icon(
+                currentTab.aiProcessing ? Icons.stop : Icons.send,
+                size: 20,
+                color: Colors.white,
+              ),
+              tooltip: currentTab.aiProcessing ? '停止' : '發送',
+              onPressed: currentTab.aiProcessing ? _stopAIProcessing : () => _sendAICommandToTerminal(currentTab),
+              padding: const EdgeInsets.all(8),
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return Column(
+      children: [
+        headerBar,
+        messageArea,
+        inputArea,
+      ],
+    );
+  }
+
+  // 垂直佈局的 AI 面板 (用於左右模式) - 保留向下兼容
+  Widget _buildVerticalAIPanel() {
+    return _buildFullAIPanel(isHorizontal: false);
   }
 
   // Claude Code 風格的 AI 輸入列
@@ -4796,14 +5068,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ),
           const SizedBox(width: 8),
           // 狀態訊息 (如果有的話)
-          if (_currentAgentStep.isNotEmpty) ...[
+          if (currentTab.currentAgentStep.isNotEmpty) ...[
             Expanded(
               child: Text(
-                _currentAgentStep,
+                currentTab.currentAgentStep,
                 style: TextStyle(
-                  color: _currentAgentStep.startsWith('✓')
+                  color: currentTab.currentAgentStep.startsWith('✓')
                       ? Colors.green.shade400
-                      : _currentAgentStep.startsWith('✗')
+                      : currentTab.currentAgentStep.startsWith('✗')
                           ? Colors.red.shade400
                           : Colors.cyan.shade400,
                   fontSize: 13,
@@ -4839,7 +5111,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
           ],
           // 發送/停止按鈕
-          if (_aiProcessing)
+          if (currentTab.aiProcessing)
             IconButton(
               icon: Icon(
                 Icons.stop_circle,
@@ -4849,11 +5121,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
               tooltip: '停止 AI',
               onPressed: () {
                 setState(() {
-                  _aiProcessing = false;
-                  _currentAgentStep = '已停止';
+                  currentTab.aiProcessing = false;
+                  currentTab.currentAgentStep = '已停止';
                   currentTab.pendingCommand = null;  // 清除待確認指令
-                  _currentAgentTask = null;
-                  _agentHistory = [];
+                  currentTab.currentAgentTask = null;
+                  currentTab.agentHistory = [];
                 });
               },
               padding: EdgeInsets.zero,
@@ -4881,10 +5153,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
             tooltip: '重置 AI 狀態',
             onPressed: () {
               setState(() {
-                _aiProcessing = false;
-                _currentAgentStep = '';
-                _currentAgentTask = null;
-                _agentHistory = [];
+                currentTab.aiProcessing = false;
+                currentTab.currentAgentStep = '';
+                currentTab.currentAgentTask = null;
+                currentTab.agentHistory = [];
                 currentTab.pendingCommand = null;
                 currentTab.aiInputController.clear();
               });
@@ -4958,6 +5230,24 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
+  // 停止 AI 處理
+  void _stopAIProcessing() {
+    if (_terminalTabs.isEmpty) return;
+    final currentTab = _terminalTabs[_activeTerminalTabIndex];
+    setState(() {
+      currentTab.aiProcessing = false;
+      currentTab.currentAgentStep = '已停止';
+      currentTab.pendingCommand = null;
+      // 加入停止訊息到對話框
+      currentTab.aiMessages.add(AIMessage(
+        isUser: false,
+        content: '⏹ 已停止處理',
+        agentTool: 'stop',
+      ));
+    });
+    debugPrint('[AI] Processing stopped by user');
+  }
+
   // 發送 AI 指令並直接輸出到終端
   Future<void> _sendAICommandToTerminal(TerminalTab tab) async {
     debugPrint('[AI Debug] _sendAICommandToTerminal called');
@@ -4965,11 +5255,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
     debugPrint('[AI Debug] Input text: "$text"');
 
     if (text.isEmpty) {
-      setState(() => _currentAgentStep = '請輸入指令');
+      setState(() => tab.currentAgentStep = '請輸入指令');
       return;
     }
-    if (_aiProcessing) {
-      setState(() => _currentAgentStep = '正在處理中...');
+    if (tab.aiProcessing) {
+      setState(() => tab.currentAgentStep = '正在處理中...');
       return;
     }
 
@@ -4982,17 +5272,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
       } else {
         reason = '後端服務離線';
       }
-      setState(() => _currentAgentStep = '服務不可用: $reason');
+      setState(() {
+        tab.currentAgentStep = '服務不可用: $reason';
+        // 加入錯誤訊息到對話框
+        tab.aiMessages.add(AIMessage(isUser: false, content: '⚠ $reason'));
+      });
+      _scrollAIToBottom(tab);
       return;
     }
 
     setState(() {
-      _aiProcessing = true;
-      _agentHistory = [];
-      _currentAgentTask = text;
-      _currentAgentStep = '處理中: $text';
+      // 加入用戶輸入到對話框
+      tab.aiMessages.add(AIMessage(isUser: true, content: text));
+      tab.aiProcessing = true;
+      tab.agentHistory = [];
+      tab.currentAgentTask = text;
+      tab.currentAgentStep = '處理中...';
     });
     tab.aiInputController.clear();
+    _scrollAIToBottom(tab);
     debugPrint('[AI Debug] Calling _runAgentLoopTerminal...');
 
     // 記錄用戶請求
@@ -5007,7 +5305,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     int stepCount = 0;
     const maxSteps = 50;  // 增加步數上限，讓複雜任務能完成
 
-    while (stepCount < maxSteps && _aiProcessing) {
+    while (stepCount < maxSteps && tab.aiProcessing) {
       stepCount++;
 
       final terminalContent = tab.terminal.buffer.getText();
@@ -5018,9 +5316,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       final result = await _aiService.runAgent(
         task: task,
-        history: _agentHistory,
+        history: tab.agentHistory,
         context: context,
       );
+
+      // 檢查用戶是否已按下停止
+      if (!tab.aiProcessing) {
+        debugPrint('[AI Agent] User stopped processing');
+        return;
+      }
 
       if (result.totalTokens != null) {
         _sessionTokensUsed += result.totalTokens!;
@@ -5033,8 +5337,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       if (!result.success) {
         setState(() {
-          _currentAgentStep = '✗ ${result.message ?? "Error"}';
-          _aiProcessing = false;
+          tab.currentAgentStep = '✗ ${result.message ?? "Error"}';
+          tab.aiProcessing = false;
         });
 
         // 記錄錯誤
@@ -5054,19 +5358,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
         final isDangerous = _isCommandDangerous(command);
 
         // 檢查是否重複指令（防止重複執行）
-        final lastCommand = _agentHistory.isNotEmpty && _agentHistory.last['type'] == 'result'
-            ? _agentHistory[_agentHistory.length - 2]['command']
+        final lastCommand = tab.agentHistory.isNotEmpty && tab.agentHistory.last['type'] == 'result'
+            ? tab.agentHistory[tab.agentHistory.length - 2]['command']
             : null;
         if (lastCommand == command) {
           debugPrint('[AI Agent] 跳過重複指令: $command');
-          _agentHistory.add({
+          tab.agentHistory.add({
             'type': 'skip',
             'message': '跳過重複指令',
           });
           // 計算連續跳過次數
           int skipCount = 0;
-          for (int i = _agentHistory.length - 1; i >= 0; i--) {
-            if (_agentHistory[i]['type'] == 'skip') {
+          for (int i = tab.agentHistory.length - 1; i >= 0; i--) {
+            if (tab.agentHistory[i]['type'] == 'skip') {
               skipCount++;
             } else {
               break;
@@ -5076,8 +5380,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
           if (skipCount >= 3) {
             debugPrint('[AI Agent] 連續跳過 $skipCount 次，停止循環');
             setState(() {
-              _currentAgentStep = 'AI 無法理解請求';
-              _aiProcessing = false;
+              tab.currentAgentStep = 'AI 無法理解請求';
+              tab.aiProcessing = false;
             });
             _showAICompletionNotification(
               success: false,
@@ -5093,8 +5397,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
         if (_aiPermissionLevel == 'none') {
           // 無權限模式：完全禁止
           setState(() {
-            _currentAgentStep = 'AI 已停用';
-            _aiProcessing = false;
+            tab.currentAgentStep = 'AI 已停用';
+            tab.aiProcessing = false;
           });
           _showAICompletionNotification(
             success: false,
@@ -5105,8 +5409,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
         } else if (_aiPermissionLevel == 'readonly') {
           // 只讀模式：不執行任何指令
           setState(() {
-            _currentAgentStep = '只讀模式，無法執行指令';
-            _aiProcessing = false;
+            tab.currentAgentStep = '只讀模式，無法執行指令';
+            tab.aiProcessing = false;
           });
           _showAICompletionNotification(
             success: false,
@@ -5117,7 +5421,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         } else if (_aiPermissionLevel == 'approval' || isDangerous) {
           // 需要確認模式：暫停並等待用戶確認
           setState(() {
-            _currentAgentStep = '等待確認指令...';
+            tab.currentAgentStep = '等待確認指令...';
             _pendingAgentCommand = command;
             _pendingAgentTab = tab;
             _pendingAgentTask = task;
@@ -5136,7 +5440,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
         // 完整權限模式：自動執行非危險指令
         setState(() {
-          _currentAgentStep = result.step ?? '執行中...';
+          tab.currentAgentStep = result.step ?? '執行中...';
         });
 
         // 記錄執行指令
@@ -5145,13 +5449,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 執行指令（shell 會 echo 命令本身）
         final output = await _executeAndCaptureOutput(tab, command);
 
-        _agentHistory.add({
+        tab.agentHistory.add({
           'type': 'command',
           'command': command,
           'message': result.message,
           'step': result.step,
         });
-        _agentHistory.add({
+        tab.agentHistory.add({
           'type': 'result',
           'output': output,
         });
@@ -5164,9 +5468,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       } else if (result.tool == 'think') {
         // 更新 AI 狀態顯示
         setState(() {
-          _currentAgentStep = result.message ?? '思考中...';
+          tab.currentAgentStep = result.message ?? '思考中...';
         });
-        _agentHistory.add({
+        tab.agentHistory.add({
           'type': 'think',
           'message': result.message,
           'step': result.step,
@@ -5177,15 +5481,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
         final doneMessage = result.message ?? '任務完成';
 
         setState(() {
-          _currentAgentStep = '✓ $doneMessage';
-          _aiProcessing = false;
+          tab.currentAgentStep = '✓ $doneMessage';
+          tab.aiProcessing = false;
+          // 將 AI 回應加入對話框
+          tab.aiMessages.add(AIMessage(isUser: false, content: '✓ $doneMessage'));
         });
+        _scrollAIToBottom(tab);
 
         // 記錄完成結語（使用 'complete' 類型標記任務完成）
         await _saveAILog(type: 'complete', content: '✓ $doneMessage');
 
-        // 在終端機顯示結語
-        _terminal.write('\r\n\x1B[32m✓ AI: $doneMessage\x1B[0m\r\n');
+        // AI 回應只顯示在對話框中，不寫入終端機
 
         // 顯示完成通知
         _showAICompletionNotification(
@@ -5194,15 +5500,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
         );
         // 30秒後清除狀態
         Future.delayed(const Duration(seconds: 30), () {
-          if (mounted) setState(() => _currentAgentStep = '');
+          if (mounted) setState(() => tab.currentAgentStep = '');
         });
         return;
       }
     }
 
     setState(() {
-      _aiProcessing = false;
-      _currentAgentStep = '';
+      tab.aiProcessing = false;
+      tab.currentAgentStep = '';
     });
   }
 
@@ -7015,79 +7321,594 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
-  Widget _buildTerminalArea() {
-    return Column(
-      children: [
-        // Terminal 區域
-        Expanded(
-          child: Stack(
-            children: [
-              Listener(
-                onPointerSignal: (event) {
-                  // Ctrl + 滾輪縮放
-                  if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
-                    if (event.scrollDelta.dy < 0) {
-                      _zoomIn();
-                    } else if (event.scrollDelta.dy > 0) {
-                      _zoomOut();
-                    }
-                  }
-                },
-                child: Listener(
-                  onPointerUp: (_) {
-                    // 滑鼠放開時檢查是否有選取並自動複製
-                    Future.delayed(const Duration(milliseconds: 50), () {
-                      _onTerminalSelectionEnd();
-                    });
-                  },
-                  child: Focus(
-                    onKeyEvent: (node, event) {
-                      // 攔截所有 Alt+字母、Ctrl+字母、Ctrl+Shift+字母 快捷鍵，避免被終端機處理
-                      if (event is KeyDownEvent) {
-                        final isAlt = HardwareKeyboard.instance.isAltPressed;
-                        final isCtrl = HardwareKeyboard.instance.isControlPressed;
-                        final isShift = HardwareKeyboard.instance.isShiftPressed;
-                        final key = event.logicalKey;
+  // 浮動視窗位置
+  double _floatingWindowX = 20;
+  double _floatingWindowY = 20;
 
-                        // 檢查是否為字母鍵 (A-Z)
-                        final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId &&
-                                            key.keyId <= LogicalKeyboardKey.keyZ.keyId;
+  // 主內容區域 (AI 面板在最高層級，但側邊欄永遠在最左)
+  Widget _buildMainContentWithAI() {
+    final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
 
-                        // Alt+任何字母、Ctrl+任何字母、Ctrl+Shift+任何字母 都要攔截
-                        if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) {
-                          return KeyEventResult.handled;
-                        }
-                      }
-                      return KeyEventResult.ignored;
-                    },
-                    child: TerminalView(
-                      _terminal,
-                      key: ValueKey('terminal_area_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
-                      controller: _terminalController,
-                      focusNode: _terminalFocusNode,
-                      autofocus: true,
-                      readOnly: false,
-                      hardwareKeyboardOnly: false,
-                      theme: _themes[_currentTheme] ?? _themes['Dracula']!,
-                      textStyle: TerminalStyle(
-                        fontFamily: _currentFont,
-                        fontSize: _fontSize,
-                      ),
-                      onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
-                      onKeyEvent: _handleTerminalKeyEvent,
+    // Terminal 內容區 (分頁 + 終端)
+    Widget terminalContent = Expanded(
+      child: Column(
+        children: [
+          // Tab Bar
+          Container(
+            height: 36,
+            color: themeBackground,
+            child: Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (int index = 0; index < _terminalTabs.length; index++)
+                          _buildTerminalTabItem(_terminalTabs[index], index, index == _activeTerminalTabIndex && _currentTabIndex == 0),
+                        Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          child: InkWell(
+                            onTap: _addTab,
+                            borderRadius: BorderRadius.circular(4),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              child: Icon(Icons.add, size: 16, color: themeTextSecondary),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
+                if (_showDatabasePanel)
+                  _buildTab('Database', Icons.storage, 1, onClose: () {
+                    _dbService.disconnect();
+                    setState(() {
+                      _showDatabasePanel = false;
+                      _currentTabIndex = 0;
+                      _lastQueryResult = null;
+                      _databases = [];
+                      _tables = [];
+                      _currentConnection = null;
+                      _sidebarExpanded = true;
+                    });
+                  }),
+              ],
+            ),
+          ),
+          // Tab Content
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(5),
+              child: _currentTabIndex == 0 ? _buildPureTerminalView() : _buildDatabasePanel(),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    // 分隔線
+    Widget hDivider = MouseRegion(
+      cursor: SystemMouseCursors.resizeRow,
+      child: GestureDetector(
+        onVerticalDragUpdate: (d) => setState(() => _aiPanelHeight = (_aiPanelHeight + (_aiPanelPosition == 'top' ? d.delta.dy : -d.delta.dy)).clamp(_minAiPanelHeight, _maxAiPanelHeight)),
+        onVerticalDragEnd: (_) => _saveAIPanelSettings(),
+        child: Container(height: 5, color: Colors.grey.shade800, child: Center(child: Container(width: 40, height: 3, decoration: BoxDecoration(color: Colors.grey.shade600, borderRadius: BorderRadius.circular(2))))),
+      ),
+    );
+
+    Widget vDivider = MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        onHorizontalDragUpdate: (d) => setState(() => _aiPanelWidth = (_aiPanelWidth + (_aiPanelPosition == 'left' ? d.delta.dx : -d.delta.dx)).clamp(_minAiPanelWidth, _maxAiPanelWidth)),
+        onHorizontalDragEnd: (_) => _saveAIPanelSettings(),
+        child: Container(width: 5, color: Colors.grey.shade800, child: Center(child: Container(width: 3, height: 40, decoration: BoxDecoration(color: Colors.grey.shade600, borderRadius: BorderRadius.circular(2))))),
+      ),
+    );
+
+    // AI 面板
+    Widget aiPanel = Container(
+      width: (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') ? _aiPanelWidth : null,
+      height: (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') ? _aiPanelHeight : null,
+      color: const Color(0xFF1E1E2E),
+      child: _buildFullAIPanel(isHorizontal: _aiPanelPosition == 'top' || _aiPanelPosition == 'bottom'),
+    );
+
+    // 主內容區 (不含側邊欄)
+    Widget mainContent;
+
+    if (!showAI) {
+      // AI 關閉時，只顯示終端內容
+      mainContent = terminalContent;
+    } else if (_aiPanelPosition == 'window') {
+      // 浮動視窗模式
+      mainContent = Stack(
+        children: [
+          terminalContent,
+          Positioned(
+            left: _floatingWindowX,
+            top: _floatingWindowY,
+            width: _aiPanelWidth,
+            height: _aiPanelHeight + 150,
+            child: Material(
+              elevation: 12,
+              borderRadius: BorderRadius.circular(12),
+              color: const Color(0xFF1E1E2E),
+              child: Column(
+                children: [
+                  GestureDetector(
+                    onPanUpdate: (d) => setState(() {
+                      _floatingWindowX = (_floatingWindowX + d.delta.dx).clamp(0.0, MediaQuery.of(context).size.width - _aiPanelWidth);
+                      _floatingWindowY = (_floatingWindowY + d.delta.dy).clamp(0.0, MediaQuery.of(context).size.height - 200);
+                    }),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade800,
+                        borderRadius: const BorderRadius.only(topLeft: Radius.circular(12), topRight: Radius.circular(12)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.drag_indicator, size: 16, color: Colors.grey.shade500),
+                          const SizedBox(width: 8),
+                          const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
+                          const Spacer(),
+                          IconButton(icon: Icon(Icons.swap_horiz, size: 16, color: Colors.grey.shade400), onPressed: _cycleAIPanelPosition, padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
+                          IconButton(icon: const Icon(Icons.close, size: 16, color: Colors.white70), onPressed: () => setState(() => _terminalTabs[_activeTerminalTabIndex].showAIMode = false), padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(child: ClipRRect(borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(12), bottomRight: Radius.circular(12)), child: _buildFullAIPanel(isHorizontal: false))),
+                ],
               ),
-              // 終端機指令搜尋 Overlay
-              if (_showTerminalCommandSearch)
-                _buildTerminalCommandSearchOverlay(),
-            ],
+            ),
+          ),
+        ],
+      );
+    } else if (_aiPanelPosition == 'top') {
+      mainContent = Column(children: [aiPanel, hDivider, terminalContent]);
+    } else if (_aiPanelPosition == 'bottom') {
+      mainContent = Column(children: [terminalContent, hDivider, aiPanel]);
+    } else if (_aiPanelPosition == 'left') {
+      // AI 在左側，但在側邊欄右邊
+      mainContent = Row(children: [aiPanel, vDivider, terminalContent]);
+    } else if (_aiPanelPosition == 'right') {
+      mainContent = Row(children: [terminalContent, vDivider, aiPanel]);
+    } else {
+      mainContent = Column(children: [terminalContent, hDivider, aiPanel]);
+    }
+
+    // 最終佈局：側邊欄永遠在最左 + 主內容區
+    return Row(
+      children: [
+        _buildSidebar(),
+        Expanded(child: mainContent),
+      ],
+    );
+  }
+
+  // Terminal 與 AI 面板並排 (AI 在 terminal 框外) - 保留備用
+  Widget _buildTerminalWithAIPanelOutside() {
+    final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
+
+    // Terminal 區域 (帶 padding 和框架)
+    Widget terminalSection = Expanded(
+      child: Padding(
+        padding: const EdgeInsets.all(5),
+        child: _buildPureTerminalView(),
+      ),
+    );
+
+    // 如果 AI 模式關閉，只顯示終端機
+    if (!showAI) {
+      return terminalSection;
+    }
+
+    // 浮動視窗模式 - 可拖曳
+    if (_aiPanelPosition == 'window') {
+      return Stack(
+        children: [
+          terminalSection,
+          Positioned(
+            left: _floatingWindowX,
+            top: _floatingWindowY,
+            width: _aiPanelWidth,
+            height: _aiPanelHeight + 150,
+            child: Material(
+              elevation: 12,
+              borderRadius: BorderRadius.circular(12),
+              color: const Color(0xFF1E1E2E),
+              child: Column(
+                children: [
+                  // 可拖曳的標題列
+                  GestureDetector(
+                    onPanUpdate: (details) {
+                      setState(() {
+                        _floatingWindowX += details.delta.dx;
+                        _floatingWindowY += details.delta.dy;
+                        // 限制在可視範圍內
+                        _floatingWindowX = _floatingWindowX.clamp(0, MediaQuery.of(context).size.width - _aiPanelWidth);
+                        _floatingWindowY = _floatingWindowY.clamp(0, MediaQuery.of(context).size.height - 200);
+                      });
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade800,
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(12),
+                          topRight: Radius.circular(12),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.drag_indicator, size: 16, color: Colors.grey.shade500),
+                          const SizedBox(width: 4),
+                          Icon(Icons.smart_toy, size: 16, color: Colors.blue.shade400),
+                          const SizedBox(width: 8),
+                          const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
+                          const Spacer(),
+                          IconButton(
+                            icon: Icon(Icons.swap_horiz, size: 16, color: Colors.grey.shade400),
+                            onPressed: _cycleAIPanelPosition,
+                            tooltip: '切換位置',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, size: 16, color: Colors.white70),
+                            onPressed: () => setState(() {
+                              _terminalTabs[_activeTerminalTabIndex].showAIMode = false;
+                            }),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: const BorderRadius.only(
+                        bottomLeft: Radius.circular(12),
+                        bottomRight: Radius.circular(12),
+                      ),
+                      child: _buildFullAIPanel(isHorizontal: false),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // 可拖動分隔線
+    Widget horizontalDivider = MouseRegion(
+      cursor: SystemMouseCursors.resizeRow,
+      child: GestureDetector(
+        onVerticalDragUpdate: (details) {
+          setState(() {
+            if (_aiPanelPosition == 'bottom') {
+              _aiPanelHeight = (_aiPanelHeight - details.delta.dy).clamp(_minAiPanelHeight, _maxAiPanelHeight);
+            } else {
+              _aiPanelHeight = (_aiPanelHeight + details.delta.dy).clamp(_minAiPanelHeight, _maxAiPanelHeight);
+            }
+          });
+        },
+        onVerticalDragEnd: (_) => _saveAIPanelSettings(),
+        child: Container(
+          height: 6,
+          color: Colors.grey.shade800,
+          child: Center(child: Container(width: 40, height: 3, decoration: BoxDecoration(color: Colors.grey.shade500, borderRadius: BorderRadius.circular(2)))),
+        ),
+      ),
+    );
+
+    Widget verticalDivider = MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        onHorizontalDragUpdate: (details) {
+          setState(() {
+            if (_aiPanelPosition == 'right') {
+              _aiPanelWidth = (_aiPanelWidth - details.delta.dx).clamp(_minAiPanelWidth, _maxAiPanelWidth);
+            } else {
+              _aiPanelWidth = (_aiPanelWidth + details.delta.dx).clamp(_minAiPanelWidth, _maxAiPanelWidth);
+            }
+          });
+        },
+        onHorizontalDragEnd: (_) => _saveAIPanelSettings(),
+        child: Container(
+          width: 6,
+          color: Colors.grey.shade800,
+          child: Center(child: Container(width: 3, height: 40, decoration: BoxDecoration(color: Colors.grey.shade500, borderRadius: BorderRadius.circular(2)))),
+        ),
+      ),
+    );
+
+    // AI 面板
+    Widget aiPanel = Container(
+      width: (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') ? _aiPanelWidth : null,
+      height: (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') ? _aiPanelHeight : null,
+      color: const Color(0xFF1E1E2E),
+      child: _buildFullAIPanel(isHorizontal: _aiPanelPosition == 'top' || _aiPanelPosition == 'bottom'),
+    );
+
+    // 上下分割
+    if (_aiPanelPosition == 'top') {
+      return Column(children: [aiPanel, horizontalDivider, terminalSection]);
+    }
+    if (_aiPanelPosition == 'bottom') {
+      return Column(children: [terminalSection, horizontalDivider, aiPanel]);
+    }
+
+    // 左右分割
+    if (_aiPanelPosition == 'left') {
+      return Row(children: [aiPanel, verticalDivider, terminalSection]);
+    }
+    if (_aiPanelPosition == 'right') {
+      return Row(children: [terminalSection, verticalDivider, aiPanel]);
+    }
+
+    // 預設底部
+    return Column(children: [terminalSection, horizontalDivider, aiPanel]);
+  }
+
+  // 純終端機視圖 (不含 AI)
+  Widget _buildPureTerminalView() {
+    return Stack(
+      children: [
+        Listener(
+          onPointerSignal: (event) {
+            if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
+              if (event.scrollDelta.dy < 0) _zoomIn();
+              else if (event.scrollDelta.dy > 0) _zoomOut();
+            }
+          },
+          child: Listener(
+            onPointerUp: (_) => Future.delayed(const Duration(milliseconds: 50), () => _onTerminalSelectionEnd()),
+            child: Focus(
+              onKeyEvent: (node, event) {
+                if (event is KeyDownEvent) {
+                  final isAlt = HardwareKeyboard.instance.isAltPressed;
+                  final isCtrl = HardwareKeyboard.instance.isControlPressed;
+                  final isShift = HardwareKeyboard.instance.isShiftPressed;
+                  final key = event.logicalKey;
+                  final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId && key.keyId <= LogicalKeyboardKey.keyZ.keyId;
+                  if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: TerminalView(
+                _terminal,
+                key: ValueKey('terminal_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
+                controller: _terminalController,
+                focusNode: _terminalFocusNode,
+                autofocus: true,
+                readOnly: false,
+                hardwareKeyboardOnly: false,
+                theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                textStyle: TerminalStyle(fontFamily: _currentFont, fontSize: _fontSize),
+                onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
+                onKeyEvent: _handleTerminalKeyEvent,
+              ),
+            ),
           ),
         ),
-        // AI Input Bar
-        if (_terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode)
-          _buildCLIStyleAIBar(),
+        if (_showTerminalCommandSearch) _buildTerminalCommandSearchOverlay(),
+      ],
+    );
+  }
+
+  Widget _buildTerminalArea() {
+    final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
+
+    // 終端機視圖
+    Widget terminalView = Stack(
+      children: [
+        Listener(
+          onPointerSignal: (event) {
+            // Ctrl + 滾輪縮放
+            if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
+              if (event.scrollDelta.dy < 0) {
+                _zoomIn();
+              } else if (event.scrollDelta.dy > 0) {
+                _zoomOut();
+              }
+            }
+          },
+          child: Listener(
+            onPointerUp: (_) {
+              // 滑鼠放開時檢查是否有選取並自動複製
+              Future.delayed(const Duration(milliseconds: 50), () {
+                _onTerminalSelectionEnd();
+              });
+            },
+            child: Focus(
+              onKeyEvent: (node, event) {
+                // 攔截所有 Alt+字母、Ctrl+字母、Ctrl+Shift+字母 快捷鍵，避免被終端機處理
+                if (event is KeyDownEvent) {
+                  final isAlt = HardwareKeyboard.instance.isAltPressed;
+                  final isCtrl = HardwareKeyboard.instance.isControlPressed;
+                  final isShift = HardwareKeyboard.instance.isShiftPressed;
+                  final key = event.logicalKey;
+
+                  // 檢查是否為字母鍵 (A-Z)
+                  final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId &&
+                                      key.keyId <= LogicalKeyboardKey.keyZ.keyId;
+
+                  // Alt+任何字母、Ctrl+任何字母、Ctrl+Shift+任何字母 都要攔截
+                  if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) {
+                    return KeyEventResult.handled;
+                  }
+                }
+                return KeyEventResult.ignored;
+              },
+              child: TerminalView(
+                _terminal,
+                key: ValueKey('terminal_area_${_activeTerminalTabIndex}_${_terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex].id : "default"}'),
+                controller: _terminalController,
+                focusNode: _terminalFocusNode,
+                autofocus: true,
+                readOnly: false,
+                hardwareKeyboardOnly: false,
+                theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                textStyle: TerminalStyle(
+                  fontFamily: _currentFont,
+                  fontSize: _fontSize,
+                ),
+                onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
+                onKeyEvent: _handleTerminalKeyEvent,
+              ),
+            ),
+          ),
+        ),
+        // 終端機指令搜尋 Overlay
+        if (_showTerminalCommandSearch)
+          _buildTerminalCommandSearchOverlay(),
+      ],
+    );
+
+    // 如果 AI 模式關閉，只顯示終端機
+    if (!showAI) {
+      return terminalView;
+    }
+
+    // 浮動視窗模式
+    if (_aiPanelPosition == 'window') {
+      return Stack(
+        children: [
+          terminalView,
+          Positioned(
+            right: 20,
+            bottom: 20,
+            width: _aiPanelWidth,
+            height: _aiPanelHeight + 100,
+            child: Material(
+              elevation: 8,
+              borderRadius: BorderRadius.circular(12),
+              color: const Color(0xFF1E1E2E),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: _buildFullAIPanel(isHorizontal: false),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // 可拖動的水平分隔線 (上下模式)
+    Widget horizontalDivider = MouseRegion(
+      cursor: SystemMouseCursors.resizeRow,
+      child: GestureDetector(
+        onVerticalDragUpdate: (details) {
+          setState(() {
+            if (_aiPanelPosition == 'bottom') {
+              _aiPanelHeight = (_aiPanelHeight - details.delta.dy).clamp(_minAiPanelHeight, _maxAiPanelHeight);
+            } else {
+              _aiPanelHeight = (_aiPanelHeight + details.delta.dy).clamp(_minAiPanelHeight, _maxAiPanelHeight);
+            }
+          });
+        },
+        onVerticalDragEnd: (_) => _saveAIPanelSettings(),
+        child: Container(
+          height: 6,
+          color: Colors.transparent,
+          child: Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade600,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 可拖動的垂直分隔線 (左右模式)
+    Widget verticalDivider = MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        onHorizontalDragUpdate: (details) {
+          setState(() {
+            if (_aiPanelPosition == 'right') {
+              _aiPanelWidth = (_aiPanelWidth - details.delta.dx).clamp(_minAiPanelWidth, _maxAiPanelWidth);
+            } else {
+              _aiPanelWidth = (_aiPanelWidth + details.delta.dx).clamp(_minAiPanelWidth, _maxAiPanelWidth);
+            }
+          });
+        },
+        onHorizontalDragEnd: (_) => _saveAIPanelSettings(),
+        child: Container(
+          width: 6,
+          color: Colors.transparent,
+          child: Center(
+            child: Container(
+              width: 4,
+              height: 40,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade600,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 上下分割模式
+    if (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') {
+      final aiPanel = Container(
+        height: _aiPanelHeight,
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E2E),
+        ),
+        child: _buildFullAIPanel(isHorizontal: true),
+      );
+
+      return Column(
+        children: _aiPanelPosition == 'top'
+            ? [aiPanel, horizontalDivider, Expanded(child: terminalView)]
+            : [Expanded(child: terminalView), horizontalDivider, aiPanel],
+      );
+    }
+
+    // 左右分割模式
+    if (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') {
+      final aiPanel = Container(
+        width: _aiPanelWidth,
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E2E),
+        ),
+        child: _buildFullAIPanel(isHorizontal: false),
+      );
+
+      return Row(
+        children: _aiPanelPosition == 'left'
+            ? [aiPanel, verticalDivider, Expanded(child: terminalView)]
+            : [Expanded(child: terminalView), verticalDivider, aiPanel],
+      );
+    }
+
+    // 預設底部
+    return Column(
+      children: [
+        Expanded(child: terminalView),
+        horizontalDivider,
+        Container(
+          height: _aiPanelHeight,
+          decoration: BoxDecoration(
+            color: const Color(0xFF1E1E2E),
+          ),
+          child: _buildFullAIPanel(isHorizontal: true),
+        ),
       ],
     );
   }
@@ -9139,6 +9960,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
         context: context,
       );
 
+      // 檢查用戶是否已按下停止
+      if (!_aiProcessing) {
+        debugPrint('[AI Agent] User stopped processing');
+        return;
+      }
+
       // 追蹤 Token 用量
       if (result.totalTokens != null) {
         _sessionTokensUsed += result.totalTokens!;
@@ -9302,8 +10129,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
         });
         _scrollAIToBottom(tab);
 
-        // 在終端機顯示結語
-        tab.terminal.write('\r\n\x1B[32m✓ AI: $doneMessage\x1B[0m\r\n');
+        // AI 輸出只顯示在對話框，不寫入終端機
+        // (terminal 只用於執行指令)
 
         // 記錄完成結語到模型日誌
         await _saveAILog(type: 'complete', content: '✓ $doneMessage');
@@ -11295,6 +12122,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return Icons.terminal;
       case 'SFTP':
         return Icons.folder_open;
+      case 'FTP':
+        return Icons.cloud_upload;
       case 'MySQL':
       case 'MariaDB':
         return Icons.storage;
@@ -11306,6 +12135,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return Icons.memory;
       case 'Telnet':
         return Icons.computer;
+      case 'Rlogin':
+        return Icons.login;
+      case 'Serial':
+        return Icons.usb;
       case 'VNC':
         return Icons.desktop_windows;
       case 'RDP':
@@ -11321,6 +12154,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return Colors.green.shade400;
       case 'SFTP':
         return Colors.blue.shade400;
+      case 'FTP':
+        return Colors.cyan.shade400;
       case 'MySQL':
       case 'MariaDB':
         return Colors.orange.shade400;
@@ -11332,6 +12167,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return Colors.red.shade400;
       case 'Telnet':
         return Colors.grey.shade400;
+      case 'Rlogin':
+        return Colors.amber.shade400;
+      case 'Serial':
+        return Colors.teal.shade400;
       case 'VNC':
         return Colors.purple.shade400;
       case 'RDP':
@@ -11422,6 +12261,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
     bool showPassword = false;
     String? selectedSshKeyId;
 
+    // Serial port settings
+    String serialPort = 'COM1';
+    int baudRate = 9600;
+    int dataBits = 8;
+    int stopBits = 1;
+    String parity = 'None';
+    String flowControl = 'None';
+
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -11452,8 +12299,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
                       focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
                     ),
-                    items: ['SSH', 'Telnet', 'Serial', 'Local Shell'].map((type) =>
-                      DropdownMenuItem(value: type, child: Text(type))
+                    items: ['SSH', 'Telnet', 'Rlogin', 'SFTP', 'FTP', 'Serial', 'Local Shell'].map((type) =>
+                      DropdownMenuItem(value: type, child: Row(
+                        children: [
+                          Icon(_getConnectionTypeIcon(type), size: 16, color: _getConnectionTypeColor(type)),
+                          const SizedBox(width: 8),
+                          Text(type),
+                        ],
+                      ))
                     ).toList(),
                     onChanged: (value) {
                       if (value != null) {
@@ -11461,6 +12314,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           connectionType = value;
                           if (value == 'SSH') portController.text = '22';
                           if (value == 'Telnet') portController.text = '23';
+                          if (value == 'Rlogin') portController.text = '513';
+                          if (value == 'SFTP') portController.text = '22';
+                          if (value == 'FTP') portController.text = '21';
                         });
                       }
                     },
@@ -11593,6 +12449,199 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           },
                         );
                       },
+                    ),
+                  ],
+
+                  // Serial Port Settings (僅在 Serial 連線時顯示)
+                  if (connectionType == 'Serial') ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.shade900.withOpacity(0.3),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.teal.shade400.withOpacity(0.5)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.usb, size: 16, color: Colors.teal.shade400),
+                              const SizedBox(width: 8),
+                              Text('串口設定', style: TextStyle(color: Colors.teal.shade400, fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+
+                          // Serial Port (COM1, COM2, etc.)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('串口', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    const SizedBox(height: 4),
+                                    DropdownButtonFormField<String>(
+                                      value: serialPort,
+                                      dropdownColor: const Color(0xFF3A3A4E),
+                                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
+                                        focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.teal.shade400)),
+                                      ),
+                                      items: ['COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9', 'COM10'].map((p) =>
+                                        DropdownMenuItem(value: p, child: Text(p))
+                                      ).toList(),
+                                      onChanged: (v) => setDialogState(() => serialPort = v!),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('波特率', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    const SizedBox(height: 4),
+                                    DropdownButtonFormField<int>(
+                                      value: baudRate,
+                                      dropdownColor: const Color(0xFF3A3A4E),
+                                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
+                                        focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.teal.shade400)),
+                                      ),
+                                      items: [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map((b) =>
+                                        DropdownMenuItem(value: b, child: Text('$b'))
+                                      ).toList(),
+                                      onChanged: (v) => setDialogState(() => baudRate = v!),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+
+                          // Data bits, Stop bits
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('數據位', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    const SizedBox(height: 4),
+                                    DropdownButtonFormField<int>(
+                                      value: dataBits,
+                                      dropdownColor: const Color(0xFF3A3A4E),
+                                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
+                                        focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.teal.shade400)),
+                                      ),
+                                      items: [5, 6, 7, 8].map((d) =>
+                                        DropdownMenuItem(value: d, child: Text('$d'))
+                                      ).toList(),
+                                      onChanged: (v) => setDialogState(() => dataBits = v!),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('停止位', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    const SizedBox(height: 4),
+                                    DropdownButtonFormField<int>(
+                                      value: stopBits,
+                                      dropdownColor: const Color(0xFF3A3A4E),
+                                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
+                                        focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.teal.shade400)),
+                                      ),
+                                      items: [1, 2].map((s) =>
+                                        DropdownMenuItem(value: s, child: Text('$s'))
+                                      ).toList(),
+                                      onChanged: (v) => setDialogState(() => stopBits = v!),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+
+                          // Parity, Flow Control
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('奇偶校驗', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    const SizedBox(height: 4),
+                                    DropdownButtonFormField<String>(
+                                      value: parity,
+                                      dropdownColor: const Color(0xFF3A3A4E),
+                                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
+                                        focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.teal.shade400)),
+                                      ),
+                                      items: ['None', 'Odd', 'Even', 'Mark', 'Space'].map((p) =>
+                                        DropdownMenuItem(value: p, child: Text(p))
+                                      ).toList(),
+                                      onChanged: (v) => setDialogState(() => parity = v!),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('流控制', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    const SizedBox(height: 4),
+                                    DropdownButtonFormField<String>(
+                                      value: flowControl,
+                                      dropdownColor: const Color(0xFF3A3A4E),
+                                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade700)),
+                                        focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.teal.shade400)),
+                                      ),
+                                      items: ['None', 'Hardware (RTS/CTS)', 'Software (XON/XOFF)'].map((f) =>
+                                        DropdownMenuItem(value: f, child: Text(f, style: TextStyle(fontSize: 12)))
+                                      ).toList(),
+                                      onChanged: (v) => setDialogState(() => flowControl = v!),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ],
@@ -16217,17 +17266,22 @@ del "%~f0"
                     },
                     child: TextField(
                       controller: _aiInputController,
+                      enabled: !_aiProcessing,
                       style: GoogleFonts.notoSansTc(color: Colors.white, fontSize: 13),
                       maxLines: 2,
                       minLines: 1,
                       decoration: InputDecoration(
-                        hintText: _aiPermissionLevel == 'full'
-                            ? '${t('ask_ai')} (完整權限 - 指令將自動執行)'
-                            : t('ask_ai'),
+                        hintText: _aiProcessing
+                            ? 'AI 處理中...'
+                            : (_aiPermissionLevel == 'full'
+                                ? '${t('ask_ai')} (完整權限 - 指令將自動執行)'
+                                : t('ask_ai')),
                         hintStyle: TextStyle(
-                          color: _aiPermissionLevel == 'full'
-                              ? Colors.green.shade400.withOpacity(0.7)
-                              : Colors.grey.shade600,
+                          color: _aiProcessing
+                              ? Colors.orange.shade400.withOpacity(0.7)
+                              : (_aiPermissionLevel == 'full'
+                                  ? Colors.green.shade400.withOpacity(0.7)
+                                  : Colors.grey.shade600),
                           fontSize: 13,
                         ),
                         filled: true,
@@ -16518,17 +17572,22 @@ del "%~f0"
                           },
                           child: TextField(
                             controller: _aiInputController,
+                            enabled: !_aiProcessing,
                             style: GoogleFonts.notoSansTc(color: Colors.white, fontSize: 13),
                             maxLines: 2,
                             minLines: 1,
                             decoration: InputDecoration(
-                              hintText: _aiPermissionLevel == 'full'
-                                  ? '${t('ask_ai')} (完整權限 - 指令將自動執行)'
-                                  : t('ask_ai'),
+                              hintText: _aiProcessing
+                                  ? 'AI 處理中...'
+                                  : (_aiPermissionLevel == 'full'
+                                      ? '${t('ask_ai')} (完整權限 - 指令將自動執行)'
+                                      : t('ask_ai')),
                               hintStyle: TextStyle(
-                                color: _aiPermissionLevel == 'full'
-                                    ? Colors.green.shade400.withOpacity(0.7)
-                                    : Colors.grey.shade600,
+                                color: _aiProcessing
+                                    ? Colors.orange.shade400.withOpacity(0.7)
+                                    : (_aiPermissionLevel == 'full'
+                                        ? Colors.green.shade400.withOpacity(0.7)
+                                        : Colors.grey.shade600),
                                 fontSize: 13,
                               ),
                               filled: true,
@@ -16764,15 +17823,20 @@ del "%~f0"
                     height: 36,
                     child: TextField(
                       controller: _aiInputController,
+                      enabled: !_aiProcessing,
                       style: GoogleFonts.notoSansTc(color: Colors.white, fontSize: 12),
                       decoration: InputDecoration(
-                        hintText: _aiPermissionLevel == 'full'
-                            ? '自動執行模式...'
-                            : '請輸入指令...',
+                        hintText: _aiProcessing
+                            ? 'AI 處理中...'
+                            : (_aiPermissionLevel == 'full'
+                                ? '自動執行模式...'
+                                : '請輸入指令...'),
                         hintStyle: TextStyle(
-                          color: _aiPermissionLevel == 'full'
-                              ? Colors.green.shade400.withOpacity(0.7)
-                              : Colors.grey.shade600,
+                          color: _aiProcessing
+                              ? Colors.orange.shade400.withOpacity(0.7)
+                              : (_aiPermissionLevel == 'full'
+                                  ? Colors.green.shade400.withOpacity(0.7)
+                                  : Colors.grey.shade600),
                           fontSize: 12,
                         ),
                         border: OutlineInputBorder(
@@ -16790,7 +17854,7 @@ del "%~f0"
                         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         isDense: true,
                       ),
-                      onSubmitted: _sendAIMessage,
+                      onSubmitted: _aiProcessing ? null : _sendAIMessage,
                     ),
                   ),
                 ),
@@ -18912,7 +19976,21 @@ negotiate security layer:i:1
 
       // 建立 SSH 連線
       _terminal.write('(Ctrl+C 取消)\r\n');
-      final socket = await SSHSocket.connect(conn.host, conn.port);
+
+      SSHSocket socket;
+      try {
+        socket = await SSHSocket.connect(conn.host, conn.port).timeout(
+          const Duration(seconds: 15),
+          onTimeout: () {
+            throw TimeoutException('連線逾時 (15秒)');
+          },
+        );
+        _terminal.write('[Socket 連線成功]\r\n');
+      } catch (e) {
+        _terminal.write('\r\n[連線失敗: $e]\r\n');
+        _isConnecting = false;
+        return;
+      }
 
       if (_connectionCancelled) {
         socket.close();
@@ -21245,8 +22323,16 @@ class Connection {
   final String username;
   final String? password;
   final String? sshKeyId;
-  final String type;
+  final String type;  // SSH, Telnet, Rlogin, SFTP, Serial, FTP, MySQL, VNC, RDP
   final int? serverId;  // Server-side ID for sync
+
+  // Serial port settings (串口設定)
+  final String? serialPort;      // COM1, COM2, COM3, etc.
+  final int? baudRate;           // 9600, 19200, 38400, 57600, 115200, etc.
+  final int? dataBits;           // 5, 6, 7, 8
+  final int? stopBits;           // 1, 2
+  final String? parity;          // None, Odd, Even, Mark, Space
+  final String? flowControl;     // None, Hardware (RTS/CTS), Software (XON/XOFF)
 
   Connection({
     required this.name,
@@ -21257,6 +22343,13 @@ class Connection {
     this.sshKeyId,
     this.type = 'SSH',
     this.serverId,
+    // Serial settings
+    this.serialPort,
+    this.baudRate,
+    this.dataBits,
+    this.stopBits,
+    this.parity,
+    this.flowControl,
   });
 }
 
@@ -21284,6 +22377,12 @@ class TerminalTab {
   final FocusNode aiInputFocusNode;
   final ScrollController aiScrollController;  // 對話區域捲動控制
   String? pendingCommand;  // 待確認執行的指令
+
+  // AI 狀態 (每個分頁獨立)
+  bool aiProcessing = false;
+  String currentAgentStep = '';
+  String? currentAgentTask;
+  List<Map<String, dynamic>> agentHistory = [];
 
   // Available tab colors
   static const List<Color> availableColors = [
