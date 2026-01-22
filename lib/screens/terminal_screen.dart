@@ -2579,6 +2579,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     await prefs.setString('ai_panel_position', _aiPanelPosition);
     await prefs.setDouble('ai_panel_height', _aiPanelHeight);
     await prefs.setDouble('ai_panel_width', _aiPanelWidth);
+    // 同步到後端
+    _saveSettingsToBackend();
   }
 
   void _cycleAIPanelPosition() {
@@ -2814,6 +2816,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           final prefs = await SharedPreferences.getInstance();
 
           setState(() {
+            // 基本設定
             if (settings['theme'] != null) {
               _currentTheme = settings['theme'];
               prefs.setString('theme', _currentTheme);
@@ -2840,7 +2843,78 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 LocalizationService.setLanguage(AppLanguage.en);
               }
             }
+
+            // 視窗大小設定
+            if (settings['ai_panel_width'] != null) {
+              _aiPanelWidth = (settings['ai_panel_width'] as num).toDouble().clamp(_minAiPanelWidth, _maxAiPanelWidth);
+            }
+            if (settings['ai_panel_height'] != null) {
+              _aiPanelHeight = (settings['ai_panel_height'] as num).toDouble().clamp(_minAiPanelHeight, _maxAiPanelHeight);
+            }
+            if (settings['git_helper_width'] != null) {
+              _gitHelperWidth = (settings['git_helper_width'] as num).toDouble().clamp(_minGitHelperWidth, _maxGitHelperWidth);
+            }
+            if (settings['git_helper_height'] != null) {
+              _gitHelperHeight = (settings['git_helper_height'] as num).toDouble().clamp(_minGitHelperHeight, _maxGitHelperHeight);
+            }
+
+            // 自訂主題設定
+            if (settings['use_custom_theme'] != null) {
+              _useCustomTheme = settings['use_custom_theme'] == true || settings['use_custom_theme'] == 1;
+            }
+            if (settings['custom_background'] != null) {
+              _customBackground = Color(settings['custom_background'] as int);
+            }
+            if (settings['custom_foreground'] != null) {
+              _customForeground = Color(settings['custom_foreground'] as int);
+            }
+            if (settings['custom_sidebar'] != null) {
+              _customSidebar = Color(settings['custom_sidebar'] as int);
+            }
+            if (settings['custom_toolbar'] != null) {
+              _customToolbar = Color(settings['custom_toolbar'] as int);
+            }
+            if (settings['custom_menu_bar'] != null) {
+              _customMenuBar = Color(settings['custom_menu_bar'] as int);
+            }
+            if (settings['custom_dialog'] != null) {
+              _customDialog = Color(settings['custom_dialog'] as int);
+            }
+            if (settings['custom_input'] != null) {
+              _customInput = Color(settings['custom_input'] as int);
+            }
+            if (settings['custom_border'] != null) {
+              _customBorder = Color(settings['custom_border'] as int);
+            }
+            if (settings['custom_accent'] != null) {
+              _customAccent = Color(settings['custom_accent'] as int);
+            }
+            if (settings['custom_ai_panel'] != null) {
+              _customAIPanel = Color(settings['custom_ai_panel'] as int);
+            }
+
+            // 背景圖片設定
+            if (settings['custom_background_image'] != null) {
+              _customBackgroundImage = settings['custom_background_image'];
+            }
+            if (settings['custom_sidebar_image'] != null) {
+              _customSidebarImage = settings['custom_sidebar_image'];
+            }
+            if (settings['custom_toolbar_image'] != null) {
+              _customToolbarImage = settings['custom_toolbar_image'];
+            }
+            if (settings['custom_dialog_image'] != null) {
+              _customDialogImage = settings['custom_dialog_image'];
+            }
+            if (settings['custom_ai_panel_image'] != null) {
+              _customAIPanelImage = settings['custom_ai_panel_image'];
+            }
+            if (settings['custom_background_opacity'] != null) {
+              _customBackgroundOpacity = (settings['custom_background_opacity'] as num).toDouble();
+            }
           });
+
+          print('[Settings] Loaded from backend: theme=$_currentTheme, aiPanelWidth=$_aiPanelWidth, gitHelperWidth=$_gitHelperWidth, useCustomTheme=$_useCustomTheme');
         }
       }
     } catch (e) {
@@ -13570,9 +13644,33 @@ class _TerminalScreenState extends State<TerminalScreen> {
         'font_size': _fontSize,
         'copy_on_select': _copyOnSelect,
         'language': language,
+        // 視窗大小設定
+        'ai_panel_width': _aiPanelWidth,
+        'ai_panel_height': _aiPanelHeight,
+        'git_helper_width': _gitHelperWidth,
+        'git_helper_height': _gitHelperHeight,
+        // 自訂主題設定
+        'use_custom_theme': _useCustomTheme,
+        'custom_background': _customBackground?.value,
+        'custom_foreground': _customForeground?.value,
+        'custom_sidebar': _customSidebar?.value,
+        'custom_toolbar': _customToolbar?.value,
+        'custom_menu_bar': _customMenuBar?.value,
+        'custom_dialog': _customDialog?.value,
+        'custom_input': _customInput?.value,
+        'custom_border': _customBorder?.value,
+        'custom_accent': _customAccent?.value,
+        'custom_ai_panel': _customAIPanel?.value,
+        // 背景圖片設定
+        'custom_background_image': _customBackgroundImage,
+        'custom_sidebar_image': _customSidebarImage,
+        'custom_toolbar_image': _customToolbarImage,
+        'custom_dialog_image': _customDialogImage,
+        'custom_ai_panel_image': _customAIPanelImage,
+        'custom_background_opacity': _customBackgroundOpacity,
       };
 
-      print('[Settings] Saving to backend: $settingsData');
+      print('[Settings] Saving to backend: ${settingsData.keys.join(', ')}');
 
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/sync/settings'),
@@ -13580,7 +13678,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         body: jsonEncode(settingsData),
       ).timeout(const Duration(seconds: 5));
 
-      print('[Settings] Backend response: ${response.statusCode} - ${response.body}');
+      print('[Settings] Backend response: ${response.statusCode}');
     } catch (e) {
       print('[Settings] Error saving to backend: $e');
     }
@@ -14830,6 +14928,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble('git_helper_width', _gitHelperWidth);
     await prefs.setDouble('git_helper_height', _gitHelperHeight);
+    // 同步到後端
+    _saveSettingsToBackend();
   }
 
   /// Git 助手 - 載入視窗大小
@@ -14843,6 +14943,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (savedHeight != null) {
       _gitHelperHeight = savedHeight.clamp(_minGitHelperHeight, _maxGitHelperHeight);
     }
+  }
+
+  /// AI 面板 - 儲存視窗大小
+  void _saveAiPanelSize() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('ai_panel_width', _aiPanelWidth);
+    await prefs.setDouble('ai_panel_height', _aiPanelHeight);
+    // 同步到後端
+    _saveSettingsToBackend();
   }
 
   /// Git 助手 - 顯示/隱藏浮動視窗
