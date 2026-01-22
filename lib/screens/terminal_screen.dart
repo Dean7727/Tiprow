@@ -5015,7 +5015,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         ],
                       ),
                     ),
-                    Expanded(child: _buildCLIStyleAIBar()),
+                    Expanded(child: _buildTabAIView()),
                   ],
                 ),
               ),
