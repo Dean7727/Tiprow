@@ -10509,8 +10509,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 child: SelectableText(
                   msg.content,
                   style: TextStyle(
-                    color: themeTextSecondary,
-                    fontSize: 13,
+                    color: Colors.white,
+                    fontSize: 14,
                     fontFamily: _currentFont,
                     height: 1.4,
                   ),
@@ -10541,8 +10541,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: SelectableText(
                 msg.content,
                 style: TextStyle(
-                  color: themeError,
-                  fontSize: 13,
+                  color: Colors.white,
+                  fontSize: 14,
                   fontFamily: _currentFont,
                   height: 1.4,
                 ),
@@ -10575,8 +10575,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: SelectableText(
                 msg.content.substring(2),
                 style: TextStyle(
-                  color: themeSuccess,
-                  fontSize: 13,
+                  color: Colors.white,
+                  fontSize: 14,
                   fontFamily: _currentFont,
                 ),
               ),
@@ -10604,8 +10604,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: SelectableText(
                 msg.content.length > 2 ? msg.content.substring(2) : '已取消',
                 style: TextStyle(
-                  color: themeError,
-                  fontSize: 13,
+                  color: Colors.white,
+                  fontSize: 14,
                   fontFamily: _currentFont,
                 ),
               ),
@@ -10621,10 +10621,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
       child: SelectableText(
         msg.content,
         style: TextStyle(
-          color: themeTextSecondary,
-          fontSize: 13,
+          color: Colors.white,
+          fontSize: 14,
           fontFamily: _currentFont,
-          height: 1.2,
+          height: 1.4,
         ),
       ),
     );
