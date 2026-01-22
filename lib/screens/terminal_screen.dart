@@ -87,7 +87,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // Sidebar
   bool _sidebarExpanded = true;
-  String _selectedCategory = 'all';
+  String _selectedCategory = 'servers';
   List<ConnectionGroup> _connectionGroups = [];
   Set<String> _deletedConnectionKeys = {};  // 記錄已刪除的連線 (name:host:port)
 
@@ -120,6 +120,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
   final _remoteService = RemoteService();
   List<RemoteConnection> _remoteConnections = [];
 
+  // File transfer - 追蹤最後使用的本地目錄
+  String? _lastLocalDirectory;
+
+  // 追蹤 SSH 當前路徑的命令緩衝區
+  final Map<int, StringBuffer> _sshCommandBuffers = {};
+
   // Port forwarding
   final List<_PortForward> _portForwards = [];
 
@@ -130,6 +136,30 @@ class _TerminalScreenState extends State<TerminalScreen> {
   String _currentTheme = 'Dracula';
   String _currentFont = 'Consolas';  // 支援中文 fallback
   double _fontSize = 14.0;
+
+  // 自訂主題顏色 (null 表示使用預設主題顏色)
+  bool _useCustomTheme = false;
+  Color? _customBackground;
+  Color? _customForeground;
+  Color? _customSidebar;
+  Color? _customToolbar;
+  Color? _customMenuBar;
+  Color? _customDialog;
+  Color? _customInput;
+  Color? _customBorder;
+  Color? _customAccent;
+  Color? _customAIPanel;
+
+  // 自訂背景圖片路徑
+  String? _customBackgroundImage;
+  String? _customSidebarImage;
+  String? _customToolbarImage;
+  String? _customDialogImage;
+  String? _customAIPanelImage;  // AI 對話框背景圖片
+  double _customBackgroundOpacity = 0.3;  // 背景圖片透明度
+
+  // 主題編輯中高亮的部件 (用於視覺預覽)
+  String? _highlightedComponent;
 
   // 主題配色定義 - 優化對比度，特別是綠色（資料夾）
   static final Map<String, TerminalTheme> _themes = {
@@ -611,27 +641,65 @@ class _TerminalScreenState extends State<TerminalScreen> {
   };
 
   // ==================== 全局主題顏色 ====================
-  // 從當前終端主題派生 UI 顏色
+  // 從當前終端主題派生 UI 顏色，支援自訂覆蓋
 
   TerminalTheme get _currentThemeData => _themes[_currentTheme] ?? _themes['Dracula']!;
 
+  // 返回用於終端機的主題 (有背景圖時背景變透明)
+  TerminalTheme get _terminalThemeWithBgImage {
+    final baseTheme = _currentThemeData;
+    if (customBackgroundImage == null) return baseTheme;
+    // 有背景圖時，終端背景變透明
+    return TerminalTheme(
+      cursor: baseTheme.cursor,
+      selection: baseTheme.selection,
+      foreground: baseTheme.foreground,
+      background: Colors.transparent,  // 完全透明，讓背景圖片完全顯示
+      black: baseTheme.black,
+      red: baseTheme.red,
+      green: baseTheme.green,
+      yellow: baseTheme.yellow,
+      blue: baseTheme.blue,
+      magenta: baseTheme.magenta,
+      cyan: baseTheme.cyan,
+      white: baseTheme.white,
+      brightBlack: baseTheme.brightBlack,
+      brightRed: baseTheme.brightRed,
+      brightGreen: baseTheme.brightGreen,
+      brightYellow: baseTheme.brightYellow,
+      brightBlue: baseTheme.brightBlue,
+      brightMagenta: baseTheme.brightMagenta,
+      brightCyan: baseTheme.brightCyan,
+      brightWhite: baseTheme.brightWhite,
+      searchHitBackground: baseTheme.searchHitBackground,
+      searchHitBackgroundCurrent: baseTheme.searchHitBackgroundCurrent,
+      searchHitForeground: baseTheme.searchHitForeground,
+    );
+  }
+
   // 背景顏色系列
-  Color get themeBackground => _currentThemeData.background;
-  Color get themeSurface => Color.lerp(_currentThemeData.background, _currentThemeData.black, 0.5) ?? _currentThemeData.background;
+  Color get themeBackground => _useCustomTheme && _customBackground != null
+      ? _customBackground!
+      : _currentThemeData.background;
+  Color get themeSurface => Color.lerp(themeBackground, _currentThemeData.black, 0.5) ?? themeBackground;
   Color get themeSurfaceVariant => _currentThemeData.black;
-  Color get themeCardBackground => Color.lerp(_currentThemeData.background, Colors.white, 0.05) ?? _currentThemeData.background;
+  Color get themeCardBackground => Color.lerp(themeBackground, Colors.white, 0.05) ?? themeBackground;
 
   // 前景顏色系列
-  Color get themeForeground => _currentThemeData.foreground;
-  Color get themeTextPrimary => _currentThemeData.foreground;
+  Color get themeForeground => _useCustomTheme && _customForeground != null
+      ? _customForeground!
+      : _currentThemeData.foreground;
+  Color get themeTextPrimary => themeForeground;
   Color get themeTextSecondary => _currentThemeData.brightBlack;
-  Color get themeTextMuted => Color.lerp(_currentThemeData.brightBlack, _currentThemeData.background, 0.3) ?? _currentThemeData.brightBlack;
+  Color get themeTextMuted => Color.lerp(_currentThemeData.brightBlack, themeBackground, 0.3) ?? _currentThemeData.brightBlack;
 
   // 強調色
   Color get themePrimary => _currentThemeData.blue;
   Color get themePrimaryVariant => _currentThemeData.brightBlue;
   Color get themeSecondary => _currentThemeData.cyan;
-  Color get themeAccent => _currentThemeData.magenta;
+  Color get themeAccent => _useCustomTheme && _customAccent != null
+      ? _customAccent!
+      : _currentThemeData.magenta;
 
   // 語義色
   Color get themeSuccess => _currentThemeData.green;
@@ -640,12 +708,46 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Color get themeInfo => _currentThemeData.cyan;
 
   // 邊框和分隔線
-  Color get themeBorder => Color.lerp(_currentThemeData.brightBlack, _currentThemeData.background, 0.5) ?? _currentThemeData.brightBlack;
-  Color get themeDivider => Color.lerp(_currentThemeData.brightBlack, _currentThemeData.background, 0.7) ?? _currentThemeData.brightBlack;
+  Color get themeBorder => _useCustomTheme && _customBorder != null
+      ? _customBorder!
+      : (Color.lerp(_currentThemeData.brightBlack, themeBackground, 0.5) ?? _currentThemeData.brightBlack);
+  Color get themeDivider => Color.lerp(_currentThemeData.brightBlack, themeBackground, 0.7) ?? _currentThemeData.brightBlack;
 
   // 懸停和選中狀態
   Color get themeHover => _currentThemeData.selection;
-  Color get themeSelected => Color.lerp(_currentThemeData.blue, _currentThemeData.background, 0.7) ?? _currentThemeData.blue;
+  Color get themeSelected => Color.lerp(_currentThemeData.blue, themeBackground, 0.7) ?? _currentThemeData.blue;
+
+  // UI 元件顏色 (側邊欄、對話框等) - 支援自訂覆蓋
+  Color get themeSidebar => _useCustomTheme && _customSidebar != null
+      ? _customSidebar!
+      : (Color.lerp(themeBackground, _currentThemeData.black, 0.3) ?? themeBackground);
+  Color get themeToolbar => _useCustomTheme && _customToolbar != null
+      ? _customToolbar!
+      : themeSidebar;
+  Color get themeMenuBar => _useCustomTheme && _customMenuBar != null
+      ? _customMenuBar!
+      : themeDialogHeader;
+  Color get themeDialog => _useCustomTheme && _customDialog != null
+      ? _customDialog!
+      : (Color.lerp(themeBackground, _currentThemeData.black, 0.2) ?? themeBackground);
+  Color get themeDialogHeader => Color.lerp(themeBackground, _currentThemeData.black, 0.4) ?? themeBackground;
+  Color get themeCard => Color.lerp(themeBackground, Colors.white, 0.03) ?? themeBackground;
+  Color get themeInput => _useCustomTheme && _customInput != null
+      ? _customInput!
+      : (Color.lerp(themeBackground, _currentThemeData.black, 0.5) ?? themeBackground);
+
+  // AI 面板顏色
+  Color get themeAIPanel => _useCustomTheme && _customAIPanel != null
+      ? _customAIPanel!
+      : (Color.lerp(themeBackground, _currentThemeData.black, 0.25) ?? themeBackground);
+
+  // 自訂背景圖片 getters (背景圖片獨立於自訂主題開關，只要有設定就使用)
+  String? get customBackgroundImage => _customBackgroundImage;
+  String? get customSidebarImage => _customSidebarImage;
+  String? get customToolbarImage => _customToolbarImage;
+  String? get customDialogImage => _customDialogImage;
+  String? get customAIPanelImage => _customAIPanelImage;
+  double get customBackgroundOpacity => _customBackgroundOpacity;
 
   // 根據語言顯示可用字型
   List<String> _getAvailableFonts() {
@@ -688,6 +790,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
   final _aiService = AIService();
   bool _aiProcessing = false;
   List<AIMessage> _aiMessages = [];
+  // 可用模型列表 (從後台 API 動態獲取)
+  List<String> _availableAIModels = ['llama3.2'];  // 預設模型
   /// AI Permission Levels: 'none', 'readonly', 'approval', 'full'
   String _aiPermissionLevel = 'approval';  // 預設需要確認，安全模式
   // Token 用量追蹤
@@ -732,6 +836,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // AI Token 使用量追蹤
   int _sessionTokensUsed = 0;
+
+  // Git 憑證管理 - 本地加密儲存，不上傳伺服器，AI 無權存取
+  List<GitToken> _gitTokens = [];
+  List<GitRepo> _gitRepos = [];
+  static const String _gitEncryptionKey = 'TiprowGitSecure2024!@#'; // 本地加密金鑰
 
   // 常用 Linux 指令列表
   static const List<Map<String, String>> _linuxCommands = [
@@ -1004,22 +1113,96 @@ class _TerminalScreenState extends State<TerminalScreen> {
     {'cmd': 'lsof -i', 'desc': '列出網路連線'},
     {'cmd': 'pstree', 'desc': '以樹狀顯示程序'},
 
-    // Git
+    // Git 基本操作
     {'cmd': 'git init', 'desc': '初始化 Git 儲存庫'},
     {'cmd': 'git clone', 'desc': '複製儲存庫'},
     {'cmd': 'git status', 'desc': '查看狀態'},
     {'cmd': 'git add', 'desc': '加入暫存區'},
     {'cmd': 'git add .', 'desc': '加入所有變更'},
+    {'cmd': 'git add -A', 'desc': '加入所有變更（含刪除）'},
+    {'cmd': 'git add -p', 'desc': '互動式加入變更'},
     {'cmd': 'git commit -m', 'desc': '提交變更'},
+    {'cmd': 'git commit -am', 'desc': '加入並提交所有追蹤的檔案'},
+    {'cmd': 'git commit --amend', 'desc': '修改最後一次提交'},
     {'cmd': 'git push', 'desc': '推送到遠端'},
+    {'cmd': 'git push -u origin', 'desc': '推送並設定上游分支'},
+    {'cmd': 'git push --force', 'desc': '強制推送（謹慎使用）'},
+    {'cmd': 'git push --tags', 'desc': '推送所有標籤'},
     {'cmd': 'git pull', 'desc': '從遠端拉取'},
-    {'cmd': 'git branch', 'desc': '列出分支'},
+    {'cmd': 'git pull --rebase', 'desc': '拉取並變基'},
+    {'cmd': 'git fetch', 'desc': '取得遠端更新'},
+    {'cmd': 'git fetch --all', 'desc': '取得所有遠端更新'},
+    {'cmd': 'git fetch --prune', 'desc': '取得更新並清理已刪除的遠端分支'},
+
+    // Git 分支操作
+    {'cmd': 'git branch', 'desc': '列出本地分支'},
+    {'cmd': 'git branch -a', 'desc': '列出所有分支（含遠端）'},
+    {'cmd': 'git branch -d', 'desc': '刪除分支'},
+    {'cmd': 'git branch -D', 'desc': '強制刪除分支'},
+    {'cmd': 'git branch -m', 'desc': '重新命名分支'},
     {'cmd': 'git checkout', 'desc': '切換分支'},
+    {'cmd': 'git checkout -b', 'desc': '建立並切換到新分支'},
+    {'cmd': 'git switch', 'desc': '切換分支（新語法）'},
+    {'cmd': 'git switch -c', 'desc': '建立並切換到新分支（新語法）'},
     {'cmd': 'git merge', 'desc': '合併分支'},
+    {'cmd': 'git merge --no-ff', 'desc': '合併分支（保留合併記錄）'},
+    {'cmd': 'git rebase', 'desc': '變基'},
+    {'cmd': 'git rebase -i', 'desc': '互動式變基'},
+    {'cmd': 'git cherry-pick', 'desc': '挑選特定提交'},
+
+    // Git 歷史與差異
     {'cmd': 'git log', 'desc': '查看提交歷史'},
-    {'cmd': 'git diff', 'desc': '查看差異'},
+    {'cmd': 'git log --oneline', 'desc': '簡潔模式查看歷史'},
+    {'cmd': 'git log --graph', 'desc': '圖形化查看歷史'},
+    {'cmd': 'git log -p', 'desc': '查看歷史及變更內容'},
+    {'cmd': 'git log --author', 'desc': '依作者篩選歷史'},
+    {'cmd': 'git diff', 'desc': '查看未暫存的差異'},
+    {'cmd': 'git diff --staged', 'desc': '查看已暫存的差異'},
+    {'cmd': 'git diff HEAD', 'desc': '查看所有變更'},
+    {'cmd': 'git show', 'desc': '顯示提交詳情'},
+    {'cmd': 'git blame', 'desc': '查看每行的修改者'},
+    {'cmd': 'git reflog', 'desc': '查看參考日誌'},
+
+    // Git 暫存與重置
     {'cmd': 'git stash', 'desc': '暫存變更'},
+    {'cmd': 'git stash pop', 'desc': '還原暫存變更'},
+    {'cmd': 'git stash list', 'desc': '列出所有暫存'},
+    {'cmd': 'git stash drop', 'desc': '刪除暫存'},
+    {'cmd': 'git stash clear', 'desc': '清除所有暫存'},
     {'cmd': 'git reset', 'desc': '重置變更'},
+    {'cmd': 'git reset --soft HEAD~1', 'desc': '撤銷最後提交（保留變更）'},
+    {'cmd': 'git reset --hard HEAD~1', 'desc': '撤銷最後提交（捨棄變更）'},
+    {'cmd': 'git reset HEAD', 'desc': '取消暫存'},
+    {'cmd': 'git restore', 'desc': '還原檔案（新語法）'},
+    {'cmd': 'git restore --staged', 'desc': '取消暫存（新語法）'},
+    {'cmd': 'git revert', 'desc': '還原特定提交'},
+    {'cmd': 'git clean -fd', 'desc': '刪除未追蹤的檔案'},
+
+    // Git 遠端操作
+    {'cmd': 'git remote', 'desc': '列出遠端'},
+    {'cmd': 'git remote -v', 'desc': '列出遠端詳情'},
+    {'cmd': 'git remote add', 'desc': '新增遠端'},
+    {'cmd': 'git remote remove', 'desc': '刪除遠端'},
+    {'cmd': 'git remote set-url', 'desc': '修改遠端 URL'},
+    {'cmd': 'git remote rename', 'desc': '重新命名遠端'},
+
+    // Git 標籤
+    {'cmd': 'git tag', 'desc': '列出標籤'},
+    {'cmd': 'git tag -a', 'desc': '建立註解標籤'},
+    {'cmd': 'git tag -d', 'desc': '刪除標籤'},
+    {'cmd': 'git push origin --delete', 'desc': '刪除遠端標籤/分支'},
+
+    // Git 設定
+    {'cmd': 'git config --list', 'desc': '列出設定'},
+    {'cmd': 'git config user.name', 'desc': '設定使用者名稱'},
+    {'cmd': 'git config user.email', 'desc': '設定使用者信箱'},
+    {'cmd': 'git config --global', 'desc': '全域設定'},
+
+    // Git 子模組
+    {'cmd': 'git submodule add', 'desc': '新增子模組'},
+    {'cmd': 'git submodule update', 'desc': '更新子模組'},
+    {'cmd': 'git submodule init', 'desc': '初始化子模組'},
+    {'cmd': 'git submodule foreach', 'desc': '在每個子模組執行指令'},
 
     // Docker
     {'cmd': 'docker ps', 'desc': '列出容器'},
@@ -1933,6 +2116,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _loadLanguage();
     _loadSettings();
     _loadShortcuts();
+    _loadGitCredentials();  // 載入 Git 憑證
     _checkTrialReminder();
     _checkForUpdates();
     // 重要：先初始化 AI 和 SyncService token，再載入連線
@@ -2088,6 +2272,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _checkForUpdates();  // 檢查更新
         return true;
       }
+      if (key == LogicalKeyboardKey.keyG) {
+        _showGitCloneHelper();  // Git Clone 助手
+        return true;
+      }
     }
 
     // === Alt 單獨組合鍵 ===
@@ -2136,6 +2324,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
       if (key == LogicalKeyboardKey.keyS) {
         _takeScreenshot();  // Screenshot
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyJ) {
+        _showGitCredentialManager();  // Git 憑證管理
         return true;
       }
       if (key == LogicalKeyboardKey.keyX) {
@@ -2463,6 +2655,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
       case 'fullscreen':
         _toggleFullscreen();
         break;
+      case 'open_ai':
+        // 切換 AI 對話框顯示狀態
+        if (_terminalTabs.isNotEmpty) {
+          setState(() {
+            _terminalTabs[_activeTerminalTabIndex].showAIMode = !_terminalTabs[_activeTerminalTabIndex].showAIMode;
+          });
+        }
+        break;
     }
   }
 
@@ -2475,7 +2675,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
       SyncService().setAuthToken(token); // 確保 SyncService 也有 token
     }
     await _aiService.initialize();
-    print('[AI Init] isAvailable=${_aiService.isAvailable}, hasPermission=${_aiService.hasPermission}, tier=${_aiService.tier}, model=${_aiService.modelName}');
+    // 獲取用戶可用的 AI 模型列表
+    final models = await _aiService.getAvailableModels();
+    if (models.isNotEmpty) {
+      _availableAIModels = models;
+    }
+    print('[AI Init] isAvailable=${_aiService.isAvailable}, hasPermission=${_aiService.hasPermission}, tier=${_aiService.tier}, model=${_aiService.modelName}, availableModels=$_availableAIModels');
     await _loadRemoteConnections();
     setState(() {}); // Refresh UI after AI status is checked
   }
@@ -2537,9 +2742,50 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _screenshotSavePath = prefs.getString('screenshot_path') ?? '';
       _aiPermissionLevel = savedPermissionLevel ?? 'full';
       _tokenUsage = loadedTokenUsage;
+
+      // 載入自訂主題設定
+      _useCustomTheme = prefs.getBool('use_custom_theme') ?? false;
+      final bgColor = prefs.getInt('custom_background');
+      final fgColor = prefs.getInt('custom_foreground');
+      final sidebarColor = prefs.getInt('custom_sidebar');
+      final toolbarColor = prefs.getInt('custom_toolbar');
+      final menuBarColor = prefs.getInt('custom_menubar');
+      final dialogColor = prefs.getInt('custom_dialog');
+      final inputColor = prefs.getInt('custom_input');
+      final borderColor = prefs.getInt('custom_border');
+      final accentColor = prefs.getInt('custom_accent');
+      final aipanelColor = prefs.getInt('custom_aipanel');
+      if (bgColor != null) _customBackground = Color(bgColor);
+      if (fgColor != null) _customForeground = Color(fgColor);
+      if (sidebarColor != null) _customSidebar = Color(sidebarColor);
+      if (toolbarColor != null) _customToolbar = Color(toolbarColor);
+      if (menuBarColor != null) _customMenuBar = Color(menuBarColor);
+      if (dialogColor != null) _customDialog = Color(dialogColor);
+      if (inputColor != null) _customInput = Color(inputColor);
+      if (borderColor != null) _customBorder = Color(borderColor);
+      if (accentColor != null) _customAccent = Color(accentColor);
+      if (aipanelColor != null) _customAIPanel = Color(aipanelColor);
+
+      // 載入背景圖片
+      final loadedBgImage = prefs.getString('custom_bg_image');
+      final loadedSidebarImage = prefs.getString('custom_sidebar_image');
+      final loadedAIPanelImage = prefs.getString('custom_aipanel_image');
+      _customBackgroundImage = (loadedBgImage != null && loadedBgImage.isNotEmpty) ? loadedBgImage : null;
+      _customSidebarImage = (loadedSidebarImage != null && loadedSidebarImage.isNotEmpty) ? loadedSidebarImage : null;
+      _customAIPanelImage = (loadedAIPanelImage != null && loadedAIPanelImage.isNotEmpty) ? loadedAIPanelImage : null;
+      _customBackgroundOpacity = prefs.getDouble('custom_bg_opacity') ?? 0.3;
+
+      debugPrint('[Settings] Loaded custom_bg_image: $_customBackgroundImage');
+      debugPrint('[Settings] Loaded custom_sidebar_image: $_customSidebarImage');
+      debugPrint('[Settings] Loaded custom_aipanel_image: $_customAIPanelImage');
+
       debugPrint('[Settings] Applied AI permission level: $_aiPermissionLevel');
       debugPrint('[Settings] Token usage: input=${_tokenUsage.inputTokensUsed}, output=${_tokenUsage.outputTokensUsed}');
+      debugPrint('[Settings] Custom theme: $_useCustomTheme');
     });
+
+    // 載入 Git 助手視窗大小
+    await _loadGitHelperSize();
 
     // 嘗試從後端載入設定 (雲端同步)
     await _loadSettingsFromBackend();
@@ -3532,6 +3778,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 ),
               ),
             ),
+
+          // Git 助手浮動視窗 (Alt+Shift+G 開啟)
+          _buildGitHelperOverlay(),
         ],
       ),
     ),
@@ -4591,7 +4840,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   autofocus: true,
                   readOnly: false,
                   hardwareKeyboardOnly: false,
-                  theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                  theme: _terminalThemeWithBgImage,
+                  backgroundOpacity: customBackgroundImage != null ? 0 : 1,  // 有背景圖時設為透明
                   textStyle: TerminalStyle(
                     fontFamily: _currentFont,
                     fontSize: _fontSize,
@@ -4626,6 +4876,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
 
     // 浮動視窗模式 - 終端機全螢幕，AI 面板另開 overlay
+    final isAIPanelHighlighted = _highlightedComponent == 'aipanel';
     if (_aiPanelPosition == 'window') {
       return Stack(
         children: [
@@ -4636,51 +4887,63 @@ class _TerminalScreenState extends State<TerminalScreen> {
             bottom: 20,
             width: _aiPanelWidth,
             height: _aiPanelHeight + 100,
-            child: Material(
-              elevation: 8,
-              borderRadius: BorderRadius.circular(12),
-              color: const Color(0xFF1E1E2E),
-              child: Column(
-                children: [
-                  // 標題列 (可拖動調整位置)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade800,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(12),
-                        topRight: Radius.circular(12),
+            child: Container(
+              decoration: BoxDecoration(
+                color: themeAIPanel,
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [BoxShadow(color: Colors.black45, blurRadius: 8, offset: const Offset(0, 4))],
+                image: customAIPanelImage != null
+                    ? DecorationImage(
+                        image: FileImage(File(customAIPanelImage!)),
+                        fit: BoxFit.cover,
+                        opacity: customBackgroundOpacity,
+                      )
+                    : null,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Column(
+                  children: [
+                    // 標題列 (可拖動調整位置)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: customAIPanelImage != null ? themeAIPanel.withOpacity(0.7) : themeAIPanel,
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(12),
+                          topRight: Radius.circular(12),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.smart_toy, size: 16, color: Colors.blue.shade400),
+                          const SizedBox(width: 8),
+                          Text('AI 助手', style: TextStyle(color: themeForeground, fontSize: 13)),
+                          const Spacer(),
+                          // 位置切換按鈕
+                          IconButton(
+                            icon: Icon(Icons.swap_horiz, size: 16, color: themeForeground.withOpacity(0.7)),
+                            onPressed: _cycleAIPanelPosition,
+                            tooltip: '切換位置: ${_getAIPanelPositionLabel()}',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.close, size: 16, color: themeForeground.withOpacity(0.7)),
+                            onPressed: () {
+                              setState(() {
+                                _terminalTabs[_activeTerminalTabIndex].showAIMode = false;
+                              });
+                            },
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                          ),
+                        ],
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.smart_toy, size: 16, color: Colors.blue.shade400),
-                        const SizedBox(width: 8),
-                        const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
-                        const Spacer(),
-                        // 位置切換按鈕
-                        IconButton(
-                          icon: const Icon(Icons.swap_horiz, size: 16, color: Colors.white70),
-                          onPressed: _cycleAIPanelPosition,
-                          tooltip: '切換位置: ${_getAIPanelPositionLabel()}',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close, size: 16, color: Colors.white70),
-                          onPressed: () {
-                            setState(() {
-                              _terminalTabs[_activeTerminalTabIndex].showAIMode = false;
-                            });
-                          },
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(child: _buildCLIStyleAIBar()),
-                ],
+                    Expanded(child: _buildCLIStyleAIBar()),
+                  ],
+                ),
               ),
             ),
           ),
@@ -4688,17 +4951,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
 
+    // AI 面板背景裝飾 (支援背景圖片)
+    BoxDecoration aiPanelDecoration() => BoxDecoration(
+      color: themeAIPanel,
+      borderRadius: BorderRadius.circular(4),
+      border: Border.all(color: isAIPanelHighlighted ? Colors.white : Colors.transparent, width: isAIPanelHighlighted ? 3 : 0),
+      image: customAIPanelImage != null
+          ? DecorationImage(
+              image: FileImage(File(customAIPanelImage!)),
+              fit: BoxFit.cover,
+              opacity: customBackgroundOpacity,
+            )
+          : null,
+    );
+
     // 上下分割模式 (像 VSCode 的 panel)
     if (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') {
       final aiPanel = Container(
         height: _aiPanelHeight,
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E1E2E),
-          border: Border(
-            top: _aiPanelPosition == 'bottom' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
-            bottom: _aiPanelPosition == 'top' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
-          ),
-        ),
+        decoration: aiPanelDecoration(),
         child: _buildFullAIPanel(isHorizontal: true),
       );
 
@@ -4713,13 +4984,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') {
       final aiPanel = Container(
         width: _aiPanelWidth,
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E1E2E),
-          border: Border(
-            left: _aiPanelPosition == 'right' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
-            right: _aiPanelPosition == 'left' ? BorderSide(color: Colors.blue.shade700, width: 2) : BorderSide.none,
-          ),
-        ),
+        decoration: aiPanelDecoration(),
         child: _buildFullAIPanel(isHorizontal: false),
       );
 
@@ -4785,11 +5050,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
     // 標題列 - 根據水平/垂直模式調整顯示
     final isCompactMode = !isHorizontal; // 左右模式使用精簡版
 
+    // 如果有 AI 面板背景圖，標題列變半透明
+    final hasAIPanelBgImage = customAIPanelImage != null;
     Widget headerBar = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.grey.shade900,
-        border: Border(bottom: BorderSide(color: Colors.grey.shade800)),
+        color: hasAIPanelBgImage ? themeAIPanel.withOpacity(0.7) : themeAIPanel,
+        border: Border(bottom: BorderSide(color: themeBorder)),
       ),
       child: Row(
         children: [
@@ -4822,13 +5089,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 _aiService.setModel(model);
                 setState(() {});
               },
-              itemBuilder: (context) => [
-                PopupMenuItem(value: 'claude-3-5-sonnet-20241022', child: Text('Claude 3.5 Sonnet', style: TextStyle(fontSize: 15))),
-                PopupMenuItem(value: 'claude-3-opus-20240229', child: Text('Claude 3 Opus', style: TextStyle(fontSize: 15))),
-                PopupMenuItem(value: 'gpt-4o', child: Text('GPT-4o', style: TextStyle(fontSize: 15))),
-                PopupMenuItem(value: 'gpt-4o-mini', child: Text('GPT-4o Mini', style: TextStyle(fontSize: 15))),
-                PopupMenuItem(value: 'llama3.2', child: Text('Llama 3.2', style: TextStyle(fontSize: 15))),
-              ],
+              itemBuilder: (context) => _availableAIModels.map((model) {
+                // 模型名稱對應的友好顯示名稱
+                String displayName = model;
+                if (model.contains('claude-3-5-sonnet')) displayName = 'Claude 3.5 Sonnet';
+                else if (model.contains('claude-3-opus')) displayName = 'Claude 3 Opus';
+                else if (model == 'gpt-4o') displayName = 'GPT-4o';
+                else if (model == 'gpt-4o-mini') displayName = 'GPT-4o Mini';
+                else if (model == 'gpt-4') displayName = 'GPT-4';
+                else if (model == 'gpt-3.5-turbo') displayName = 'GPT-3.5 Turbo';
+                else if (model.contains('llama')) displayName = 'Llama ${model.split('llama').last}';
+                return PopupMenuItem<String>(
+                  value: model,
+                  child: Text(displayName, style: const TextStyle(fontSize: 15)),
+                );
+              }).toList(),
             ),
           ),
           if (currentTab.aiProcessing) ...[
@@ -4925,11 +5200,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.chat_bubble_outline, size: 40, color: Colors.grey.shade700),
+                  Icon(Icons.chat_bubble_outline, size: 40, color: themeForeground.withOpacity(0.3)),
                   const SizedBox(height: 12),
-                  Text('輸入指令開始對話', style: TextStyle(color: Colors.grey.shade500, fontSize: 13)),
+                  Text('輸入指令開始對話', style: TextStyle(color: themeForeground.withOpacity(0.5), fontSize: 13)),
                   const SizedBox(height: 4),
-                  Text('例如: 列出目前目錄的檔案', style: TextStyle(color: Colors.grey.shade600, fontSize: 11)),
+                  Text('例如: 列出目前目錄的檔案', style: TextStyle(color: themeForeground.withOpacity(0.4), fontSize: 11)),
                 ],
               ),
             )
@@ -4950,8 +5225,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     Widget inputArea = Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Colors.grey.shade900.withOpacity(0.5),
-        border: Border(top: BorderSide(color: Colors.grey.shade800)),
+        color: hasAIPanelBgImage ? themeAIPanel.withOpacity(0.7) : themeAIPanel,
+        border: Border(top: BorderSide(color: themeBorder)),
       ),
       child: Row(
         children: [
@@ -4968,15 +5243,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: TextField(
                 controller: currentTab.aiInputController,
                 focusNode: currentTab.aiInputFocusNode,
-                style: const TextStyle(color: Colors.white, fontSize: 13),
+                style: TextStyle(color: themeForeground, fontSize: 13),
                 maxLines: 3,
                 minLines: 1,
                 textInputAction: TextInputAction.send,
                 decoration: InputDecoration(
                   hintText: '輸入指令給 AI... (Enter 發送, Shift+Enter 換行)',
-                  hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                  hintStyle: TextStyle(color: themeForeground.withOpacity(0.4), fontSize: 12),
                   filled: true,
-                  fillColor: Colors.black.withOpacity(0.4),
+                  fillColor: themeInput.withOpacity(hasAIPanelBgImage ? 0.5 : 1.0),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(8),
                     borderSide: BorderSide.none,
@@ -5008,13 +5283,29 @@ class _TerminalScreenState extends State<TerminalScreen> {
       ),
     );
 
-    return Column(
+    // 如果有背景圖片，將整個面板包裹在帶背景圖的容器中
+    Widget content = Column(
       children: [
         headerBar,
         messageArea,
         inputArea,
       ],
     );
+
+    if (hasAIPanelBgImage) {
+      return Container(
+        decoration: BoxDecoration(
+          image: DecorationImage(
+            image: FileImage(File(customAIPanelImage!)),
+            fit: BoxFit.cover,
+            opacity: customBackgroundOpacity,
+          ),
+        ),
+        child: content,
+      );
+    }
+
+    return content;
   }
 
   // 垂直佈局的 AI 面板 (用於左右模式) - 保留向下兼容
@@ -5027,12 +5318,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (_terminalTabs.isEmpty) return const SizedBox();
     final currentTab = _terminalTabs[_activeTerminalTabIndex];
 
+    // 如果有 AI 面板背景圖，使用半透明背景
+    final hasAIPanelBgImage = customAIPanelImage != null;
+    final panelBgColor = hasAIPanelBgImage ? themeAIPanel.withOpacity(0.7) : themeAIPanel;
+
     // 如果有待確認的指令，顯示確認執行介面
     if (currentTab.pendingCommand != null) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: const Color(0xFF1E1E2E),
+          color: panelBgColor,
           border: Border(top: BorderSide(color: Colors.green.shade700, width: 2)),
         ),
         child: Row(
@@ -5128,7 +5423,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E2E),
+        color: hasAIPanelBgImage ? Colors.transparent : panelBgColor,
         border: panelBorder,
       ),
       child: Row(
@@ -5548,7 +5843,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // Agent 循環 - 直接輸出到終端
   Future<void> _runAgentLoopTerminal(TerminalTab tab, String task) async {
     int stepCount = 0;
+    int consecutiveThinkCount = 0;  // 追蹤連續思考次數
     const maxSteps = 50;  // 增加步數上限，讓複雜任務能完成
+    const maxConsecutiveThink = 5;  // 最多連續思考 5 次
 
     while (stepCount < maxSteps && tab.aiProcessing) {
       stepCount++;
@@ -5674,10 +5971,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
             tab.pendingCommand = command;
             // 確保 AI 面板可見 (CLI 風格的 AI Bar)
             tab.showAIMode = true;
+            // 在對話窗口顯示等待確認的指令
+            tab.aiMessages.add(AIMessage(
+              isUser: false,
+              content: result.message ?? '需要確認執行此指令',
+              command: command,
+              agentTool: 'execute',
+              agentStep: isDangerous ? '⚠️ 此指令可能有風險，需要確認' : '等待確認...',
+              isExecuting: false,
+            ));
           });
-
-          // 不再寫入終端，只在 AI 面板顯示確認 UI
-          // （避免與 SSH 輸出混在一起）
+          _scrollAIToBottom(tab);
 
           // 暫停 Agent 循環，等待用戶確認
           return;
@@ -5686,13 +5990,36 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 完整權限模式：自動執行非危險指令
         setState(() {
           tab.currentAgentStep = result.step ?? '執行中...';
+          // 在對話窗口顯示正在執行的指令
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: result.message ?? '執行指令',
+            command: command,
+            agentTool: 'execute',
+            agentStep: result.step,
+            isExecuting: true,
+          ));
         });
+        _scrollAIToBottom(tab);
 
         // 記錄執行指令
         await _saveAILog(type: 'execute', content: result.message ?? '執行指令', command: command);
 
         // 執行指令（shell 會 echo 命令本身）
         final output = await _executeAndCaptureOutput(tab, command);
+
+        // 更新訊息狀態為已完成
+        setState(() {
+          if (tab.aiMessages.isNotEmpty) {
+            final lastMsg = tab.aiMessages.last;
+            if (lastMsg.agentTool == 'execute' && lastMsg.isExecuting) {
+              tab.aiMessages[tab.aiMessages.length - 1] = lastMsg.copyWith(
+                isExecuting: false,
+                commandOutput: output.length > 500 ? '${output.substring(0, 500)}...' : output,
+              );
+            }
+          }
+        });
 
         tab.agentHistory.add({
           'type': 'command',
@@ -5708,13 +6035,48 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 記錄執行結果
         await _saveAILog(type: 'result', content: '指令執行完成', command: command, result: output);
 
+        // 成功執行指令後重置連續思考計數
+        consecutiveThinkCount = 0;
+
         await Future.delayed(const Duration(milliseconds: 300));
 
       } else if (result.tool == 'think') {
-        // 更新 AI 狀態顯示
+        consecutiveThinkCount++;
+
+        // 檢查是否連續思考太多次（卡住）
+        if (consecutiveThinkCount >= maxConsecutiveThink) {
+          debugPrint('[AI Agent] 連續思考 $consecutiveThinkCount 次，可能卡住');
+          setState(() {
+            tab.currentAgentStep = 'AI 思考中斷';
+            tab.aiProcessing = false;
+            tab.aiMessages.add(AIMessage(
+              isUser: false,
+              content: 'AI 思考時間過長，已自動停止。請嘗試更明確的描述或重新提問。',
+              agentTool: 'error',
+            ));
+          });
+          _scrollAIToBottom(tab);
+          _showAICompletionNotification(
+            success: false,
+            message: 'AI 思考中斷',
+            details: '連續思考超過 $maxConsecutiveThink 次，可能遇到困難',
+          );
+          return;
+        }
+
+        // 更新 AI 狀態顯示，並在對話窗口顯示思考內容
         setState(() {
           tab.currentAgentStep = result.message ?? '思考中...';
+          // 在對話窗口顯示 AI 思考內容
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: result.message ?? '思考中...',
+            agentTool: 'think',
+            agentStep: result.step,
+          ));
         });
+        _scrollAIToBottom(tab);
+
         tab.agentHistory.add({
           'type': 'think',
           'message': result.message,
@@ -5728,8 +6090,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
         setState(() {
           tab.currentAgentStep = '✓ $doneMessage';
           tab.aiProcessing = false;
-          // 將 AI 回應加入對話框
-          tab.aiMessages.add(AIMessage(isUser: false, content: '✓ $doneMessage'));
+          // 將完成訊息加入對話框（使用 agentTool: 'done' 顯示專用樣式）
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: doneMessage,
+            agentTool: 'done',
+            agentStep: result.step,
+          ));
         });
         _scrollAIToBottom(tab);
 
@@ -5942,9 +6309,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Widget _buildMenuBar() {
+    final isHighlighted = _highlightedComponent == 'menubar';
+    // 如果有主背景圖，讓選單欄半透明
+    final menuBarColor = customBackgroundImage != null
+        ? themeMenuBar.withOpacity(0.9)
+        : themeMenuBar;
     return Container(
       height: 32,
-      color: const Color(0xFF2A2A3E),
+      decoration: BoxDecoration(
+        color: menuBarColor,
+        border: isHighlighted ? Border.all(color: Colors.white, width: 3) : null,
+      ),
       child: Row(
         children: [
           // Toggle Sidebar
@@ -6014,6 +6389,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
             // 資料庫
             _MenuItem(t('database_editor'), Icons.table_view, () => _openDatabaseEditor(), shortcut: 'Alt+Shift+D'),
             _MenuItem(t('new_database'), Icons.add_chart, () => _showNewDatabaseDialog(), shortcut: 'Alt+Shift+B'),
+            _MenuDivider(),
+            // Git 憑證管理
+            _MenuItem('Git 憑證管理', Icons.key, () => _showGitCredentialManager(), shortcut: 'Alt+J'),
+            _MenuItem('Git 助手', Icons.terminal, () => _showGitCloneHelper(), shortcut: 'Alt+Shift+G'),
             _MenuDivider(),
             // AI 設定
             _MenuItem(t('model_permissions'), Icons.admin_panel_settings, () => _showAISettings(), shortcut: 'Alt+Shift+M'),
@@ -6256,9 +6635,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Widget _buildToolbar() {
+    final isHighlighted = _highlightedComponent == 'toolbar';
+    // 如果有主背景圖，讓工具欄半透明
+    final toolbarColor = customBackgroundImage != null
+        ? themeToolbar.withOpacity(0.85)
+        : themeToolbar;
     return Container(
       height: 40,
-      color: const Color(0xFF252535),
+      decoration: BoxDecoration(
+        color: toolbarColor,
+        border: isHighlighted ? Border.all(color: Colors.white, width: 3) : null,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(
         children: [
@@ -7578,10 +7965,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
     Widget terminalContent = Expanded(
       child: Column(
         children: [
-          // Tab Bar
+          // Tab Bar (有背景圖時變透明)
           Container(
             height: 36,
-            color: themeBackground,
+            color: customBackgroundImage != null ? themeBackground.withOpacity(0.7) : themeBackground,
             child: Row(
               children: [
                 Expanded(
@@ -7667,7 +8054,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       // AI 關閉時，只顯示終端內容
       mainContent = terminalContent;
     } else if (_aiPanelPosition == 'window') {
-      // 浮動視窗模式
+      // 浮動視窗模式 - 可拖曳和調整大小
       mainContent = Stack(
         children: [
           terminalContent,
@@ -7676,38 +8063,98 @@ class _TerminalScreenState extends State<TerminalScreen> {
             top: _floatingWindowY,
             width: _aiPanelWidth,
             height: _aiPanelHeight + 150,
-            child: Material(
-              elevation: 12,
-              borderRadius: BorderRadius.circular(12),
-              color: const Color(0xFF1E1E2E),
-              child: Column(
-                children: [
-                  GestureDetector(
-                    onPanUpdate: (d) => setState(() {
-                      _floatingWindowX = (_floatingWindowX + d.delta.dx).clamp(0.0, MediaQuery.of(context).size.width - _aiPanelWidth);
-                      _floatingWindowY = (_floatingWindowY + d.delta.dy).clamp(0.0, MediaQuery.of(context).size.height - 200);
-                    }),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade800,
-                        borderRadius: const BorderRadius.only(topLeft: Radius.circular(12), topRight: Radius.circular(12)),
+            child: Stack(
+              children: [
+                // 主視窗
+                Material(
+                  elevation: 12,
+                  borderRadius: BorderRadius.circular(12),
+                  color: const Color(0xFF1E1E2E),
+                  child: Column(
+                    children: [
+                      GestureDetector(
+                        onPanUpdate: (d) => setState(() {
+                          _floatingWindowX = (_floatingWindowX + d.delta.dx).clamp(0.0, MediaQuery.of(context).size.width - _aiPanelWidth);
+                          _floatingWindowY = (_floatingWindowY + d.delta.dy).clamp(0.0, MediaQuery.of(context).size.height - 200);
+                        }),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade800,
+                            borderRadius: const BorderRadius.only(topLeft: Radius.circular(12), topRight: Radius.circular(12)),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.drag_indicator, size: 16, color: Colors.grey.shade500),
+                              const SizedBox(width: 8),
+                              const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
+                              const Spacer(),
+                              IconButton(icon: Icon(Icons.swap_horiz, size: 16, color: Colors.grey.shade400), onPressed: _cycleAIPanelPosition, padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
+                              IconButton(icon: const Icon(Icons.close, size: 16, color: Colors.white70), onPressed: () => setState(() => _terminalTabs[_activeTerminalTabIndex].showAIMode = false), padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
+                            ],
+                          ),
+                        ),
                       ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.drag_indicator, size: 16, color: Colors.grey.shade500),
-                          const SizedBox(width: 8),
-                          const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
-                          const Spacer(),
-                          IconButton(icon: Icon(Icons.swap_horiz, size: 16, color: Colors.grey.shade400), onPressed: _cycleAIPanelPosition, padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
-                          IconButton(icon: const Icon(Icons.close, size: 16, color: Colors.white70), onPressed: () => setState(() => _terminalTabs[_activeTerminalTabIndex].showAIMode = false), padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
-                        ],
+                      Expanded(child: ClipRRect(borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(12), bottomRight: Radius.circular(12)), child: _buildFullAIPanel(isHorizontal: false))),
+                    ],
+                  ),
+                ),
+                // 右下角調整大小手柄
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.resizeDownRight,
+                    child: GestureDetector(
+                      onPanUpdate: (d) => setState(() {
+                        _aiPanelWidth = (_aiPanelWidth + d.delta.dx).clamp(_minAiPanelWidth, _maxAiPanelWidth);
+                        _aiPanelHeight = (_aiPanelHeight + d.delta.dy).clamp(_minAiPanelHeight, _maxAiPanelHeight);
+                      }),
+                      onPanEnd: (_) => _saveAIPanelSettings(),
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          borderRadius: const BorderRadius.only(bottomRight: Radius.circular(12)),
+                        ),
+                        child: Icon(Icons.drag_handle, size: 14, color: Colors.grey.shade500),
                       ),
                     ),
                   ),
-                  Expanded(child: ClipRRect(borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(12), bottomRight: Radius.circular(12)), child: _buildFullAIPanel(isHorizontal: false))),
-                ],
-              ),
+                ),
+                // 右邊調整寬度
+                Positioned(
+                  right: 0,
+                  top: 40,
+                  bottom: 20,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.resizeRight,
+                    child: GestureDetector(
+                      onPanUpdate: (d) => setState(() {
+                        _aiPanelWidth = (_aiPanelWidth + d.delta.dx).clamp(_minAiPanelWidth, _maxAiPanelWidth);
+                      }),
+                      onPanEnd: (_) => _saveAIPanelSettings(),
+                      child: Container(width: 8, color: Colors.transparent),
+                    ),
+                  ),
+                ),
+                // 下邊調整高度
+                Positioned(
+                  left: 0,
+                  right: 20,
+                  bottom: 0,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.resizeDown,
+                    child: GestureDetector(
+                      onPanUpdate: (d) => setState(() {
+                        _aiPanelHeight = (_aiPanelHeight + d.delta.dy).clamp(_minAiPanelHeight, _maxAiPanelHeight);
+                      }),
+                      onPanEnd: (_) => _saveAIPanelSettings(),
+                      child: Container(height: 8, color: Colors.transparent),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -7904,8 +8351,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // 純終端機視圖 (不含 AI)
   Widget _buildPureTerminalView() {
+    final isHighlighted = _highlightedComponent == 'background';
+    // 調試輸出
+    debugPrint('[Terminal] Building pure terminal view, customBackgroundImage: $customBackgroundImage');
     return Stack(
       children: [
+        // 終端機背景圖片層
+        if (customBackgroundImage != null)
+          Positioned.fill(
+            child: Container(
+              decoration: BoxDecoration(
+                image: DecorationImage(
+                  image: FileImage(File(customBackgroundImage!)),
+                  fit: BoxFit.cover,
+                  opacity: customBackgroundOpacity,
+                ),
+                border: isHighlighted ? Border.all(color: Colors.white, width: 3) : null,
+              ),
+            ),
+          ),
         Listener(
           onPointerSignal: (event) {
             if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
@@ -7938,7 +8402,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 autofocus: true,
                 readOnly: false,
                 hardwareKeyboardOnly: false,
-                theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                theme: _terminalThemeWithBgImage,
+                backgroundOpacity: customBackgroundImage != null ? 0 : 1,  // 有背景圖時設為透明
                 textStyle: TerminalStyle(fontFamily: _currentFont, fontSize: _fontSize),
                 onSecondaryTapDown: (_, __) => _pasteFromClipboard(),
                 onKeyEvent: _handleTerminalKeyEvent,
@@ -8007,7 +8472,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 autofocus: true,
                 readOnly: false,
                 hardwareKeyboardOnly: false,
-                theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+                theme: _terminalThemeWithBgImage,
+                backgroundOpacity: customBackgroundImage != null ? 0 : 1,  // 有背景圖時設為透明
                 textStyle: TerminalStyle(
                   fontFamily: _currentFont,
                   fontSize: _fontSize,
@@ -8322,7 +8788,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
             autofocus: false,
             readOnly: true, // Windows: 終端機只顯示
             hardwareKeyboardOnly: true,
-            theme: _themes[_currentTheme] ?? _themes['Dracula']!,
+            theme: _terminalThemeWithBgImage,
+            backgroundOpacity: customBackgroundImage != null ? 0 : 1,  // 有背景圖時設為透明
             textStyle: TerminalStyle(
               fontFamily: _currentFont,
               fontSize: _fontSize,
@@ -9929,36 +10396,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       );
     }
 
-    // Agent 思考步驟 - Simple italic text
+    // Agent 思考步驟 - 隱藏不顯示
     if (msg.agentTool == 'think') {
-      return Container(
-        margin: const EdgeInsets.only(bottom: 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '◐ ',
-              style: TextStyle(
-                color: themeTextMuted,
-                fontSize: 12,
-                fontFamily: _currentFont,
-              ),
-            ),
-            Expanded(
-              child: SelectableText(
-                msg.content,
-                style: TextStyle(
-                  color: themeTextMuted,
-                  fontSize: 13,
-                  fontFamily: _currentFont,
-                  fontStyle: FontStyle.italic,
-                  height: 1.4,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
+      return const SizedBox.shrink();
     }
 
     // Agent 完成
@@ -10103,14 +10543,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     // 一般文字回應 - Plain terminal text
     return Container(
-      margin: const EdgeInsets.only(bottom: 4),
+      margin: const EdgeInsets.only(bottom: 2),
       child: SelectableText(
         msg.content,
         style: TextStyle(
           color: themeTextSecondary,
           fontSize: 13,
           fontFamily: _currentFont,
-          height: 1.4,
+          height: 1.2,
         ),
       ),
     );
@@ -11422,10 +11862,32 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Widget _buildSidebar() {
+    // 側邊欄背景裝飾 (支援自訂圖片 + 高亮框)
+    final isHighlighted = _highlightedComponent == 'sidebar';
+    // 如果有主背景圖但沒有側邊欄圖，讓側邊欄半透明以顯示背景
+    final sidebarColor = (customBackgroundImage != null && customSidebarImage == null)
+        ? themeSidebar.withOpacity(0.85)
+        : themeSidebar;
+    BoxDecoration sidebarDecoration() {
+      return BoxDecoration(
+        color: sidebarColor,
+        border: isHighlighted
+            ? Border.all(color: Colors.white, width: 3)
+            : Border(right: BorderSide(color: themeBorder, width: 1)),
+        image: customSidebarImage != null
+            ? DecorationImage(
+                image: FileImage(File(customSidebarImage!)),
+                fit: BoxFit.cover,
+                opacity: customBackgroundOpacity,
+              )
+            : null,
+      );
+    }
+
     if (!_sidebarExpanded) {
       return Container(
         width: 48,
-        color: const Color(0xFF252535),
+        decoration: sidebarDecoration(),
         child: Column(
           children: [
             const SizedBox(height: 8),
@@ -11436,7 +11898,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               tooltip: t('add_connection'),
             ),
             const Divider(color: Colors.grey, height: 24),
-            ...['all', 'servers', 'databases', 'cloud', 'local'].map((cat) {
+            ...['servers', 'databases', 'cloud', 'local'].map((cat) {
               return IconButton(
                 icon: Icon(_getCategoryIcon(cat), size: 20),
                 color: _selectedCategory == cat
@@ -11453,7 +11915,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     return Container(
       width: 180,
-      color: const Color(0xFF252535),
+      decoration: sidebarDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -11488,8 +11950,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               children: [
-                _buildCategoryItem('all', Icons.folder, t('all')),
-                const SizedBox(height: 4),
                 ..._connectionGroups.map((group) => _buildGroupItem(group)),
                 const SizedBox(height: 8),
                 // Remote Connections Section (RDP/VNC)
@@ -11598,7 +12058,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       contentPadding: const EdgeInsets.only(left: 8, right: 8),
                       leading: Icon(_getConnectionTypeIcon(conn.type), size: 14, color: _getConnectionTypeColor(conn.type)),
                       minLeadingWidth: 14,
-                      title: Text(conn.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                      title: Text(conn.name, style: TextStyle(color: themeForeground, fontSize: 12)),
                     ),
                   ),
                   child: GestureDetector(
@@ -11617,12 +12077,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       minLeadingWidth: 14,
                       title: Text(
                         conn.name,
-                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                        style: TextStyle(color: themeForeground, fontSize: 12),
                         overflow: TextOverflow.ellipsis,
                       ),
                       subtitle: Text(
                         conn.type,
-                        style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
+                        style: TextStyle(color: themeForeground.withOpacity(0.5), fontSize: 10),
                       ),
                       onTap: () => _connectTo(conn),
                     ),
@@ -11644,9 +12104,51 @@ class _TerminalScreenState extends State<TerminalScreen> {
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
         leading: Icon(Icons.desktop_windows, size: 18, color: Colors.purple.shade300),
-        title: Text(
-          t('remote'),
-          style: const TextStyle(color: Colors.white, fontSize: 12),
+        title: Row(
+          children: [
+            Text(
+              t('remote'),
+              style: TextStyle(color: themeForeground, fontSize: 12),
+            ),
+            const Spacer(),
+            // 新增遠端連線按鈕
+            PopupMenuButton<String>(
+              icon: Icon(Icons.add, size: 16, color: Colors.purple.shade300),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              color: themeDialog,
+              tooltip: '新增遠端連線',
+              onSelected: (value) {
+                if (value == 'vnc') {
+                  _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: false);
+                } else if (value == 'rdp') {
+                  _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: false);
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'vnc',
+                  child: Row(
+                    children: [
+                      Icon(Icons.screen_share, size: 16, color: Colors.green.shade300),
+                      const SizedBox(width: 8),
+                      Text('VNC 連線', style: TextStyle(color: themeForeground, fontSize: 12)),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'rdp',
+                  child: Row(
+                    children: [
+                      Icon(Icons.computer, size: 16, color: Colors.blue.shade300),
+                      const SizedBox(width: 8),
+                      Text('RDP 連線', style: TextStyle(color: themeForeground, fontSize: 12)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
         tilePadding: const EdgeInsets.only(left: 8, right: 8),
         childrenPadding: EdgeInsets.zero,
@@ -11660,7 +12162,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           if (rdpConnections.isNotEmpty)
             ExpansionTile(
               leading: Icon(Icons.computer, size: 16, color: Colors.blue.shade300),
-              title: Text('RDP (${rdpConnections.length})', style: TextStyle(color: Colors.white, fontSize: 11)),
+              title: Text('RDP (${rdpConnections.length})', style: TextStyle(color: themeForeground, fontSize: 11)),
               tilePadding: const EdgeInsets.only(left: 20, right: 8),
               childrenPadding: EdgeInsets.zero,
               iconColor: Colors.blue.shade300,
@@ -11675,7 +12177,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           if (vncConnections.isNotEmpty)
             ExpansionTile(
               leading: Icon(Icons.screen_share, size: 16, color: Colors.green.shade300),
-              title: Text('VNC (${vncConnections.length})', style: TextStyle(color: Colors.white, fontSize: 11)),
+              title: Text('VNC (${vncConnections.length})', style: TextStyle(color: themeForeground, fontSize: 11)),
               tilePadding: const EdgeInsets.only(left: 20, right: 8),
               childrenPadding: EdgeInsets.zero,
               iconColor: Colors.green.shade300,
@@ -11692,7 +12194,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               child: Text(
                 '點擊 + 新增遠端連線',
-                style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
+                style: TextStyle(color: themeForeground.withOpacity(0.5), fontSize: 11),
               ),
             ),
         ],
@@ -11707,19 +12209,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
       contentPadding: const EdgeInsets.only(left: 40, right: 8),
       title: Text(
         conn.name,
-        style: TextStyle(color: Colors.white, fontSize: 11),
+        style: TextStyle(color: themeForeground, fontSize: 11),
         overflow: TextOverflow.ellipsis,
       ),
       subtitle: Text(
         '${conn.host}:${conn.port}',
-        style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
+        style: TextStyle(color: themeForeground.withOpacity(0.5), fontSize: 10),
         overflow: TextOverflow.ellipsis,
       ),
       trailing: PopupMenuButton<String>(
-        icon: Icon(Icons.more_vert, size: 16, color: Colors.grey.shade400),
+        icon: Icon(Icons.more_vert, size: 16, color: themeForeground.withOpacity(0.5)),
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-        color: const Color(0xFF2A2A3E),
+        color: themeDialog,
         onSelected: (value) async {
           if (value == 'edit') {
             _showEditRemoteConnectionDialog(conn);
@@ -11732,9 +12234,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
             value: 'edit',
             child: Row(
               children: [
-                Icon(Icons.edit, size: 16, color: Colors.white),
+                Icon(Icons.edit, size: 16, color: themeForeground),
                 const SizedBox(width: 8),
-                Text(t('edit'), style: TextStyle(color: Colors.white, fontSize: 12)),
+                Text(t('edit'), style: TextStyle(color: themeForeground, fontSize: 12)),
               ],
             ),
           ),
@@ -11744,7 +12246,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               children: [
                 Icon(Icons.delete, size: 16, color: Colors.red.shade300),
                 const SizedBox(width: 8),
-                Text(t('delete'), style: TextStyle(color: Colors.white, fontSize: 12)),
+                Text(t('delete'), style: TextStyle(color: themeForeground, fontSize: 12)),
               ],
             ),
           ),
@@ -12447,13 +12949,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
     return PopupMenuButton<VoidCallback>(
       tooltip: '',
       offset: const Offset(0, 32),
-      color: const Color(0xFF2A2A3E),
+      color: themeDialog,
+      constraints: const BoxConstraints(minWidth: 280),  // 下拉選單最小寬度
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16),  // 加寬選單按鈕間距
         alignment: Alignment.center,
         child: Text(
           title,
-          style: GoogleFonts.notoSansTc(color: Colors.grey.shade300, fontSize: 12),
+          style: GoogleFonts.notoSansTc(color: themeTextSecondary, fontSize: 12),
         ),
       ),
       itemBuilder: (context) {
@@ -12469,18 +12972,18 @@ class _TerminalScreenState extends State<TerminalScreen> {
               height: 36,
               child: Row(
                 children: [
-                  Icon(menuItem.icon, size: 16, color: Colors.grey.shade400),
+                  Icon(menuItem.icon, size: 16, color: themeForeground.withOpacity(0.7)),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       menuItem.title,
-                      style: GoogleFonts.notoSansTc(color: Colors.white, fontSize: 12),
+                      style: GoogleFonts.notoSansTc(color: themeForeground, fontSize: 12),
                     ),
                   ),
                   if (menuItem.shortcut != null)
                     Text(
                       menuItem.shortcut!,
-                      style: GoogleFonts.firaCode(color: Colors.grey.shade500, fontSize: 10),
+                      style: GoogleFonts.firaCode(color: themeForeground.withOpacity(0.5), fontSize: 10),
                     ),
                 ],
               ),
@@ -12968,6 +13471,82 @@ class _TerminalScreenState extends State<TerminalScreen> {
       if (_screenshotSavePath.isNotEmpty) {
         await prefs.setString('screenshot_path', _screenshotSavePath);
       }
+
+      // 儲存自訂主題設定
+      await prefs.setBool('use_custom_theme', _useCustomTheme);
+
+      // 顏色設定 - 有值則儲存，無值則移除
+      if (_customBackground != null) {
+        await prefs.setInt('custom_background', _customBackground!.value);
+      } else {
+        await prefs.remove('custom_background');
+      }
+      if (_customForeground != null) {
+        await prefs.setInt('custom_foreground', _customForeground!.value);
+      } else {
+        await prefs.remove('custom_foreground');
+      }
+      if (_customSidebar != null) {
+        await prefs.setInt('custom_sidebar', _customSidebar!.value);
+      } else {
+        await prefs.remove('custom_sidebar');
+      }
+      if (_customToolbar != null) {
+        await prefs.setInt('custom_toolbar', _customToolbar!.value);
+      } else {
+        await prefs.remove('custom_toolbar');
+      }
+      if (_customMenuBar != null) {
+        await prefs.setInt('custom_menubar', _customMenuBar!.value);
+      } else {
+        await prefs.remove('custom_menubar');
+      }
+      if (_customDialog != null) {
+        await prefs.setInt('custom_dialog', _customDialog!.value);
+      } else {
+        await prefs.remove('custom_dialog');
+      }
+      if (_customInput != null) {
+        await prefs.setInt('custom_input', _customInput!.value);
+      } else {
+        await prefs.remove('custom_input');
+      }
+      if (_customBorder != null) {
+        await prefs.setInt('custom_border', _customBorder!.value);
+      } else {
+        await prefs.remove('custom_border');
+      }
+      if (_customAccent != null) {
+        await prefs.setInt('custom_accent', _customAccent!.value);
+      } else {
+        await prefs.remove('custom_accent');
+      }
+      if (_customAIPanel != null) {
+        await prefs.setInt('custom_aipanel', _customAIPanel!.value);
+      } else {
+        await prefs.remove('custom_aipanel');
+      }
+
+      // 背景圖片設定 - 有值則儲存，無值則移除
+      if (_customBackgroundImage != null && _customBackgroundImage!.isNotEmpty) {
+        await prefs.setString('custom_bg_image', _customBackgroundImage!);
+        debugPrint('[Settings] Saved custom_bg_image: $_customBackgroundImage');
+      } else {
+        await prefs.remove('custom_bg_image');
+      }
+      if (_customSidebarImage != null && _customSidebarImage!.isNotEmpty) {
+        await prefs.setString('custom_sidebar_image', _customSidebarImage!);
+        debugPrint('[Settings] Saved custom_sidebar_image: $_customSidebarImage');
+      } else {
+        await prefs.remove('custom_sidebar_image');
+      }
+      if (_customAIPanelImage != null && _customAIPanelImage!.isNotEmpty) {
+        await prefs.setString('custom_aipanel_image', _customAIPanelImage!);
+        debugPrint('[Settings] Saved custom_aipanel_image: $_customAIPanelImage');
+      } else {
+        await prefs.remove('custom_aipanel_image');
+      }
+      await prefs.setDouble('custom_bg_opacity', _customBackgroundOpacity);
     } catch (e) {
       // Ignore save errors
     }
@@ -14062,6 +14641,1380 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
+  // ==================== Git 憑證管理 ====================
+  // 本地加密儲存，永不上傳伺服器，AI 無權存取
+
+  /// 簡單 XOR 加密 (本地儲存用)
+  String _encryptGitToken(String token) {
+    final key = _gitEncryptionKey;
+    final result = StringBuffer();
+    for (int i = 0; i < token.length; i++) {
+      result.writeCharCode(token.codeUnitAt(i) ^ key.codeUnitAt(i % key.length));
+    }
+    return base64Encode(utf8.encode(result.toString()));
+  }
+
+  String _decryptGitToken(String encrypted) {
+    try {
+      final decoded = utf8.decode(base64Decode(encrypted));
+      final key = _gitEncryptionKey;
+      final result = StringBuffer();
+      for (int i = 0; i < decoded.length; i++) {
+        result.writeCharCode(decoded.codeUnitAt(i) ^ key.codeUnitAt(i % key.length));
+      }
+      return result.toString();
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /// 載入 Git 憑證 (本地)
+  Future<void> _loadGitCredentials() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+
+      // 載入 tokens
+      final tokensJson = prefs.getString('git_tokens');
+      if (tokensJson != null) {
+        final List<dynamic> tokensList = jsonDecode(tokensJson);
+        _gitTokens = tokensList.map((t) => GitToken.fromJson(t)).toList();
+      }
+
+      // 載入 repos
+      final reposJson = prefs.getString('git_repos');
+      if (reposJson != null) {
+        final List<dynamic> reposList = jsonDecode(reposJson);
+        _gitRepos = reposList.map((r) => GitRepo.fromJson(r)).toList();
+      }
+
+      print('[Git] Loaded ${_gitTokens.length} tokens, ${_gitRepos.length} repos');
+    } catch (e) {
+      print('[Git] Error loading credentials: $e');
+    }
+  }
+
+  /// 儲存 Git 憑證 (本地加密)
+  Future<void> _saveGitCredentials() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+
+      // 儲存 tokens (token 已加密)
+      await prefs.setString('git_tokens', jsonEncode(_gitTokens.map((t) => t.toJson()).toList()));
+
+      // 儲存 repos
+      await prefs.setString('git_repos', jsonEncode(_gitRepos.map((r) => r.toJson()).toList()));
+
+      print('[Git] Saved ${_gitTokens.length} tokens, ${_gitRepos.length} repos');
+    } catch (e) {
+      print('[Git] Error saving credentials: $e');
+    }
+  }
+
+  /// 檢查 Git 命令並注入憑證
+  String? _injectGitCredentials(String command) {
+    // 檢測 git clone/pull/push/fetch 命令
+    final gitCmdPattern = RegExp(r'^git\s+(clone|pull|push|fetch)\s+(.+)$', caseSensitive: false);
+    final match = gitCmdPattern.firstMatch(command.trim());
+
+    if (match == null) {
+      // 也檢測不帶 URL 的 pull/push/fetch (使用已設定的 remote)
+      final simpleCmdPattern = RegExp(r'^git\s+(pull|push|fetch)(\s+.*)?$', caseSensitive: false);
+      if (simpleCmdPattern.hasMatch(command.trim())) {
+        // 這種情況需要先取得 remote URL，比較複雜，暫時跳過
+        return null;
+      }
+      return null;
+    }
+
+    final gitAction = match.group(1)!;
+    final restOfCommand = match.group(2)!.trim();
+
+    // 解析 URL
+    String? repoUrl;
+    String remainingArgs = '';
+
+    // 嘗試匹配 https:// 或 git@ URL
+    final urlPattern = RegExp(r'(https?://[^\s]+|git@[^\s]+)(.*)');
+    final urlMatch = urlPattern.firstMatch(restOfCommand);
+
+    if (urlMatch != null) {
+      repoUrl = urlMatch.group(1);
+      remainingArgs = urlMatch.group(2) ?? '';
+    } else {
+      return null;
+    }
+
+    if (repoUrl == null) return null;
+
+    // 查找匹配的 repo 設定
+    GitRepo? matchedRepo;
+    for (final repo in _gitRepos) {
+      // 檢查 URL 是否匹配 (忽略 .git 後綴和協議)
+      final normalizedRepoUrl = repo.url
+          .replaceAll(RegExp(r'\.git$'), '')
+          .replaceAll(RegExp(r'^https?://'), '')
+          .replaceAll(RegExp(r'^git@([^:]+):'), r'$1/');
+      final normalizedInputUrl = repoUrl!
+          .replaceAll(RegExp(r'\.git$'), '')
+          .replaceAll(RegExp(r'^https?://'), '')
+          .replaceAll(RegExp(r'^git@([^:]+):'), r'$1/');
+
+      if (normalizedRepoUrl.toLowerCase() == normalizedInputUrl.toLowerCase()) {
+        matchedRepo = repo;
+        break;
+      }
+    }
+
+    if (matchedRepo == null) return null;
+
+    // 找到對應的 token
+    final token = _gitTokens.firstWhere(
+      (t) => t.id == matchedRepo!.tokenId,
+      orElse: () => GitToken(id: '', name: '', platform: '', token: ''),
+    );
+
+    if (token.id.isEmpty || token.token.isEmpty) return null;
+
+    // 解密 token
+    final decryptedToken = _decryptGitToken(token.token);
+    if (decryptedToken.isEmpty) return null;
+
+    // 使用 git credential helper 安全傳遞憑證 (不在終端顯示 token)
+    String httpsUrl = repoUrl;
+
+    // 如果是 SSH URL，轉換為 HTTPS
+    if (repoUrl.startsWith('git@')) {
+      final sshPattern = RegExp(r'git@([^:]+):(.+)');
+      final sshMatch = sshPattern.firstMatch(repoUrl);
+      if (sshMatch != null) {
+        final host = sshMatch.group(1);
+        final path = sshMatch.group(2);
+        httpsUrl = 'https://$host/$path';
+      } else {
+        return null;
+      }
+    }
+
+    // 確定用戶名
+    final username = token.platform == 'gitlab' ? 'oauth2' : (matchedRepo.username ?? 'git');
+
+    // 使用 credential helper 傳遞憑證，避免 token 顯示在命令中
+    // 轉義特殊字符 (針對 shell 中的單引號)
+    final escapedToken = decryptedToken.replaceAll("'", "'\"'\"'");
+    final escapedUsername = username.replaceAll("'", "'\"'\"'");
+    // credential helper 腳本
+    final credentialHelper = '!f() { echo "username=$escapedUsername"; echo "password=$escapedToken"; }; f';
+
+    // 返回使用 credential helper 的命令
+    final newCommand = "GIT_TERMINAL_PROMPT=0 git -c credential.helper='$credentialHelper' $gitAction $httpsUrl$remainingArgs";
+    print('[Git] Injected credentials securely for ${matchedRepo.name}');
+    return newCommand;
+  }
+
+  /// Git 助手 - 浮動視窗狀態
+  bool _showGitHelper = false;
+  Offset _gitHelperOffset = const Offset(0, 0);  // 會在顯示時計算右上角位置
+  double _gitHelperWidth = 380;  // 可調整寬度
+  double _gitHelperHeight = 500;  // 可調整高度
+  static const double _minGitHelperWidth = 320;
+  static const double _maxGitHelperWidth = 600;
+  static const double _minGitHelperHeight = 300;
+  static const double _maxGitHelperHeight = 700;
+  String _gitHelperAction = 'status';
+  String? _gitHelperRepoId;
+  final _gitHelperUrlController = TextEditingController();
+  final _gitHelperArgsController = TextEditingController();
+
+  /// Git 助手 - 儲存視窗大小到本地
+  void _saveGitHelperSize() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('git_helper_width', _gitHelperWidth);
+    await prefs.setDouble('git_helper_height', _gitHelperHeight);
+  }
+
+  /// Git 助手 - 載入視窗大小
+  Future<void> _loadGitHelperSize() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedWidth = prefs.getDouble('git_helper_width');
+    final savedHeight = prefs.getDouble('git_helper_height');
+    if (savedWidth != null) {
+      _gitHelperWidth = savedWidth.clamp(_minGitHelperWidth, _maxGitHelperWidth);
+    }
+    if (savedHeight != null) {
+      _gitHelperHeight = savedHeight.clamp(_minGitHelperHeight, _maxGitHelperHeight);
+    }
+  }
+
+  /// Git 助手 - 顯示/隱藏浮動視窗
+  void _showGitCloneHelper() {
+    setState(() {
+      _showGitHelper = !_showGitHelper;
+      if (_showGitHelper) {
+        // 計算右上角位置
+        final screenWidth = MediaQuery.of(context).size.width;
+        _gitHelperOffset = Offset(screenWidth - 360, 80);
+      }
+    });
+  }
+
+  /// Git 助手浮動視窗
+  Widget _buildGitHelperOverlay() {
+    if (!_showGitHelper) return const SizedBox.shrink();
+
+    // Git 指令列表 - 完整版
+    final gitActions = [
+      // 基本操作
+      {'cmd': 'status', 'icon': Icons.info_outline, 'desc': '查看狀態', 'needUrl': false},
+      {'cmd': 'log --oneline -20', 'icon': Icons.history, 'desc': '查看歷史', 'needUrl': false},
+      {'cmd': 'diff', 'icon': Icons.compare, 'desc': '查看差異', 'needUrl': false},
+      {'cmd': 'add .', 'icon': Icons.add, 'desc': '加入暫存', 'needUrl': false},
+      {'cmd': 'commit', 'icon': Icons.check, 'desc': '提交變更', 'needUrl': false},
+      // 遠端操作
+      {'cmd': 'clone', 'icon': Icons.download, 'desc': '複製倉庫', 'needUrl': true},
+      {'cmd': 'pull', 'icon': Icons.cloud_download, 'desc': '拉取更新', 'needUrl': true},
+      {'cmd': 'push', 'icon': Icons.cloud_upload, 'desc': '推送變更', 'needUrl': true},
+      {'cmd': 'fetch', 'icon': Icons.sync, 'desc': '取得遠端', 'needUrl': true},
+      // 分支操作
+      {'cmd': 'branch', 'icon': Icons.account_tree, 'desc': '列出分支', 'needUrl': false},
+      {'cmd': 'branch -a', 'icon': Icons.account_tree_outlined, 'desc': '所有分支', 'needUrl': false},
+      {'cmd': 'checkout', 'icon': Icons.swap_horiz, 'desc': '切換分支', 'needUrl': false},
+      {'cmd': 'checkout -b', 'icon': Icons.add_circle_outline, 'desc': '新建分支', 'needUrl': false},
+      {'cmd': 'merge', 'icon': Icons.merge_type, 'desc': '合併分支', 'needUrl': false},
+      // 暫存操作
+      {'cmd': 'stash', 'icon': Icons.archive, 'desc': '暫存變更', 'needUrl': false},
+      {'cmd': 'stash pop', 'icon': Icons.unarchive, 'desc': '還原暫存', 'needUrl': false},
+      {'cmd': 'stash list', 'icon': Icons.list, 'desc': '暫存列表', 'needUrl': false},
+      // 重置操作
+      {'cmd': 'reset HEAD', 'icon': Icons.undo, 'desc': '取消暫存', 'needUrl': false},
+      {'cmd': 'restore', 'icon': Icons.restore, 'desc': '還原檔案', 'needUrl': false},
+      // 遠端管理
+      {'cmd': 'remote -v', 'icon': Icons.dns, 'desc': '遠端列表', 'needUrl': false},
+      {'cmd': 'remote add origin', 'icon': Icons.add_link, 'desc': '新增遠端', 'needUrl': true},
+      // 其他
+      {'cmd': 'init', 'icon': Icons.create_new_folder, 'desc': '初始化', 'needUrl': false},
+      {'cmd': 'tag', 'icon': Icons.label, 'desc': '標籤列表', 'needUrl': false},
+    ];
+
+    final needUrlActions = ['clone', 'pull', 'push', 'fetch', 'remote add origin'];
+    final currentActionNeedsUrl = needUrlActions.any((a) => _gitHelperAction.startsWith(a));
+
+    return Positioned(
+      left: _gitHelperOffset.dx,
+      top: _gitHelperOffset.dy,
+      child: Material(
+        color: Colors.transparent,
+        child: Stack(
+          children: [
+            Container(
+              width: _gitHelperWidth,
+              height: _gitHelperHeight,
+              constraints: BoxConstraints(minWidth: _minGitHelperWidth, minHeight: _minGitHelperHeight, maxWidth: _maxGitHelperWidth, maxHeight: _maxGitHelperHeight),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1E2E),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.grey.shade700),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.4),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 標題列（可拖曳）
+                GestureDetector(
+                  onPanUpdate: (details) {
+                    setState(() {
+                      _gitHelperOffset += details.delta;
+                    });
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2A2A3E),
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.terminal, color: Colors.orange.shade300, size: 16),
+                        const SizedBox(width: 8),
+                        const Text('Git 助手', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                        const Spacer(),
+                        InkWell(
+                          onTap: () => setState(() => _showGitHelper = false),
+                          borderRadius: BorderRadius.circular(4),
+                          child: Icon(Icons.close, color: Colors.grey.shade500, size: 18),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 已設定的 Repo 快速選擇
+                        if (_gitRepos.isNotEmpty) ...[
+                          Text('快速選擇 Repo', style: TextStyle(color: Colors.grey.shade400, fontSize: 11)),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: _gitRepos.map((repo) {
+                              final isSelected = _gitHelperRepoId == repo.id;
+                              // 根據 Token 取得不同顏色
+                              final token = _gitTokens.firstWhere(
+                                (t) => t.id == repo.tokenId,
+                                orElse: () => GitToken(id: '', name: '', platform: '', token: ''),
+                              );
+                              // 不同平台/Token 使用不同顏色
+                              final tokenIndex = _gitTokens.indexWhere((t) => t.id == repo.tokenId);
+                              final colors = [
+                                Colors.blue, Colors.green, Colors.orange, Colors.purple,
+                                Colors.teal, Colors.pink, Colors.amber, Colors.cyan,
+                              ];
+                              final baseColor = tokenIndex >= 0 ? colors[tokenIndex % colors.length] : Colors.grey;
+                              final isGitLab = repo.url.contains('gitlab') || token.platform == 'gitlab';
+
+                              return InkWell(
+                                onTap: () {
+                                  setState(() {
+                                    _gitHelperRepoId = isSelected ? null : repo.id;
+                                    _gitHelperUrlController.text = isSelected ? '' : repo.url;
+                                  });
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: isSelected ? baseColor.shade700 : const Color(0xFF3A3A4E),
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(
+                                      color: isSelected ? baseColor.shade400 : baseColor.shade700.withOpacity(0.5),
+                                      width: isSelected ? 2 : 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      // 顏色點標示不同帳號
+                                      Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: BoxDecoration(
+                                          color: baseColor.shade400,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Icon(
+                                        isGitLab ? Icons.code : Icons.hub,
+                                        size: 14,
+                                        color: isSelected ? Colors.white : Colors.grey.shade400,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        repo.name,
+                                        style: TextStyle(
+                                          color: isSelected ? Colors.white : Colors.grey.shade300,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 6),
+                          // 顯示選中的 Repo 使用的 Token
+                          if (_gitHelperRepoId != null) ...[
+                            Builder(builder: (context) {
+                              final repo = _gitRepos.firstWhere(
+                                (r) => r.id == _gitHelperRepoId,
+                                orElse: () => GitRepo(id: '', name: '', url: '', tokenId: ''),
+                              );
+                              if (repo.id.isEmpty) return const SizedBox.shrink();
+                              final token = _gitTokens.firstWhere(
+                                (t) => t.id == repo.tokenId,
+                                orElse: () => GitToken(id: '', name: '', platform: '', token: ''),
+                              );
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.shade900.withOpacity(0.3),
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: Colors.green.shade700, width: 0.5),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.check_circle, size: 12, color: Colors.green.shade400),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '使用 Token: ${token.name.isNotEmpty ? token.name : "未知"}',
+                                      style: TextStyle(color: Colors.green.shade300, fontSize: 10),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                            const SizedBox(height: 6),
+                          ],
+                        ],
+
+                        // Git 指令選擇
+                        Text('指令', style: TextStyle(color: Colors.grey.shade400, fontSize: 11)),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: gitActions.map((action) {
+                            final cmd = action['cmd'] as String;
+                            final isSelected = _gitHelperAction == cmd;
+                            return InkWell(
+                              onTap: () => setState(() => _gitHelperAction = cmd),
+                              child: Tooltip(
+                                message: action['desc'] as String,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: isSelected ? Colors.orange.shade700 : const Color(0xFF3A3A4E),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    cmd,
+                                    style: TextStyle(
+                                      color: isSelected ? Colors.white : Colors.grey.shade300,
+                                      fontSize: 12,
+                                      fontFamily: 'monospace',
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 10),
+
+                        // URL 輸入（只有需要 URL 的指令才顯示）
+                        if (currentActionNeedsUrl) ...[
+                          Text('URL (選填)', style: TextStyle(color: Colors.grey.shade400, fontSize: 11)),
+                          const SizedBox(height: 4),
+                          TextField(
+                            controller: _gitHelperUrlController,
+                            style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
+                            decoration: InputDecoration(
+                              hintText: '使用已選擇的 Repo 或輸入 URL',
+                              hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                              filled: true,
+                              fillColor: const Color(0xFF2A2A3E),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              isDense: true,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(4),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+
+                        // 額外參數
+                        Text('額外參數 (選填)', style: TextStyle(color: Colors.grey.shade400, fontSize: 11)),
+                        const SizedBox(height: 4),
+                        TextField(
+                          controller: _gitHelperArgsController,
+                          style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
+                          decoration: InputDecoration(
+                            hintText: _gitHelperAction == 'commit' ? '-m "commit message"' : '--help',
+                            hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                            filled: true,
+                            fillColor: const Color(0xFF2A2A3E),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            isDense: true,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(4),
+                              borderSide: BorderSide.none,
+                            ),
+                          ),
+                        ),
+
+                        const SizedBox(height: 12),
+
+                        // 執行按鈕
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.orange.shade700,
+                                  padding: const EdgeInsets.symmetric(vertical: 10),
+                                ),
+                                onPressed: () {
+                                  // 檢查是否選擇了 repo 並取得憑證
+                                  String? username;
+                                  String? token;
+                                  bool hasCredentials = false;
+
+                                  if (_gitHelperRepoId != null) {
+                                    final repo = _gitRepos.firstWhere(
+                                      (r) => r.id == _gitHelperRepoId,
+                                      orElse: () => GitRepo(id: '', name: '', url: '', tokenId: ''),
+                                    );
+                                    if (repo.id.isNotEmpty && repo.tokenId.isNotEmpty) {
+                                      final gitToken = _gitTokens.firstWhere(
+                                        (t) => t.id == repo.tokenId,
+                                        orElse: () => GitToken(id: '', name: '', platform: '', token: ''),
+                                      );
+                                      if (gitToken.id.isNotEmpty) {
+                                        token = _decryptGitToken(gitToken.token);
+                                        username = repo.username ?? (gitToken.platform == 'gitlab' ? 'oauth2' : 'git');
+                                        hasCredentials = token.isNotEmpty;
+                                      }
+                                    }
+                                  }
+
+                                  // 建構 git 指令
+                                  String finalCommand;
+                                  final needsCredentialForRemote = ['pull', 'push', 'fetch'].any(
+                                    (cmd) => _gitHelperAction.startsWith(cmd)
+                                  ) && _gitHelperUrlController.text.isEmpty;
+
+                                  if (hasCredentials && needsCredentialForRemote) {
+                                    // 取得選中的 repo
+                                    final repo = _gitRepos.firstWhere(
+                                      (r) => r.id == _gitHelperRepoId,
+                                      orElse: () => GitRepo(id: '', name: '', url: '', tokenId: ''),
+                                    );
+
+                                    if (repo.url.isNotEmpty && token != null && username != null) {
+                                      // 使用 git credential helper 安全傳遞憑證 (不在終端顯示 token)
+                                      // 轉義特殊字符 (針對 shell 中的單引號)
+                                      final escapedToken = token!.replaceAll("'", "'\"'\"'");
+                                      final escapedUsername = username!.replaceAll("'", "'\"'\"'");
+
+                                      // 使用 git -c 來臨時設定 credential helper，避免 token 顯示在畫面上
+                                      // helper 腳本格式: !f() { echo "username=xxx"; echo "password=xxx"; }; f
+                                      final credentialHelper = '!f() { echo "username=$escapedUsername"; echo "password=$escapedToken"; }; f';
+
+                                      finalCommand = "GIT_TERMINAL_PROMPT=0 git -c credential.helper='$credentialHelper' "
+                                          "$_gitHelperAction${_gitHelperArgsController.text.isNotEmpty ? ' ${_gitHelperArgsController.text}' : ''}";
+                                    } else {
+                                      finalCommand = 'git $_gitHelperAction';
+                                      if (_gitHelperArgsController.text.isNotEmpty) {
+                                        finalCommand += ' ${_gitHelperArgsController.text}';
+                                      }
+                                    }
+                                  } else {
+                                    finalCommand = 'git $_gitHelperAction';
+
+                                    // 添加 URL（如果有）
+                                    if (currentActionNeedsUrl && _gitHelperUrlController.text.isNotEmpty) {
+                                      // 嘗試注入憑證到 URL
+                                      final injectedCommand = _injectGitCredentials('git $_gitHelperAction ${_gitHelperUrlController.text}');
+                                      if (injectedCommand != null) {
+                                        finalCommand = injectedCommand;
+                                      } else {
+                                        finalCommand += ' ${_gitHelperUrlController.text}';
+                                      }
+                                    }
+
+                                    // 添加額外參數
+                                    if (_gitHelperArgsController.text.isNotEmpty) {
+                                      finalCommand += ' ${_gitHelperArgsController.text}';
+                                    }
+                                  }
+
+                                  // 發送指令到終端
+                                  if (_terminalTabs.isNotEmpty) {
+                                    final tab = _terminalTabs[_activeTerminalTabIndex];
+                                    final bytes = utf8.encode('$finalCommand\n');
+
+                                    if (tab.sshSession != null) {
+                                      tab.sshSession!.write(bytes);
+                                    } else if (tab.pty != null) {
+                                      tab.pty!.write(bytes);
+                                    } else if (tab.shellProcess != null) {
+                                      tab.shellProcess!.stdin.add(bytes);
+                                    }
+
+                                    // 顯示提示
+                                    _showOverlayToast(
+                                      hasCredentials ? '已執行 (含憑證)' : '已執行',
+                                      Icons.check,
+                                    );
+                                  }
+                                },
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(Icons.play_arrow, size: 16, color: Colors.white),
+                                    const SizedBox(width: 4),
+                                    const Text('執行', style: TextStyle(fontSize: 13, color: Colors.white)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            // 設定按鈕
+                            IconButton(
+                              onPressed: () {
+                                setState(() => _showGitHelper = false);
+                                _showGitCredentialManager();
+                              },
+                              icon: Icon(Icons.settings, color: Colors.grey.shade400, size: 20),
+                              tooltip: '管理憑證',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            ),
+            // 右邊調整大小邊緣
+            Positioned(
+              right: 0,
+              top: 40,
+              bottom: 20,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeLeftRight,
+                child: GestureDetector(
+                  onPanUpdate: (d) => setState(() {
+                    _gitHelperWidth = (_gitHelperWidth + d.delta.dx).clamp(_minGitHelperWidth, _maxGitHelperWidth);
+                    _saveGitHelperSize();
+                  }),
+                  child: Container(width: 6, color: Colors.transparent),
+                ),
+              ),
+            ),
+            // 下邊調整大小邊緣
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: 0,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeUpDown,
+                child: GestureDetector(
+                  onPanUpdate: (d) => setState(() {
+                    _gitHelperHeight = (_gitHelperHeight + d.delta.dy).clamp(_minGitHelperHeight, _maxGitHelperHeight);
+                    _saveGitHelperSize();
+                  }),
+                  child: Container(height: 6, color: Colors.transparent),
+                ),
+              ),
+            ),
+            // 右下角調整大小手把
+            Positioned(
+              right: 0,
+              bottom: 0,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeDownRight,
+                child: GestureDetector(
+                  onPanUpdate: (d) => setState(() {
+                    _gitHelperWidth = (_gitHelperWidth + d.delta.dx).clamp(_minGitHelperWidth, _maxGitHelperWidth);
+                    _gitHelperHeight = (_gitHelperHeight + d.delta.dy).clamp(_minGitHelperHeight, _maxGitHelperHeight);
+                    _saveGitHelperSize();
+                  }),
+                  child: Container(
+                    width: 20,
+                    height: 20,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF3A3A4E),
+                      borderRadius: BorderRadius.only(topLeft: Radius.circular(4), bottomRight: Radius.circular(12)),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(Icons.drag_handle, size: 14, color: Colors.grey.shade500),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Git 憑證管理 UI
+  void _showGitCredentialManager() {
+    int currentTab = 0; // 0: Tokens, 1: Repos
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Row(
+            children: [
+              Icon(Icons.key, color: Colors.orange.shade300),
+              const SizedBox(width: 12),
+              const Text('Git 憑證管理', style: TextStyle(color: Colors.white)),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.green.shade900,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.lock, color: Colors.green.shade300, size: 12),
+                    const SizedBox(width: 4),
+                    Text('本地加密', style: TextStyle(color: Colors.green.shade300, fontSize: 10)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 600,
+            height: 450,
+            child: Column(
+              children: [
+                // Tab 選擇
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => currentTab = 0),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            color: currentTab == 0 ? Colors.blue.shade900 : Colors.transparent,
+                            border: Border(
+                              bottom: BorderSide(
+                                color: currentTab == 0 ? Colors.blue : Colors.grey.shade700,
+                                width: 2,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.vpn_key,
+                                color: currentTab == 0 ? Colors.blue.shade300 : Colors.grey,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Access Tokens (${_gitTokens.length})',
+                                style: TextStyle(
+                                  color: currentTab == 0 ? Colors.white : Colors.grey,
+                                  fontWeight: currentTab == 0 ? FontWeight.bold : FontWeight.normal,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => currentTab = 1),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            color: currentTab == 1 ? Colors.purple.shade900 : Colors.transparent,
+                            border: Border(
+                              bottom: BorderSide(
+                                color: currentTab == 1 ? Colors.purple : Colors.grey.shade700,
+                                width: 2,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.folder_copy,
+                                color: currentTab == 1 ? Colors.purple.shade300 : Colors.grey,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Repositories (${_gitRepos.length})',
+                                style: TextStyle(
+                                  color: currentTab == 1 ? Colors.white : Colors.grey,
+                                  fontWeight: currentTab == 1 ? FontWeight.bold : FontWeight.normal,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // Content
+                Expanded(
+                  child: currentTab == 0
+                      ? _buildGitTokensList(setDialogState)
+                      : _buildGitReposList(setDialogState),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('關閉', style: TextStyle(color: Colors.white)),
+            ),
+            ElevatedButton.icon(
+              onPressed: () {
+                if (currentTab == 0) {
+                  _showAddGitTokenDialog(setDialogState);
+                } else {
+                  _showAddGitRepoDialog(setDialogState);
+                }
+              },
+              icon: const Icon(Icons.add, size: 18, color: Colors.white),
+              label: Text(currentTab == 0 ? '新增 Token' : '新增 Repo', style: const TextStyle(color: Colors.white)),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade700),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGitTokensList(StateSetter setDialogState) {
+    if (_gitTokens.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.vpn_key_off, size: 48, color: Colors.grey.shade600),
+            const SizedBox(height: 16),
+            const Text('尚未設定 Access Token', style: TextStyle(color: Colors.white)),
+            const SizedBox(height: 8),
+            Text(
+              '新增 GitHub 或 GitLab 的 Personal Access Token',
+              style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ListView.builder(
+      itemCount: _gitTokens.length,
+      itemBuilder: (context, index) {
+        final token = _gitTokens[index];
+        final linkedRepos = _gitRepos.where((r) => r.tokenId == token.id).length;
+
+        return Card(
+          color: const Color(0xFF1E1E2E),
+          margin: const EdgeInsets.only(bottom: 8),
+          child: ListTile(
+            leading: CircleAvatar(
+              backgroundColor: token.platform == 'github'
+                  ? Colors.grey.shade800
+                  : Colors.orange.shade900,
+              child: Icon(
+                token.platform == 'github' ? Icons.code : Icons.apartment,
+                color: token.platform == 'github' ? Colors.white : Colors.orange,
+                size: 20,
+              ),
+            ),
+            title: Text(token.name, style: const TextStyle(color: Colors.white)),
+            subtitle: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: token.platform == 'github' ? Colors.grey.shade800 : Colors.orange.shade900,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    token.platform.toUpperCase(),
+                    style: TextStyle(
+                      color: token.platform == 'github' ? Colors.white : Colors.orange.shade300,
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '$linkedRepos 個 repo 使用中',
+                  style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                ),
+              ],
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: Icon(Icons.delete, color: Colors.red.shade300, size: 20),
+                  onPressed: () {
+                    _gitTokens.removeAt(index);
+                    // 同時刪除使用此 token 的 repos
+                    _gitRepos.removeWhere((r) => r.tokenId == token.id);
+                    _saveGitCredentials();
+                    setDialogState(() {});
+                    _showOverlayToast('已刪除 ${token.name}', Icons.delete);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildGitReposList(StateSetter setDialogState) {
+    if (_gitRepos.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.folder_off, size: 48, color: Colors.grey.shade600),
+            const SizedBox(height: 16),
+            const Text('尚未設定 Repository', style: TextStyle(color: Colors.white)),
+            const SizedBox(height: 8),
+            Text(
+              '新增需要自動注入憑證的 Git 倉庫',
+              style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ListView.builder(
+      itemCount: _gitRepos.length,
+      itemBuilder: (context, index) {
+        final repo = _gitRepos[index];
+        final token = _gitTokens.firstWhere(
+          (t) => t.id == repo.tokenId,
+          orElse: () => GitToken(id: '', name: '未知', platform: '', token: ''),
+        );
+
+        // 根據 Token 取得不同顏色
+        final tokenIndex = _gitTokens.indexWhere((t) => t.id == repo.tokenId);
+        final colors = [
+          Colors.blue, Colors.green, Colors.orange, Colors.purple,
+          Colors.teal, Colors.pink, Colors.amber, Colors.cyan,
+        ];
+        final iconColor = tokenIndex >= 0 ? colors[tokenIndex % colors.length] : Colors.grey;
+        final isGitLab = repo.url.contains('gitlab') || token.platform == 'gitlab';
+
+        return Card(
+          color: const Color(0xFF1E1E2E),
+          margin: const EdgeInsets.only(bottom: 8),
+          child: ListTile(
+            leading: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: iconColor.shade900.withOpacity(0.3),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: iconColor.shade400, width: 1),
+              ),
+              child: Icon(
+                isGitLab ? Icons.code : Icons.hub,
+                color: iconColor.shade300,
+                size: 22,
+              ),
+            ),
+            title: Text(repo.name, style: const TextStyle(color: Colors.white)),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  repo.url,
+                  style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(Icons.vpn_key, size: 12, color: Colors.grey.shade500),
+                    const SizedBox(width: 4),
+                    Text(
+                      token.name.isEmpty ? '未關聯 Token' : token.name,
+                      style: TextStyle(
+                        color: token.name.isEmpty ? Colors.red.shade300 : Colors.grey.shade500,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            trailing: IconButton(
+              icon: Icon(Icons.delete, color: Colors.red.shade300, size: 20),
+              onPressed: () {
+                _gitRepos.removeAt(index);
+                _saveGitCredentials();
+                setDialogState(() {});
+                _showOverlayToast('已刪除 ${repo.name}', Icons.delete);
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showAddGitTokenDialog(StateSetter parentSetState) {
+    final nameController = TextEditingController();
+    final tokenController = TextEditingController();
+    String platform = 'github';
+    bool showToken = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Row(
+            children: [
+              Icon(Icons.add_circle, color: Colors.blue.shade300),
+              const SizedBox(width: 8),
+              const Text('新增 Access Token', style: TextStyle(color: Colors.white)),
+            ],
+          ),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 安全提示
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade900.withOpacity(0.3),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.green.shade700),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.security, color: Colors.green.shade400, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Token 會加密儲存在本地，永不上傳伺服器',
+                          style: TextStyle(color: Colors.green.shade300, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // 平台選擇
+                const Text('平台', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => platform = 'github'),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: platform == 'github' ? Colors.grey.shade800 : Colors.transparent,
+                            border: Border.all(
+                              color: platform == 'github' ? Colors.white : Colors.grey.shade700,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.code, color: Colors.white, size: 20),
+                              const SizedBox(width: 8),
+                              const Text('GitHub', style: TextStyle(color: Colors.white)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setDialogState(() => platform = 'gitlab'),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: platform == 'gitlab' ? Colors.orange.shade900 : Colors.transparent,
+                            border: Border.all(
+                              color: platform == 'gitlab' ? Colors.orange : Colors.grey.shade700,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.apartment, color: Colors.orange, size: 20),
+                              const SizedBox(width: 8),
+                              Text('GitLab', style: TextStyle(color: Colors.orange.shade300)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // 名稱
+                const Text('名稱', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: nameController,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText: '例如: 我的工作帳號',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Token
+                const Text('Personal Access Token', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: tokenController,
+                  obscureText: !showToken,
+                  style: const TextStyle(color: Colors.white, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    hintText: platform == 'github' ? 'ghp_xxxxxxxxxxxx' : 'glpat-xxxxxxxxxxxx',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        showToken ? Icons.visibility_off : Icons.visibility,
+                        color: Colors.grey,
+                      ),
+                      onPressed: () => setDialogState(() => showToken = !showToken),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消', style: TextStyle(color: Colors.white)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                if (nameController.text.isEmpty || tokenController.text.isEmpty) {
+                  _showOverlayToast('請填寫所有欄位', Icons.warning);
+                  return;
+                }
+
+                final newToken = GitToken(
+                  id: DateTime.now().millisecondsSinceEpoch.toString(),
+                  name: nameController.text,
+                  platform: platform,
+                  token: _encryptGitToken(tokenController.text),
+                );
+
+                _gitTokens.add(newToken);
+                _saveGitCredentials();
+
+                Navigator.pop(context);
+                parentSetState(() {});
+                _showOverlayToast('已新增 ${newToken.name}', Icons.check);
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade700),
+              child: const Text('新增'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showAddGitRepoDialog(StateSetter parentSetState) {
+    if (_gitTokens.isEmpty) {
+      _showOverlayToast('請先新增 Access Token', Icons.warning);
+      return;
+    }
+
+    final nameController = TextEditingController();
+    final urlController = TextEditingController();
+    final usernameController = TextEditingController();
+    String selectedTokenId = _gitTokens.first.id;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Row(
+            children: [
+              Icon(Icons.add_circle, color: Colors.purple.shade300),
+              const SizedBox(width: 8),
+              const Text('新增 Repository', style: TextStyle(color: Colors.white)),
+            ],
+          ),
+          content: SizedBox(
+            width: 450,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 說明
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade900.withOpacity(0.3),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.info, color: Colors.blue.shade300, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '執行 git clone/pull/push 時會自動注入憑證',
+                          style: TextStyle(color: Colors.blue.shade200, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // 名稱
+                const Text('名稱', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: nameController,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText: '例如: 我的專案',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // URL
+                const Text('Repository URL', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: urlController,
+                  style: const TextStyle(color: Colors.white, fontFamily: 'monospace', fontSize: 12),
+                  decoration: InputDecoration(
+                    hintText: 'https://github.com/user/repo.git',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Username (可選)
+                const Text('Username (可選，GitHub 可留空)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: usernameController,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText: '留空則使用 git',
+                    hintStyle: TextStyle(color: Colors.grey.shade600),
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Token 選擇
+                const Text('使用的 Access Token', style: TextStyle(color: Colors.white, fontSize: 12)),
+                const SizedBox(height: 4),
+                DropdownButtonFormField<String>(
+                  value: selectedTokenId,
+                  dropdownColor: const Color(0xFF2A2A3E),
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: const Color(0xFF1E1E2E),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  items: _gitTokens.map((t) => DropdownMenuItem(
+                    value: t.id,
+                    child: Row(
+                      children: [
+                        Icon(
+                          t.platform == 'github' ? Icons.code : Icons.apartment,
+                          size: 16,
+                          color: t.platform == 'github' ? Colors.white : Colors.orange,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(t.name),
+                      ],
+                    ),
+                  )).toList(),
+                  onChanged: (v) => setDialogState(() => selectedTokenId = v!),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消', style: TextStyle(color: Colors.white)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                if (nameController.text.isEmpty || urlController.text.isEmpty) {
+                  _showOverlayToast('請填寫名稱和 URL', Icons.warning);
+                  return;
+                }
+
+                final newRepo = GitRepo(
+                  id: DateTime.now().millisecondsSinceEpoch.toString(),
+                  name: nameController.text,
+                  url: urlController.text,
+                  tokenId: selectedTokenId,
+                  username: usernameController.text.isEmpty ? null : usernameController.text,
+                );
+
+                _gitRepos.add(newRepo);
+                _saveGitCredentials();
+
+                Navigator.pop(context);
+                parentSetState(() {});
+                _showOverlayToast('已新增 ${newRepo.name}', Icons.check);
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.purple.shade700),
+              child: const Text('新增'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==================== End Git 憑證管理 ====================
 
   void _showFileTransfer() async {
     // 檢查是否有 SSH 連線（優先使用當前 Tab 的連線）
@@ -14073,19 +16026,80 @@ class _TerminalScreenState extends State<TerminalScreen> {
       return;
     }
 
-    // 遠端檔案瀏覽狀態
+    // 遠端檔案瀏覽狀態 - 每次都重新取得當前路徑
     String currentPath = '/';
     List<Map<String, dynamic>> remoteFiles = [];
     bool isLoading = true;
-    bool isLoadingPath = true;  // 路徑讀取中
+    bool isLoadingPath = true;  // 每次開啟都重新讀取路徑
     String? selectedFile;
     String? errorMessage;
     SftpClient? sftpClient;
     final pathController = TextEditingController(text: '讀取路徑中...');
 
-    // 非同步取得當前路徑
+    // 取得 SSH session（用於獲取真實當前路徑）
+    final sshSession = currentTab?.sshSession ?? _sshSession;
+
+    // 非同步取得當前路徑 - 通過 SSH session 發送命令獲取真實路徑
     Future<void> fetchCurrentPath(StateSetter setDialogState) async {
       try {
+        // 方法：先嘗試通過 SSH session 寫入臨時檔案，再用 SFTP 讀取
+        // 這樣可以獲取到 shell 的真實當前目錄
+        if (sshSession != null) {
+          // 產生唯一的臨時檔案名稱
+          final tempFile = '/tmp/.tiprow_pwd_${DateTime.now().millisecondsSinceEpoch}';
+
+          // 發送 pwd 輸出到臨時檔案的命令（透過現有 shell session）
+          // 使用 echo $PWD 比 pwd 更可靠，因為 $PWD 是 shell 內建變數
+          final pwdCmd = 'echo \$PWD > $tempFile\n';
+          sshSession.write(utf8.encode(pwdCmd));
+
+          // 等待命令執行（增加等待時間以確保檔案寫入完成）
+          await Future.delayed(const Duration(milliseconds: 800));
+
+          // 透過 SFTP 讀取臨時檔案（最多重試 3 次）
+          sftpClient ??= await sshClient.sftp();
+          for (int retry = 0; retry < 3; retry++) {
+            try {
+              // 檢查檔案是否存在
+              await sftpClient!.stat(tempFile);
+
+              // 讀取檔案內容
+              final file = await sftpClient!.open(tempFile);
+              final content = await file.readBytes();
+              await file.close();
+
+              // 刪除臨時檔案
+              try {
+                await sftpClient!.remove(tempFile);
+              } catch (_) {}
+
+              final pwd = utf8.decode(content).trim();
+              if (pwd.isNotEmpty && pwd.startsWith('/')) {
+                currentPath = pwd;
+                setDialogState(() {
+                  pathController.text = pwd;
+                  isLoadingPath = false;
+                });
+                if (currentTab != null) {
+                  currentTab.currentRemotePath = pwd;
+                }
+                print('[FileTransfer] 成功取得當前路徑: $pwd (嘗試次數: ${retry + 1})');
+                return;
+              }
+              break;
+            } catch (e) {
+              print('[FileTransfer] 嘗試 ${retry + 1}/3 讀取臨時檔案失敗: $e');
+              if (retry < 2) {
+                // 等待更長時間後重試
+                await Future.delayed(const Duration(milliseconds: 500));
+              }
+            }
+          }
+          print('[FileTransfer] 無法透過臨時檔案取得路徑，嘗試備用方法');
+        }
+
+        // 備用方法：使用 sshClient.run（會返回 home 目錄）
+        print('[FileTransfer] 使用備用方法 sshClient.run');
         final result = await sshClient.run('pwd');
         final pwd = String.fromCharCodes(result).trim();
         if (pwd.isNotEmpty && pwd.startsWith('/')) {
@@ -14094,6 +16108,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
             pathController.text = pwd;
             isLoadingPath = false;
           });
+          if (currentTab != null) {
+            currentTab.currentRemotePath = pwd;
+          }
         } else {
           setDialogState(() {
             pathController.text = '/';
@@ -14147,6 +16164,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
           remoteFiles = files;
           isLoading = false;
         });
+        // 更新追蹤的路徑（當使用者在檔案瀏覽器中導航時）
+        if (currentTab != null) {
+          currentTab.currentRemotePath = path;
+        }
       } catch (e) {
         setDialogState(() {
           errorMessage = '無法載入目錄: $e';
@@ -14692,14 +16713,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Future<void> _uploadFileViaSFTP(SSHClient sshClient, String uploadDir, StateSetter setDialogState) async {
     try {
-      // 開啟檔案選擇器
-      final result = await FilePicker.platform.pickFiles();
+      // 開啟檔案選擇器 (使用最後使用的目錄)
+      final result = await FilePicker.platform.pickFiles(
+        initialDirectory: _lastLocalDirectory,
+      );
       if (result == null || result.files.isEmpty) return;
 
       final file = result.files.first;
       if (file.path == null) {
         _showOverlayToast('無法讀取檔案', Icons.error);
         return;
+      }
+
+      // 記錄最後使用的本地目錄
+      final filePath = file.path!;
+      final lastSlash = filePath.lastIndexOf(Platform.pathSeparator);
+      if (lastSlash > 0) {
+        _lastLocalDirectory = filePath.substring(0, lastSlash);
       }
 
       _showOverlayToast('正在上傳 ${file.name}...', Icons.upload);
@@ -14740,16 +16770,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       sftp.close();
 
-      // 選擇儲存位置
+      // 選擇儲存位置 (使用最後使用的目錄)
       final fileName = remotePath.split('/').last;
       final savePath = await FilePicker.platform.saveFile(
         dialogTitle: '儲存檔案',
         fileName: fileName,
+        initialDirectory: _lastLocalDirectory,
       );
 
       if (savePath == null) {
         _showOverlayToast('已取消', Icons.info);
         return;
+      }
+
+      // 記錄最後使用的本地目錄
+      final lastSlash = savePath.lastIndexOf(Platform.pathSeparator);
+      if (lastSlash > 0) {
+        _lastLocalDirectory = savePath.substring(0, lastSlash);
       }
 
       // 儲存檔案
@@ -20973,6 +23010,20 @@ negotiate security layer:i:1
       // 捕獲 tab 引用用於 stdout/stderr（避免切換 tab 後寫入錯誤的終端）
       final tabForOutput = currentTab;
 
+      // 取得初始工作目錄（在 shell 啟動後執行）
+      // 使用 sshClient.run 會在 home 目錄執行，所以我們先記錄 home 作為初始路徑
+      try {
+        final pwdResult = await _sshClient!.run('pwd');
+        final initialPath = String.fromCharCodes(pwdResult).trim();
+        if (initialPath.isNotEmpty && initialPath.startsWith('/')) {
+          if (currentTab != null) {
+            currentTab.currentRemotePath = initialPath;
+          }
+        }
+      } catch (e) {
+        debugPrint('[SSH] 無法取得初始路徑: $e');
+      }
+
       // 讀取 SSH 輸出 (使用 UTF-8 解碼以正確顯示 Unicode 字元)
       _sshSession!.stdout.listen((data) {
         if (tabForOutput != null) {
@@ -21376,62 +23427,476 @@ negotiate security layer:i:1
   }
 
   void _showThemeSettings() {
+    // 暫存自訂設定
+    bool tempUseCustom = _useCustomTheme;
+    Color? tempBackground = _customBackground;
+    Color? tempForeground = _customForeground;
+    Color? tempSidebar = _customSidebar;
+    Color? tempToolbar = _customToolbar;
+    Color? tempMenuBar = _customMenuBar;
+    Color? tempDialog = _customDialog;
+    Color? tempInput = _customInput;
+    Color? tempBorder = _customBorder;
+    Color? tempAccent = _customAccent;
+    Color? tempAIPanel = _customAIPanel;
+    String? tempBgImage = _customBackgroundImage;
+    String? tempSidebarImage = _customSidebarImage;
+    String? tempAIPanelImage = _customAIPanelImage;
+    double tempOpacity = _customBackgroundOpacity;
+
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF2A2A3E),
+          backgroundColor: themeDialog,
           title: Row(
             children: [
-              Icon(Icons.palette, color: Colors.white),
+              Icon(Icons.palette, color: themeForeground),
               const SizedBox(width: 12),
-              Text('主題配色', style: GoogleFonts.notoSansTc(color: Colors.white)),
+              Text('主題配色', style: GoogleFonts.notoSansTc(color: themeForeground)),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: _themes.keys.map((themeName) {
-              final isSelected = _currentTheme == themeName;
-              return ListTile(
-                leading: Icon(
-                  isSelected ? Icons.check_circle : Icons.circle_outlined,
-                  color: isSelected ? Colors.blue.shade400 : Colors.grey.shade600,
-                  size: 20,
-                ),
-                title: Text(themeName, style: TextStyle(color: Colors.white)),
-                trailing: Container(
-                  width: 60,
-                  height: 20,
-                  decoration: BoxDecoration(
-                    color: _themes[themeName]?.background,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: Colors.grey.shade600),
+          content: SizedBox(
+            width: 500,
+            height: 500,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ==================== 基礎主題選擇 ====================
+                  Text('基礎主題', style: TextStyle(color: themeForeground, fontSize: 14, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Container(
+                    height: 150,
+                    decoration: BoxDecoration(
+                      color: themeInput,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: themeBorder),
+                    ),
+                    child: ListView(
+                      children: _themes.keys.map((themeName) {
+                        final isSelected = _currentTheme == themeName;
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            isSelected ? Icons.check_circle : Icons.circle_outlined,
+                            color: isSelected ? Colors.blue.shade400 : themeForeground.withOpacity(0.5),
+                            size: 18,
+                          ),
+                          title: Text(themeName, style: TextStyle(color: themeForeground, fontSize: 12)),
+                          trailing: Container(
+                            width: 50,
+                            height: 16,
+                            decoration: BoxDecoration(
+                              color: _themes[themeName]?.background,
+                              borderRadius: BorderRadius.circular(3),
+                              border: Border.all(color: themeBorder),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: [
+                                Container(width: 6, height: 6, color: _themes[themeName]?.red),
+                                Container(width: 6, height: 6, color: _themes[themeName]?.green),
+                                Container(width: 6, height: 6, color: _themes[themeName]?.blue),
+                              ],
+                            ),
+                          ),
+                          onTap: () {
+                            setState(() => _currentTheme = themeName);
+                            setDialogState(() {});
+                            _saveSettings();
+                          },
+                        );
+                      }).toList(),
+                    ),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+
+                  const SizedBox(height: 16),
+                  Divider(color: themeBorder),
+                  const SizedBox(height: 8),
+
+                  // ==================== 自訂主題開關 ====================
+                  Row(
                     children: [
-                      Container(width: 8, height: 8, color: _themes[themeName]?.red),
-                      Container(width: 8, height: 8, color: _themes[themeName]?.green),
-                      Container(width: 8, height: 8, color: _themes[themeName]?.blue),
-                      Container(width: 8, height: 8, color: _themes[themeName]?.yellow),
+                      Text('啟用自訂主題', style: TextStyle(color: themeForeground, fontSize: 14, fontWeight: FontWeight.bold)),
+                      const Spacer(),
+                      Switch(
+                        value: tempUseCustom,
+                        activeColor: Colors.blue,
+                        onChanged: (v) {
+                          tempUseCustom = v;
+                          setDialogState(() {});
+                        },
+                      ),
                     ],
                   ),
-                ),
-                dense: true,
-                onTap: () {
-                  setState(() {
-                    _currentTheme = themeName;
-                  });
+
+                  if (tempUseCustom) ...[
+                    const SizedBox(height: 12),
+                    Text('自訂顏色', style: TextStyle(color: themeForeground.withOpacity(0.7), fontSize: 12)),
+                    const SizedBox(height: 8),
+
+                    // 顏色選擇區域
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _buildColorPickerTile('背景', tempBackground ?? themeBackground, (c) {
+                          tempBackground = c;
+                          setDialogState(() {});
+                        }, setDialogState, componentId: 'background'),
+                        _buildColorPickerTile('文字', tempForeground ?? themeForeground, (c) {
+                          tempForeground = c;
+                          setDialogState(() {});
+                        }, setDialogState),
+                        _buildColorPickerTile('側邊欄', tempSidebar ?? themeSidebar, (c) {
+                          tempSidebar = c;
+                          setDialogState(() {});
+                        }, setDialogState, componentId: 'sidebar'),
+                        _buildColorPickerTile('工具欄', tempToolbar ?? themeToolbar, (c) {
+                          tempToolbar = c;
+                          setDialogState(() {});
+                        }, setDialogState, componentId: 'toolbar'),
+                        _buildColorPickerTile('選單欄', tempMenuBar ?? themeMenuBar, (c) {
+                          tempMenuBar = c;
+                          setDialogState(() {});
+                        }, setDialogState, componentId: 'menubar'),
+                        _buildColorPickerTile('對話框', tempDialog ?? themeDialog, (c) {
+                          tempDialog = c;
+                          setDialogState(() {});
+                        }, setDialogState, componentId: 'dialog'),
+                        _buildColorPickerTile('輸入框', tempInput ?? themeInput, (c) {
+                          tempInput = c;
+                          setDialogState(() {});
+                        }, setDialogState),
+                        _buildColorPickerTile('邊框', tempBorder ?? themeBorder, (c) {
+                          tempBorder = c;
+                          setDialogState(() {});
+                        }, setDialogState),
+                        _buildColorPickerTile('強調色', tempAccent ?? themeAccent, (c) {
+                          tempAccent = c;
+                          setDialogState(() {});
+                        }, setDialogState),
+                        _buildColorPickerTile('AI 面板', tempAIPanel ?? themeAIPanel, (c) {
+                          tempAIPanel = c;
+                          setDialogState(() {});
+                        }, setDialogState, componentId: 'aipanel'),
+                      ],
+                    ),
+
+                  ],
+
+                  // 背景圖片區塊 (不需要啟用自訂主題也可使用)
+                  const SizedBox(height: 16),
+                  Divider(color: themeBorder),
+                  const SizedBox(height: 8),
+                  Text('背景圖片', style: TextStyle(color: themeForeground, fontSize: 14, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+
+                  // 背景圖片選擇
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildImagePickerTile('終端機', tempBgImage, (path) {
+                          tempBgImage = path;
+                          setDialogState(() {});
+                        }),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _buildImagePickerTile('側邊欄', tempSidebarImage, (path) {
+                          tempSidebarImage = path;
+                          setDialogState(() {});
+                        }),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _buildImagePickerTile('AI 面板', tempAIPanelImage, (path) {
+                          tempAIPanelImage = path;
+                          setDialogState(() {});
+                        }),
+                      ),
+                    ],
+                  ),
+
+                  if (tempBgImage != null || tempSidebarImage != null || tempAIPanelImage != null) ...[
+                    const SizedBox(height: 12),
+                    Text('背景透明度: ${(tempOpacity * 100).toInt()}%', style: TextStyle(color: themeForeground.withOpacity(0.7), fontSize: 12)),
+                    Slider(
+                      value: tempOpacity,
+                      min: 0.1,
+                      max: 1.0,
+                      divisions: 9,
+                      activeColor: Colors.blue,
+                      onChanged: (v) {
+                        tempOpacity = v;
+                        setDialogState(() {});
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            if (tempUseCustom || tempBgImage != null || tempSidebarImage != null || tempAIPanelImage != null)
+              TextButton(
+                onPressed: () {
+                  // 重置所有自訂設定
+                  tempBackground = null;
+                  tempForeground = null;
+                  tempSidebar = null;
+                  tempToolbar = null;
+                  tempMenuBar = null;
+                  tempDialog = null;
+                  tempInput = null;
+                  tempBorder = null;
+                  tempAccent = null;
+                  tempAIPanel = null;
+                  tempBgImage = null;
+                  tempSidebarImage = null;
+                  tempAIPanelImage = null;
+                  tempOpacity = 0.3;
                   setDialogState(() {});
-                  _saveSettings();
                 },
-              );
-            }).toList(),
+                child: Text('重置', style: TextStyle(color: Colors.orange)),
+              ),
+            TextButton(
+              onPressed: () {
+                setState(() => _highlightedComponent = null);
+                Navigator.pop(context);
+              },
+              child: Text('取消', style: TextStyle(color: themeForeground.withOpacity(0.7))),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue),
+              onPressed: () {
+                setState(() {
+                  _useCustomTheme = tempUseCustom;
+                  _customBackground = tempBackground;
+                  _customForeground = tempForeground;
+                  _customSidebar = tempSidebar;
+                  _customToolbar = tempToolbar;
+                  _customMenuBar = tempMenuBar;
+                  _customDialog = tempDialog;
+                  _customInput = tempInput;
+                  _customBorder = tempBorder;
+                  _customAccent = tempAccent;
+                  _customAIPanel = tempAIPanel;
+                  _customBackgroundImage = tempBgImage;
+                  _customSidebarImage = tempSidebarImage;
+                  _customAIPanelImage = tempAIPanelImage;
+                  _customBackgroundOpacity = tempOpacity;
+                  _highlightedComponent = null;
+                });
+                _saveSettings();
+                Navigator.pop(context);
+              },
+              child: Text('套用', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 顏色選擇器小元件
+  Widget _buildColorPickerTile(String label, Color currentColor, Function(Color) onColorChanged, Function(void Function()) setDialogState, {String? componentId}) {
+    return InkWell(
+      onTap: () {
+        // 設定高亮組件
+        if (componentId != null) {
+          setState(() => _highlightedComponent = componentId);
+        }
+        _showColorPicker(label, currentColor, onColorChanged, setDialogState, componentId: componentId);
+      },
+      child: Container(
+        width: 100,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: BoxDecoration(
+          color: themeInput,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: themeBorder),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 20,
+              height: 20,
+              decoration: BoxDecoration(
+                color: currentColor,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: themeForeground.withOpacity(0.3)),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(label, style: TextStyle(color: themeForeground, fontSize: 11), overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 圖片選擇器小元件
+  Widget _buildImagePickerTile(String label, String? currentPath, Function(String?) onPathChanged) {
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: themeInput,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: themeBorder),
+        image: currentPath != null
+            ? DecorationImage(
+                image: FileImage(File(currentPath)),
+                fit: BoxFit.cover,
+                opacity: 0.3,
+              )
+            : null,
+      ),
+      child: Column(
+        children: [
+          Text(label, style: TextStyle(color: themeForeground, fontSize: 11)),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                icon: Icon(Icons.image, size: 18, color: themeForeground.withOpacity(0.7)),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                onPressed: () async {
+                  final result = await FilePicker.platform.pickFiles(type: FileType.image);
+                  if (result != null && result.files.single.path != null) {
+                    onPathChanged(result.files.single.path);
+                  }
+                },
+                tooltip: '選擇圖片',
+              ),
+              if (currentPath != null)
+                IconButton(
+                  icon: Icon(Icons.clear, size: 18, color: Colors.red.shade300),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                  onPressed: () => onPathChanged(null),
+                  tooltip: '清除',
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 顏色選擇器對話框
+  void _showColorPicker(String label, Color currentColor, Function(Color) onColorChanged, Function(void Function()) parentSetState, {String? componentId}) {
+    Color tempColor = currentColor;
+    final textController = TextEditingController(text: currentColor.value.toRadixString(16).padLeft(8, '0').toUpperCase());
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: themeDialog,
+          title: Text('選擇 $label 顏色', style: TextStyle(color: themeForeground, fontSize: 16)),
+          content: SizedBox(
+            width: 300,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 預覽
+                Container(
+                  width: double.infinity,
+                  height: 50,
+                  decoration: BoxDecoration(
+                    color: tempColor,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: themeBorder),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Hex 輸入
+                TextField(
+                  controller: textController,
+                  style: TextStyle(color: themeForeground, fontSize: 14),
+                  decoration: InputDecoration(
+                    labelText: 'Hex 色碼 (AARRGGBB)',
+                    labelStyle: TextStyle(color: themeForeground.withOpacity(0.7)),
+                    prefixText: '#',
+                    prefixStyle: TextStyle(color: themeForeground),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: themeBorder)),
+                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.blue)),
+                  ),
+                  onChanged: (value) {
+                    final hex = value.replaceAll('#', '');
+                    if (hex.length == 6 || hex.length == 8) {
+                      try {
+                        final colorValue = int.parse(hex.length == 6 ? 'FF$hex' : hex, radix: 16);
+                        tempColor = Color(colorValue);
+                        setDialogState(() {});
+                      } catch (_) {}
+                    }
+                  },
+                ),
+                const SizedBox(height: 16),
+
+                // 常用顏色
+                Text('快速選擇', style: TextStyle(color: themeForeground.withOpacity(0.7), fontSize: 12)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    Colors.red, Colors.pink, Colors.purple, Colors.deepPurple,
+                    Colors.indigo, Colors.blue, Colors.lightBlue, Colors.cyan,
+                    Colors.teal, Colors.green, Colors.lightGreen, Colors.lime,
+                    Colors.yellow, Colors.amber, Colors.orange, Colors.deepOrange,
+                    Colors.brown, Colors.grey, Colors.blueGrey,
+                    Colors.black, Colors.white,
+                    const Color(0xFF282A36), const Color(0xFF1E1E2E), const Color(0xFF2D2D2D),
+                  ].map((c) => InkWell(
+                    onTap: () {
+                      tempColor = c;
+                      textController.text = c.value.toRadixString(16).padLeft(8, '0').toUpperCase();
+                      setDialogState(() {});
+                    },
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: c,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: tempColor == c ? Colors.blue : themeBorder, width: tempColor == c ? 2 : 1),
+                      ),
+                    ),
+                  )).toList(),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('關閉', style: TextStyle(color: Colors.white)),
+              onPressed: () {
+                // 清除高亮
+                setState(() => _highlightedComponent = null);
+                Navigator.pop(context);
+              },
+              child: Text('取消', style: TextStyle(color: themeForeground.withOpacity(0.7))),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue),
+              onPressed: () {
+                onColorChanged(tempColor);
+                parentSetState(() {});
+                // 清除高亮
+                setState(() => _highlightedComponent = null);
+                Navigator.pop(context);
+              },
+              child: Text('確定', style: TextStyle(color: Colors.white)),
             ),
           ],
         ),
@@ -22938,6 +25403,17 @@ negotiate security layer:i:1
       tab.connectedHost = '$username@$host';
       tab.name = '$username@${host.split('.').first}';
 
+      // 取得初始工作目錄
+      try {
+        final pwdResult = await client.run('pwd');
+        final initialPath = String.fromCharCodes(pwdResult).trim();
+        if (initialPath.isNotEmpty && initialPath.startsWith('/')) {
+          tab.currentRemotePath = initialPath;
+        }
+      } catch (e) {
+        debugPrint('[SSH] 無法取得初始路徑: $e');
+      }
+
       // 監聽輸出
       session.stdout.listen((data) {
         tab.terminal.write(String.fromCharCodes(data));
@@ -23183,6 +25659,9 @@ class TerminalTab {
   String currentAgentStep = '';
   String? currentAgentTask;
   List<Map<String, dynamic>> agentHistory = [];
+
+  // 追蹤遠端工作目錄
+  String? currentRemotePath;
 
   // Available tab colors
   static const List<Color> availableColors = [
@@ -23516,4 +25995,69 @@ class _PortForward {
     serverSocket?.close();
     remoteForward?.close();
   }
+}
+
+// Git 憑證管理 - 本地加密儲存，不上傳伺服器
+class GitToken {
+  final String id;
+  String name;
+  String platform; // 'github' or 'gitlab'
+  String token; // 加密儲存
+  DateTime createdAt;
+
+  GitToken({
+    required this.id,
+    required this.name,
+    required this.platform,
+    required this.token,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'platform': platform,
+    'token': token,
+    'createdAt': createdAt.toIso8601String(),
+  };
+
+  factory GitToken.fromJson(Map<String, dynamic> json) => GitToken(
+    id: json['id'],
+    name: json['name'],
+    platform: json['platform'],
+    token: json['token'],
+    createdAt: DateTime.tryParse(json['createdAt'] ?? '') ?? DateTime.now(),
+  );
+}
+
+class GitRepo {
+  final String id;
+  String name;
+  String url; // Git repo URL
+  String tokenId; // 關聯的 token ID
+  String? username; // 可選，GitHub 可用 token 作為密碼
+
+  GitRepo({
+    required this.id,
+    required this.name,
+    required this.url,
+    required this.tokenId,
+    this.username,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'url': url,
+    'tokenId': tokenId,
+    'username': username,
+  };
+
+  factory GitRepo.fromJson(Map<String, dynamic> json) => GitRepo(
+    id: json['id'],
+    name: json['name'],
+    url: json['url'],
+    tokenId: json['tokenId'],
+    username: json['username'],
+  );
 }

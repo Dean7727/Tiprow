@@ -13,7 +13,7 @@ class AIService {
   String _licenseType = 'none';
   bool _licenseValid = false;
   bool _licenseExpired = false;
-  String _systemPrompt = 'You are a helpful terminal assistant. Help users with shell commands, SSH connections, and system administration tasks. Be concise and provide practical solutions.';
+  String _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。協助使用者處理 shell 指令、SSH 連線和系統管理任務。請簡潔扼要地提供實用的解決方案。';
 
   // Token 限額（從後台同步）
   Map<String, int> _dailyLimits = {'input': 0, 'output': 0};
@@ -74,7 +74,7 @@ class AIService {
       _systemPrompt = prompt;
     } else {
       // 如果是空的，恢復預設
-      _systemPrompt = 'You are a helpful terminal assistant. Help users with shell commands, SSH connections, and system administration tasks. Be concise and provide practical solutions.';
+      _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。協助使用者處理 shell 指令、SSH 連線和系統管理任務。請簡潔扼要地提供實用的解決方案。';
     }
   }
 
