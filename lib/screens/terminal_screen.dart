@@ -14788,23 +14788,72 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  /// 載入 Git 憑證 (本地)
+  /// 載入 Git 憑證 (本地 + 後端同步)
   Future<void> _loadGitCredentials() async {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      // 載入 tokens
+      // 先載入本地資料
       final tokensJson = prefs.getString('git_tokens');
       if (tokensJson != null) {
         final List<dynamic> tokensList = jsonDecode(tokensJson);
         _gitTokens = tokensList.map((t) => GitToken.fromJson(t)).toList();
       }
 
-      // 載入 repos
       final reposJson = prefs.getString('git_repos');
       if (reposJson != null) {
         final List<dynamic> reposList = jsonDecode(reposJson);
         _gitRepos = reposList.map((r) => GitRepo.fromJson(r)).toList();
+      }
+
+      // 嘗試從後端載入 (如果有登入)
+      final token = await _authService.getToken();
+      if (token != null) {
+        try {
+          // 載入 Git Tokens
+          final tokensResponse = await http.get(
+            Uri.parse('${ApiConfig.baseUrl}/sync/git-tokens'),
+            headers: ApiConfig.authHeaders(token),
+          ).timeout(const Duration(seconds: 10));
+
+          if (tokensResponse.statusCode == 200) {
+            final tokensData = jsonDecode(tokensResponse.body);
+            if (tokensData['success'] == true && tokensData['tokens'] != null) {
+              final serverTokens = (tokensData['tokens'] as List)
+                  .map((t) => GitToken.fromJson(t))
+                  .toList();
+              // 如果後端有資料且本地沒有，用後端的
+              if (serverTokens.isNotEmpty && _gitTokens.isEmpty) {
+                _gitTokens = serverTokens;
+                await prefs.setString('git_tokens', jsonEncode(_gitTokens.map((t) => t.toJson()).toList()));
+                print('[Git] Loaded ${_gitTokens.length} tokens from server');
+              }
+            }
+          }
+
+          // 載入 Git Repos
+          final reposResponse = await http.get(
+            Uri.parse('${ApiConfig.baseUrl}/sync/git-repos'),
+            headers: ApiConfig.authHeaders(token),
+          ).timeout(const Duration(seconds: 10));
+
+          if (reposResponse.statusCode == 200) {
+            final reposData = jsonDecode(reposResponse.body);
+            if (reposData['success'] == true && reposData['repos'] != null) {
+              final serverRepos = (reposData['repos'] as List)
+                  .map((r) => GitRepo.fromJson(r))
+                  .toList();
+              // 如果後端有資料且本地沒有，用後端的
+              if (serverRepos.isNotEmpty && _gitRepos.isEmpty) {
+                _gitRepos = serverRepos;
+                await prefs.setString('git_repos', jsonEncode(_gitRepos.map((r) => r.toJson()).toList()));
+                print('[Git] Loaded ${_gitRepos.length} repos from server');
+              }
+            }
+          }
+        } catch (e) {
+          print('[Git] Error loading from server: $e');
+        }
       }
 
       print('[Git] Loaded ${_gitTokens.length} tokens, ${_gitRepos.length} repos');
@@ -14813,18 +14862,44 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  /// 儲存 Git 憑證 (本地加密)
+  /// 儲存 Git 憑證 (本地加密 + 後端同步)
   Future<void> _saveGitCredentials() async {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      // 儲存 tokens (token 已加密)
+      // 儲存到本地 (token 已加密)
       await prefs.setString('git_tokens', jsonEncode(_gitTokens.map((t) => t.toJson()).toList()));
-
-      // 儲存 repos
       await prefs.setString('git_repos', jsonEncode(_gitRepos.map((r) => r.toJson()).toList()));
 
-      print('[Git] Saved ${_gitTokens.length} tokens, ${_gitRepos.length} repos');
+      print('[Git] Saved ${_gitTokens.length} tokens, ${_gitRepos.length} repos locally');
+
+      // 同步到後端 (如果有登入)
+      final token = await _authService.getToken();
+      if (token != null) {
+        try {
+          // 同步 Git Tokens
+          await http.post(
+            Uri.parse('${ApiConfig.baseUrl}/sync/git-tokens'),
+            headers: ApiConfig.authHeaders(token),
+            body: jsonEncode({
+              'tokens': _gitTokens.map((t) => t.toJson()).toList(),
+            }),
+          ).timeout(const Duration(seconds: 10));
+
+          // 同步 Git Repos
+          await http.post(
+            Uri.parse('${ApiConfig.baseUrl}/sync/git-repos'),
+            headers: ApiConfig.authHeaders(token),
+            body: jsonEncode({
+              'repos': _gitRepos.map((r) => r.toJson()).toList(),
+            }),
+          ).timeout(const Duration(seconds: 10));
+
+          print('[Git] Synced to server');
+        } catch (e) {
+          print('[Git] Error syncing to server: $e');
+        }
+      }
     } catch (e) {
       print('[Git] Error saving credentials: $e');
     }
