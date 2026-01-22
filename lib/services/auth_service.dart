@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,6 +26,9 @@ class AuthService {
   // 登入
   Future<AuthResult> login(String email, String password) async {
     try {
+      print('[AuthService] Attempting login for: $email');
+      print('[AuthService] API URL: ${ApiConfig.baseUrl}${ApiConfig.login}');
+
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}${ApiConfig.login}'),
         headers: ApiConfig.headers,
@@ -32,8 +36,9 @@ class AuthService {
           'email': email,
           'password': password,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
+      print('[AuthService] Response status: ${response.statusCode}');
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 200 && data['success'] == true) {
@@ -62,10 +67,17 @@ class AuthService {
           message: data['message'] ?? '登入失敗',
         );
       }
-    } catch (e) {
+    } on TimeoutException {
+      print('[AuthService] Login timeout');
       return AuthResult(
         success: false,
-        message: '無法連接伺服器，請檢查網路連線',
+        message: '連線逾時，請檢查網路連線後重試',
+      );
+    } catch (e) {
+      print('[AuthService] Login error: $e');
+      return AuthResult(
+        success: false,
+        message: '無法連接伺服器: ${e.toString().substring(0, e.toString().length > 50 ? 50 : e.toString().length)}',
       );
     }
   }
@@ -77,6 +89,8 @@ class AuthService {
     required String username,
   }) async {
     try {
+      print('[AuthService] Google login for: $email');
+
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/auth/google/app'),
         headers: ApiConfig.headers,
@@ -85,8 +99,9 @@ class AuthService {
           'email': email,
           'username': username,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
+      print('[AuthService] Google login response: ${response.statusCode}');
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 200 && data['success'] == true) {
@@ -124,12 +139,15 @@ class AuthService {
   // Discord 登入 (使用 token 從 callback)
   Future<AuthResult> discordLogin(String authCode) async {
     try {
+      print('[AuthService] Discord login with code');
+
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/auth/discord/callback'),
         headers: ApiConfig.headers,
         body: jsonEncode({'code': authCode}),
-      );
+      ).timeout(const Duration(seconds: 15));
 
+      print('[AuthService] Discord login response: ${response.statusCode}');
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 200 && data['success'] == true) {
@@ -167,6 +185,8 @@ class AuthService {
   // 註冊 (保留但不使用)
   Future<AuthResult> register(String email, String username, String password) async {
     try {
+      print('[AuthService] Register for: $email');
+
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}${ApiConfig.register}'),
         headers: ApiConfig.headers,
@@ -175,8 +195,9 @@ class AuthService {
           'username': username,
           'password': password,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
+      print('[AuthService] Register response: ${response.statusCode}');
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 201 && data['success'] == true) {
