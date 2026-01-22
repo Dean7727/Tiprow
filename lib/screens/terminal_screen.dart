@@ -793,7 +793,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // 可用模型列表 (從後台 API 動態獲取)
   List<String> _availableAIModels = ['llama3.2'];  // 預設模型
   /// AI Permission Levels: 'none', 'readonly', 'approval', 'full'
-  String _aiPermissionLevel = 'approval';  // 預設需要確認，安全模式
+  String _aiPermissionLevel = 'full';  // 預設自動執行模式，提升效率
   // Token 用量追蹤
   TokenUsage _tokenUsage = TokenUsage();
   // AI Agent 待確認指令
