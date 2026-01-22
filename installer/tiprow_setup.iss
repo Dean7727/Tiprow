@@ -1,8 +1,8 @@
 ; Tiprow Installer Script for Inno Setup
-; Version 2.1.2
+; Version 2.1.3
 
 #define MyAppName "Tiprow"
-#define MyAppVersion "2.1.2"
+#define MyAppVersion "2.1.3"
 #define MyAppPublisher "TechGenius Labs"
 #define MyAppURL "https://techgenius.tiprow.ngrok.app"
 #define MyAppExeName "Tiprow.exe"
