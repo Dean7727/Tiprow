@@ -107,7 +107,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   bool _intentionalShellStop = false;
 
   // Update check
-  static const String _currentVersion = '1.4.0';
+  static const String _currentVersion = '2.0.1';
   String? _latestVersion;
   String? _updateUrl;
   bool _hasUpdate = false;
@@ -1952,13 +1952,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   /// 終端鍵盤事件處理器 - 攔截快捷鍵避免被終端處理
-  /// 只負責攔截，實際操作由 _globalKeyHandler 處理
+  /// 只攔截 Alt 組合鍵，所有 Ctrl 鍵都直接傳給終端（讓 nano/vi 等程式正常運作）
   KeyEventResult _handleTerminalKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
     final isAlt = HardwareKeyboard.instance.isAltPressed;
-    final isCtrl = HardwareKeyboard.instance.isControlPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
+    final isCtrl = HardwareKeyboard.instance.isControlPressed;
     final key = event.logicalKey;
 
     // 檢查是否為需要攔截的快捷鍵
@@ -1967,79 +1967,50 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final isNumberKey = key.keyId >= LogicalKeyboardKey.digit1.keyId &&
                         key.keyId <= LogicalKeyboardKey.digit9.keyId;
 
+    // Ctrl+Shift+C - 複製 (Linux 風格，優先檢查)
+    if (isCtrl && isShift && key == LogicalKeyboardKey.keyC) {
+      _copyToClipboard();
+      return KeyEventResult.handled;
+    }
+
+    // Ctrl+Shift+V - 貼上 (Linux 風格，優先檢查)
+    if (isCtrl && isShift && key == LogicalKeyboardKey.keyV) {
+      _pasteFromClipboard();
+      return KeyEventResult.handled;
+    }
+
+    // Ctrl+C - 完全不攔截，直接讓終端處理 (發送 SIGINT / 退出程式)
+    // 使用者可以用 Ctrl+Shift+C 或滑鼠選取自動複製來複製文字
+    if (isCtrl && !isShift && key == LogicalKeyboardKey.keyC) {
+      return KeyEventResult.ignored;
+    }
+
+    // Ctrl+V - 完全不攔截，使用者可用 Ctrl+Shift+V 或右鍵貼上
+    // 這樣在 vim/nano 等程式中 Ctrl+V 可以正常使用
+    if (isCtrl && !isShift && key == LogicalKeyboardKey.keyV) {
+      return KeyEventResult.ignored;
+    }
+
     // Alt+字母、Alt+數字 (如 Alt+K, Alt+P, Alt+T, Alt+W, Alt+1~9)
-    // 攔截但不處理，讓 _globalKeyHandler 處理
+    // 攔截讓 _globalKeyHandler 處理
     if (isAlt && (isLetterKey || isNumberKey)) {
       return KeyEventResult.handled;
     }
 
-    // Ctrl+Shift+字母 (如 Ctrl+Shift+K, Ctrl+Shift+S 等)
-    if (isCtrl && isShift && isLetterKey) {
+    // Alt+Shift+字母 (如 Alt+Shift+K, Alt+Shift+S 等)
+    if (isAlt && isShift && isLetterKey) {
       return KeyEventResult.handled;
     }
 
-    // Ctrl+特定字母 (應用級快捷鍵，非終端控制字符)
-    // 重要：當有 SSH 連線時，不攔截 Ctrl+單鍵，讓 nano/vi 等終端程式正常運作
-    if (isCtrl && !isShift) {
-      // 檢查當前分頁是否有 SSH 連線
-      final hasSSHConnection = _terminalTabs.isNotEmpty &&
-          _terminalTabs[_activeTerminalTabIndex].isConnected;
-
-      // 如果有 SSH 連線，只攔截不會影響終端的快捷鍵
-      if (hasSSHConnection) {
-        // Ctrl+X 兩次快速退出 SSH (不攔截第一次，讓 nano 等程式正常使用)
-        if (key == LogicalKeyboardKey.keyX) {
-          final now = DateTime.now();
-          if (_lastCtrlXTime != null &&
-              now.difference(_lastCtrlXTime!).inMilliseconds < 300) {
-            // 兩次 Ctrl+X 在 300ms 內，中斷 SSH 連線
-            _lastCtrlXTime = null;
-            _disconnect();
-            _showOverlayToast('SSH 已中斷 (Ctrl+X x2)', Icons.link_off);
-            return KeyEventResult.handled;
-          }
-          _lastCtrlXTime = now;
-          // 不攔截第一次，讓終端程式正常使用 Ctrl+X
-          return KeyEventResult.ignored;
-        }
-
-        final safeShortcutKeys = {
-          LogicalKeyboardKey.comma, // 設定 (Ctrl+,)
-          LogicalKeyboardKey.equal, // 放大 (Ctrl++)
-          LogicalKeyboardKey.minus, // 縮小 (Ctrl+-)
-        };
-        if (safeShortcutKeys.contains(key)) {
-          return KeyEventResult.handled;
-        }
-        // 其他 Ctrl+單鍵 不攔截，讓終端處理（nano/vi 優先）
-        return KeyEventResult.ignored;
-      }
-
-      // 沒有 SSH 連線時，攔截所有應用快捷鍵
-      final appShortcutKeys = {
-        LogicalKeyboardKey.keyN,  // 新連線
-        LogicalKeyboardKey.keyD,  // 中斷連線
-        LogicalKeyboardKey.keyR,  // 重新連線
-        LogicalKeyboardKey.keyL,  // 清除螢幕
-        LogicalKeyboardKey.keyE,  // 編碼
-        LogicalKeyboardKey.keyB,  // 側邊欄
-        LogicalKeyboardKey.keyG,  // 群組
-        LogicalKeyboardKey.keyK,  // SSH 金鑰
-        LogicalKeyboardKey.keyT,  // 檔案傳輸
-        LogicalKeyboardKey.keyF,  // 通訊轉發
-        LogicalKeyboardKey.keyU,  // Theme
-        LogicalKeyboardKey.keyS,  // Screenshot
-        LogicalKeyboardKey.keyX,  // 開啟 AI
-        LogicalKeyboardKey.keyO,  // 重設縮放
-        LogicalKeyboardKey.comma, // 設定
-        LogicalKeyboardKey.equal, // 放大
-        LogicalKeyboardKey.minus, // 縮小
-        LogicalKeyboardKey.digit1, // Terminal 1
-        LogicalKeyboardKey.digit2, // Terminal 2
-        LogicalKeyboardKey.digit3, // Terminal 3
-        LogicalKeyboardKey.digit4, // Terminal 4
+    // Alt+特殊鍵 (如 Alt+, Alt++ Alt+-)
+    if (isAlt) {
+      final altSpecialKeys = {
+        LogicalKeyboardKey.comma,  // 設定 (Alt+,)
+        LogicalKeyboardKey.equal,  // 放大 (Alt++)
+        LogicalKeyboardKey.minus,  // 縮小 (Alt+-)
+        LogicalKeyboardKey.f4,     // 退出 (Alt+F4)
       };
-      if (appShortcutKeys.contains(key)) {
+      if (altSpecialKeys.contains(key)) {
         return KeyEventResult.handled;
       }
     }
@@ -2054,20 +2025,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
       return KeyEventResult.handled;
     }
 
+    // 其他 Ctrl 組合鍵都不攔截，直接傳給終端 (讓 screen/nano/vim 正常運作)
     return KeyEventResult.ignored;
   }
 
   /// 全域鍵盤處理器 - 處理快捷鍵
+  /// 所有應用快捷鍵都使用 Alt 組合，Ctrl 完全不攔截（讓 nano/vi 等終端程式正常運作）
   bool _globalKeyHandler(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
 
     final isAlt = HardwareKeyboard.instance.isAltPressed;
-    final isCtrl = HardwareKeyboard.instance.isControlPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
     final key = event.logicalKey;
 
-    // === Ctrl+Shift 組合鍵 ===
-    if (isCtrl && isShift) {
+    // === Alt+Shift 組合鍵 ===
+    if (isAlt && isShift) {
       if (key == LogicalKeyboardKey.keyK) {
         _clearScrollback();  // 滾動緩衝區清除
         return true;
@@ -2108,40 +2080,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _showSearch();  // 文字搜尋
         return true;
       }
-    }
-
-    // === Ctrl 單獨 ===
-    // 重要：當有 SSH 連線時，不攔截 Ctrl+單鍵，讓 nano/vi 等終端程式正常運作
-    // Ctrl+單鍵 在 SSH 連線時會直接發送到遠端終端
-    if (isCtrl && !isShift && !isAlt) {
-      // 檢查當前分頁是否有 SSH 連線
-      final hasSSHConnection = _terminalTabs.isNotEmpty &&
-          _terminalTabs[_activeTerminalTabIndex].isConnected;
-
-      // 如果有 SSH 連線，只處理少數不會影響終端的快捷鍵
-      if (hasSSHConnection) {
-        // 這些快捷鍵即使在 SSH 連線時也可以使用（不會與 nano/vi 衝突）
-        if (key == LogicalKeyboardKey.comma) {
-          _openSettings();  // 設定 (Ctrl+,)
-          return true;
-        }
-        if (key == LogicalKeyboardKey.equal) {
-          _zoomIn();  // 放大 (Ctrl++)
-          return true;
-        }
-        if (key == LogicalKeyboardKey.minus) {
-          _zoomOut();  // 縮小 (Ctrl+-)
-          return true;
-        }
-        // 其他 Ctrl+單鍵 讓終端處理（nano/vi 優先）
-        return false;
-      }
-
-      // 沒有 SSH 連線時，處理所有 Ctrl+單鍵 快捷鍵（本地 shell 模式）
-      if (key == LogicalKeyboardKey.keyN) {
-        _addConnection();  // 新增連線
+      if (key == LogicalKeyboardKey.keyC) {
+        _copyToClipboard();  // 複製
         return true;
       }
+      if (key == LogicalKeyboardKey.keyU) {
+        _checkForUpdates();  // 檢查更新
+        return true;
+      }
+    }
+
+    // === Alt 單獨組合鍵 ===
+    if (isAlt && !isShift) {
+      // 連線管理
       if (key == LogicalKeyboardKey.keyD) {
         _disconnectSSH();  // 中斷連線
         return true;
@@ -2167,7 +2118,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _showSidebarGroups();  // 側邊欄群組
         return true;
       }
-      if (key == LogicalKeyboardKey.keyK) {
+      if (key == LogicalKeyboardKey.keyY) {
         _openSSHKeys();  // SSH 金鑰
         return true;
       }
@@ -2175,8 +2126,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _showFileTransfer();  // 檔案傳輸
         return true;
       }
-      if (key == LogicalKeyboardKey.keyF) {
-        _showPortForwarding();  // 通訊轉發
+      if (key == LogicalKeyboardKey.keyP) {
+        _showPortForwarding();  // 通訊轉發 (Port forwarding)
         return true;
       }
       if (key == LogicalKeyboardKey.keyU) {
@@ -2198,22 +2149,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return true;
       }
       if (key == LogicalKeyboardKey.comma) {
-        _openSettings();  // 設定
+        _openSettings();  // 設定 (Alt+,)
         return true;
       }
       if (key == LogicalKeyboardKey.equal) {
-        _zoomIn();  // 放大
+        _zoomIn();  // 放大 (Alt++)
         return true;
       }
       if (key == LogicalKeyboardKey.minus) {
-        _zoomOut();  // 縮小
+        _zoomOut();  // 縮小 (Alt+-)
         return true;
       }
       if (key == LogicalKeyboardKey.keyO) {
         _resetZoom();  // 重設縮放
         return true;
       }
-      // Terminal 切換 Ctrl+1,2,3,4
+      // Terminal 切換 Alt+1,2,3,4
       if (key == LogicalKeyboardKey.digit1 && _terminalTabs.isNotEmpty) {
         setState(() => _activeTerminalTabIndex = 0);
         return true;
@@ -2358,20 +2309,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'exit': ShortcutConfig(alt: true, key: LogicalKeyboardKey.f4, label: 'Alt+F4'),
 
           // === 終端操作 ===
-          'copy': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyC, label: 'Ctrl+Shift+C'),
-          'paste': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+Shift+V'),
-          'select_all': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+Shift+A'),
+          'copy': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyC, label: 'Alt+Shift+C'),
+          'paste': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Alt+Shift+V'),
+          'select_all': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Alt+Shift+A'),
           'clear_screen': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyL, label: 'Alt+L'),
           'encoding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyE, label: 'Alt+E'),
-          'clear_scrollback': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyK, label: 'Ctrl+Shift+K'),
+          'clear_scrollback': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyK, label: 'Alt+Shift+K'),
 
           // === 搜尋 ===
-          'find': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyF, label: 'Ctrl+Shift+F'),
+          'find': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyF, label: 'Alt+Shift+F'),
           'command_search': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyK, label: 'Alt+K'),
 
           // === 工具 ===
           'file_transfer': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyT, label: 'Alt+T'),
-          'port_forwarding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyF, label: 'Alt+F'),
+          'port_forwarding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyP, label: 'Alt+P'),
           'ssh_keys': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyY, label: 'Alt+Y'),
           'screenshot': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyS, label: 'Alt+S'),
           'sidebar_groups': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyG, label: 'Alt+G'),
@@ -2380,36 +2331,36 @@ class _TerminalScreenState extends State<TerminalScreen> {
           // === 視窗操作 ===
           'fullscreen': ShortcutConfig(key: LogicalKeyboardKey.f11, label: 'F11'),
           'toggle_sidebar': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyB, label: 'Alt+B'),
-          'zoom_in': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.equal, label: 'Ctrl++'),
-          'zoom_out': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.minus, label: 'Ctrl+-'),
+          'zoom_in': ShortcutConfig(alt: true, key: LogicalKeyboardKey.equal, label: 'Alt++'),
+          'zoom_out': ShortcutConfig(alt: true, key: LogicalKeyboardKey.minus, label: 'Alt+-'),
           'zoom_reset': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyO, label: 'Alt+O'),
 
           // === 設定與外觀 ===
-          'settings': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.comma, label: 'Ctrl+,'),
+          'settings': ShortcutConfig(alt: true, key: LogicalKeyboardKey.comma, label: 'Alt+,'),
           'theme': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyU, label: 'Alt+U'),
-          'language': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyL, label: 'Ctrl+Shift+L'),
-          'sessions': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyS, label: 'Ctrl+Shift+S'),
-          'model_logs': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+Shift+A'),
+          'language': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyL, label: 'Alt+Shift+L'),
+          'sessions': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyS, label: 'Alt+Shift+S'),
+          'model_logs': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Alt+Shift+A'),
 
           // === 遠端桌面 ===
-          'vnc_remote': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+Shift+V'),
-          'rdp_remote': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyR, label: 'Ctrl+Shift+R'),
+          'vnc_remote': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Alt+Shift+V'),
+          'rdp_remote': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyR, label: 'Alt+Shift+R'),
 
           // === 資料庫 ===
-          'database_editor': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyD, label: 'Ctrl+Shift+D'),
-          'new_database': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyB, label: 'Ctrl+Shift+B'),
-          'model_permissions': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyM, label: 'Ctrl+Shift+M'),
+          'database_editor': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyD, label: 'Alt+Shift+D'),
+          'new_database': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyB, label: 'Alt+Shift+B'),
+          'model_permissions': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyM, label: 'Alt+Shift+M'),
 
           // === 其他 ===
           'browse_website': ShortcutConfig(key: LogicalKeyboardKey.f1, label: 'F1'),
-          'check_updates': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyU, label: 'Ctrl+Shift+U'),
+          'check_updates': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyU, label: 'Alt+Shift+U'),
           'about': ShortcutConfig(key: LogicalKeyboardKey.f12, label: 'F12'),
 
           // === Terminal 切換 ===
-          'terminal_1': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.digit1, label: 'Ctrl+1'),
-          'terminal_2': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.digit2, label: 'Ctrl+2'),
-          'terminal_3': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.digit3, label: 'Ctrl+3'),
-          'terminal_4': ShortcutConfig(ctrl: true, key: LogicalKeyboardKey.digit4, label: 'Ctrl+4'),
+          'terminal_1': ShortcutConfig(alt: true, key: LogicalKeyboardKey.digit1, label: 'Alt+1'),
+          'terminal_2': ShortcutConfig(alt: true, key: LogicalKeyboardKey.digit2, label: 'Alt+2'),
+          'terminal_3': ShortcutConfig(alt: true, key: LogicalKeyboardKey.digit3, label: 'Alt+3'),
+          'terminal_4': ShortcutConfig(alt: true, key: LogicalKeyboardKey.digit4, label: 'Alt+4'),
     };
 
     // 強制使用新的預設快捷鍵（Alt 版本），忽略舊的儲存值
@@ -3928,6 +3879,273 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
+  // 側邊欄連線右鍵選單
+  void _showConnectionContextMenu(BuildContext context, Offset position, Connection conn, ConnectionGroup group) {
+    showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx, position.dy),
+      color: const Color(0xFF2A2A3E),
+      items: [
+        PopupMenuItem(
+          value: 'connect',
+          child: Row(
+            children: [
+              Icon(Icons.play_arrow, size: 18, color: Colors.green.shade400),
+              const SizedBox(width: 8),
+              Text(t('connect'), style: const TextStyle(color: Colors.white, fontSize: 13)),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'edit',
+          child: Row(
+            children: [
+              Icon(Icons.edit, size: 18, color: Colors.blue.shade400),
+              const SizedBox(width: 8),
+              Text(t('edit'), style: const TextStyle(color: Colors.white, fontSize: 13)),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'duplicate',
+          child: Row(
+            children: [
+              Icon(Icons.copy, size: 18, color: Colors.orange.shade400),
+              const SizedBox(width: 8),
+              Text(t('duplicate'), style: const TextStyle(color: Colors.white, fontSize: 13)),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'delete',
+          child: Row(
+            children: [
+              Icon(Icons.delete, size: 18, color: Colors.red.shade400),
+              const SizedBox(width: 8),
+              Text(t('delete'), style: const TextStyle(color: Colors.white, fontSize: 13)),
+            ],
+          ),
+        ),
+      ],
+    ).then((value) {
+      if (value == null) return;
+      switch (value) {
+        case 'connect':
+          _connectTo(conn);
+          break;
+        case 'edit':
+          _showSidebarEditConnectionDialog(conn, group);
+          break;
+        case 'duplicate':
+          _duplicateSidebarConnection(conn, group);
+          break;
+        case 'delete':
+          _deleteSidebarConnection(conn, group);
+          break;
+      }
+    });
+  }
+
+  // 側邊欄編輯連線對話框
+  void _showSidebarEditConnectionDialog(Connection conn, ConnectionGroup group) {
+    final nameController = TextEditingController(text: conn.name);
+    final hostController = TextEditingController(text: conn.host);
+    final portController = TextEditingController(text: conn.port.toString());
+    final userController = TextEditingController(text: conn.username);
+    final passwordController = TextEditingController(text: conn.password ?? '');
+    String selectedType = conn.type;
+    String? selectedKeyId = conn.sshKeyId;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Text(t('edit_connection'), style: const TextStyle(color: Colors.white)),
+          content: SizedBox(
+            width: 400,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameController,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: t('name'),
+                      labelStyle: TextStyle(color: Colors.grey.shade400),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<String>(
+                    value: selectedType,
+                    dropdownColor: const Color(0xFF3A3A4E),
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: t('type'),
+                      labelStyle: TextStyle(color: Colors.grey.shade400),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                    ),
+                    items: ['SSH', 'MySQL', 'PostgreSQL', 'MongoDB', 'Redis', 'SFTP', 'Telnet'].map((type) => DropdownMenuItem(
+                      value: type,
+                      child: Text(type),
+                    )).toList(),
+                    onChanged: (value) => setDialogState(() => selectedType = value!),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: hostController,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: t('host'),
+                      labelStyle: TextStyle(color: Colors.grey.shade400),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: portController,
+                    style: const TextStyle(color: Colors.white),
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: t('port'),
+                      labelStyle: TextStyle(color: Colors.grey.shade400),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: userController,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: t('username'),
+                      labelStyle: TextStyle(color: Colors.grey.shade400),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: passwordController,
+                    style: const TextStyle(color: Colors.white),
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: t('password'),
+                      labelStyle: TextStyle(color: Colors.grey.shade400),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(t('cancel'), style: TextStyle(color: Colors.grey.shade400)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                // 建立新的連線物件取代舊的
+                final newConn = Connection(
+                  name: nameController.text,
+                  host: hostController.text,
+                  port: int.tryParse(portController.text) ?? conn.port,
+                  username: userController.text,
+                  password: passwordController.text.isEmpty ? null : passwordController.text,
+                  sshKeyId: selectedKeyId,
+                  type: selectedType,
+                  serverId: conn.serverId,
+                );
+                setState(() {
+                  final index = group.connections.indexOf(conn);
+                  if (index != -1) {
+                    group.connections[index] = newConn;
+                  }
+                });
+                _saveConnections();
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(t('saved')), backgroundColor: Colors.green),
+                );
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.blue.shade600,
+                foregroundColor: Colors.white,
+              ),
+              child: Text(t('save')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 側邊欄複製連線
+  void _duplicateSidebarConnection(Connection conn, ConnectionGroup group) {
+    final newConn = Connection(
+      name: '${conn.name} (Copy)',
+      type: conn.type,
+      host: conn.host,
+      port: conn.port,
+      username: conn.username,
+      password: conn.password,
+      sshKeyId: conn.sshKeyId,
+    );
+    setState(() {
+      group.connections.add(newConn);
+    });
+    _saveConnections();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(t('saved')), backgroundColor: Colors.green),
+    );
+  }
+
+  // 側邊欄刪除連線
+  void _deleteSidebarConnection(Connection conn, ConnectionGroup group) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF2A2A3E),
+        title: Text(t('delete'), style: const TextStyle(color: Colors.white)),
+        content: Text(
+          '${t("confirm_delete")} "${conn.name}"?',
+          style: const TextStyle(color: Colors.white),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(t('cancel'), style: TextStyle(color: Colors.grey.shade400)),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              setState(() {
+                group.connections.remove(conn);
+              });
+              _saveConnections();
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(t('deleted')), backgroundColor: Colors.green),
+              );
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade600,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(t('delete')),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _editConnection(Connection conn, ConnectionGroup group, StateSetter setDialogState) {
     final nameController = TextEditingController(text: conn.name);
     final hostController = TextEditingController(text: conn.host);
@@ -4318,8 +4536,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // 建構終端機視圖 (不含 AI 面板)
   Widget _buildTerminalView() {
-    return ClipRect(
-      child: Listener(
+    return RepaintBoundary(
+      child: ClipRect(
+        child: Listener(
         onPointerSignal: (event) {
           // Ctrl + 滾輪縮放
           if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
@@ -4341,19 +4560,24 @@ class _TerminalScreenState extends State<TerminalScreen> {
               },
               child: Focus(
                 onKeyEvent: (node, event) {
-                  // 攔截所有 Alt+字母、Ctrl+字母、Ctrl+Shift+字母 快捷鍵，避免被終端機處理
+                  // 只攔截 Alt 快捷鍵，Ctrl 完全不攔截（讓 screen/nano/vim 等程式正常運作）
                   if (event is KeyDownEvent) {
                     final isAlt = HardwareKeyboard.instance.isAltPressed;
-                    final isCtrl = HardwareKeyboard.instance.isControlPressed;
                     final isShift = HardwareKeyboard.instance.isShiftPressed;
                     final key = event.logicalKey;
 
-                    // 檢查是否為字母鍵 (A-Z)
+                    // 檢查是否為字母鍵 (A-Z) 或數字鍵 (1-9)
                     final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId &&
                                         key.keyId <= LogicalKeyboardKey.keyZ.keyId;
+                    final isNumberKey = key.keyId >= LogicalKeyboardKey.digit1.keyId &&
+                                        key.keyId <= LogicalKeyboardKey.digit9.keyId;
 
-                    // Alt+任何字母、Ctrl+任何字母、Ctrl+Shift+任何字母 都要攔截
-                    if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) {
+                    // 只攔截 Alt 組合鍵，讓 _globalKeyHandler 處理
+                    if (isAlt && (isLetterKey || isNumberKey)) {
+                      return KeyEventResult.handled;
+                    }
+                    // Alt+Shift 組合鍵
+                    if (isAlt && isShift && isLetterKey) {
                       return KeyEventResult.handled;
                     }
                   }
@@ -4385,6 +4609,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               _buildImeInputOverlay(),
           ],
         ),
+      ),
       ),
     );
   }
@@ -4557,7 +4782,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         permissionLabel = '需確認';
     }
 
-    // 標題列
+    // 標題列 - 根據水平/垂直模式調整顯示
+    final isCompactMode = !isHorizontal; // 左右模式使用精簡版
+
     Widget headerBar = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
@@ -4569,42 +4796,50 @@ class _TerminalScreenState extends State<TerminalScreen> {
           Icon(Icons.smart_toy, size: 18, color: Colors.blue.shade400),
           const SizedBox(width: 6),
           // 模型選擇下拉選單
-          PopupMenuButton<String>(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.blue.shade900,
-                borderRadius: BorderRadius.circular(4),
+          Flexible(
+            child: PopupMenuButton<String>(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade900,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        isCompactMode ? _aiService.modelName.split(' ').last : _aiService.modelName,
+                        style: TextStyle(color: Colors.blue.shade300, fontSize: 13, fontWeight: FontWeight.w500),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Icon(Icons.arrow_drop_down, size: 18, color: Colors.blue.shade300),
+                  ],
+                ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_aiService.modelName, style: TextStyle(color: Colors.blue.shade300, fontSize: 14, fontWeight: FontWeight.w500)),
-                  Icon(Icons.arrow_drop_down, size: 20, color: Colors.blue.shade300),
-                ],
-              ),
+              onSelected: (model) {
+                _aiService.setModel(model);
+                setState(() {});
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(value: 'claude-3-5-sonnet-20241022', child: Text('Claude 3.5 Sonnet', style: TextStyle(fontSize: 15))),
+                PopupMenuItem(value: 'claude-3-opus-20240229', child: Text('Claude 3 Opus', style: TextStyle(fontSize: 15))),
+                PopupMenuItem(value: 'gpt-4o', child: Text('GPT-4o', style: TextStyle(fontSize: 15))),
+                PopupMenuItem(value: 'gpt-4o-mini', child: Text('GPT-4o Mini', style: TextStyle(fontSize: 15))),
+                PopupMenuItem(value: 'llama3.2', child: Text('Llama 3.2', style: TextStyle(fontSize: 15))),
+              ],
             ),
-            onSelected: (model) {
-              _aiService.setModel(model);
-              setState(() {});
-            },
-            itemBuilder: (context) => [
-              PopupMenuItem(value: 'claude-3-5-sonnet-20241022', child: Text('Claude 3.5 Sonnet', style: TextStyle(fontSize: 15))),
-              PopupMenuItem(value: 'claude-3-opus-20240229', child: Text('Claude 3 Opus', style: TextStyle(fontSize: 15))),
-              PopupMenuItem(value: 'gpt-4o', child: Text('GPT-4o', style: TextStyle(fontSize: 15))),
-              PopupMenuItem(value: 'gpt-4o-mini', child: Text('GPT-4o Mini', style: TextStyle(fontSize: 15))),
-              PopupMenuItem(value: 'llama3.2', child: Text('Llama 3.2', style: TextStyle(fontSize: 15))),
-            ],
           ),
           if (currentTab.aiProcessing) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.blue.shade400)),
           ],
           const Spacer(),
-          // 權限選擇下拉選單
+          // 權限選擇下拉選單 - 精簡模式只顯示圖示
           PopupMenuButton<String>(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              padding: EdgeInsets.symmetric(horizontal: isCompactMode ? 6 : 10, vertical: 4),
               decoration: BoxDecoration(
                 color: permissionColor.withOpacity(0.2),
                 borderRadius: BorderRadius.circular(4),
@@ -4613,12 +4848,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(permissionIcon, size: 16, color: permissionColor),
-                  const SizedBox(width: 6),
-                  Text(permissionLabel, style: TextStyle(color: permissionColor, fontSize: 14, fontWeight: FontWeight.w500)),
-                  Icon(Icons.arrow_drop_down, size: 20, color: permissionColor),
+                  if (!isCompactMode) ...[
+                    const SizedBox(width: 6),
+                    Text(permissionLabel, style: TextStyle(color: permissionColor, fontSize: 14, fontWeight: FontWeight.w500)),
+                  ],
+                  Icon(Icons.arrow_drop_down, size: 18, color: permissionColor),
                 ],
               ),
             ),
+            tooltip: isCompactMode ? permissionLabel : null,
             onSelected: (level) {
               setState(() => _aiPermissionLevel = level);
               _saveSettings();
@@ -4646,10 +4884,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ])),
             ],
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
           // 位置切換
           PopupMenuButton<String>(
-            child: Icon(Icons.dashboard_customize, size: 20, color: Colors.grey.shade400),
+            child: Icon(Icons.dashboard_customize, size: 18, color: Colors.grey.shade400),
             tooltip: '面板位置',
             onSelected: (pos) {
               setState(() => _aiPanelPosition = pos);
@@ -4663,7 +4901,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               PopupMenuItem(value: 'window', child: Text('浮動視窗', style: TextStyle(fontSize: 14))),
             ],
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 2),
           // 關閉
           IconButton(
             icon: Icon(Icons.close, size: 18, color: Colors.grey.shade400),
@@ -4674,13 +4912,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
               currentTab.showAIMode = false;
             }),
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
           ),
         ],
       ),
     );
 
-    // 訊息區域
+    // 訊息區域 - 使用 SelectionArea 允許跨訊息選取
     Widget messageArea = Expanded(
       child: currentTab.aiMessages.isEmpty
           ? Center(
@@ -4695,14 +4933,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 ],
               ),
             )
-          : ListView.builder(
-              controller: currentTab.aiScrollController,
-              padding: const EdgeInsets.all(12),
-              itemCount: currentTab.aiMessages.length,
-              itemBuilder: (context, index) {
-                final msg = currentTab.aiMessages[index];
-                return _buildAIMessageBubble(msg, currentTab);
-              },
+          : SelectionArea(
+              child: ListView.builder(
+                controller: currentTab.aiScrollController,
+                padding: const EdgeInsets.all(12),
+                itemCount: currentTab.aiMessages.length,
+                itemBuilder: (context, index) {
+                  final msg = currentTab.aiMessages[index];
+                  return _buildAIMessageBubble(msg, currentTab);
+                },
+              ),
             ),
     );
 
@@ -5238,6 +5478,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       currentTab.aiProcessing = false;
       currentTab.currentAgentStep = '已停止';
       currentTab.pendingCommand = null;
+      currentTab.currentAgentTask = null;
+      // 清除 agent 歷史以防止卡住
+      currentTab.agentHistory.clear();
       // 加入停止訊息到對話框
       currentTab.aiMessages.add(AIMessage(
         isUser: false,
@@ -5245,6 +5488,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
         agentTool: 'stop',
       ));
     });
+    // 記錄停止事件
+    _saveAILog(type: 'stop', content: '用戶停止處理');
     debugPrint('[AI] Processing stopped by user');
   }
 
@@ -5729,26 +5974,26 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
           // Edit Menu (編輯)
           _buildMenuButton(t('edit'), [
-            _MenuItem(t('copy'), Icons.copy, () => _copyToClipboard(), shortcut: 'Ctrl+Shift+C'),
-            _MenuItem(t('paste'), Icons.paste, () => _pasteFromClipboard(), shortcut: 'Ctrl+Shift+V'),
-            _MenuItem(t('select_all'), Icons.select_all, () => _selectAll(), shortcut: 'Ctrl+Shift+A'),
+            _MenuItem(t('copy'), Icons.copy, () => _copyToClipboard(), shortcut: 'Alt+Shift+C'),
+            _MenuItem(t('paste'), Icons.paste, () => _pasteFromClipboard(), shortcut: 'Alt+Shift+V / 右鍵'),
+            _MenuItem(t('select_all'), Icons.select_all, () => _selectAll(), shortcut: 'Alt+Shift+A'),
             _MenuDivider(),
             _MenuItem(t('clear_screen'), Icons.clear, () => _clearTerminal(), shortcut: 'Alt+L'),
-            _MenuItem(t('clear_scrollback'), Icons.cleaning_services, () => _clearScrollback(), shortcut: 'Ctrl+Shift+K'),
+            _MenuItem(t('clear_scrollback'), Icons.cleaning_services, () => _clearScrollback(), shortcut: 'Alt+Shift+K'),
             _MenuDivider(),
             _MenuItem(t('screenshot'), Icons.screenshot, () => _showScreenshotSettings(), shortcut: 'Alt+S'),
-            _MenuItem(t('change_language'), Icons.translate, () => _showLanguageDialog(), shortcut: 'Ctrl+Shift+L'),
+            _MenuItem(t('change_language'), Icons.translate, () => _showLanguageDialog(), shortcut: 'Alt+Shift+L'),
           ]),
 
           // View Menu (檢視)
           _buildMenuButton(t('view'), [
-            _MenuItem(t('sessions'), Icons.dns, () => _showSessionsManager(), shortcut: 'Ctrl+Shift+S'),
-            _MenuItem('模型日誌', Icons.history, () => _showAILogs(), shortcut: 'Ctrl+Shift+A'),
+            _MenuItem(t('sessions'), Icons.dns, () => _showSessionsManager(), shortcut: 'Alt+Shift+S'),
+            _MenuItem('模型日誌', Icons.history, () => _showAILogs(), shortcut: 'Alt+Shift+H'),
             _MenuDivider(),
             _MenuItem(t('encoding'), Icons.text_format, () => _showEncodingDialog(), shortcut: 'Alt+E'),
             _MenuDivider(),
-            _MenuItem(t('zoom_in'), Icons.zoom_in, () => _zoomIn(), shortcut: 'Ctrl++'),
-            _MenuItem(t('zoom_out'), Icons.zoom_out, () => _zoomOut(), shortcut: 'Ctrl+-'),
+            _MenuItem(t('zoom_in'), Icons.zoom_in, () => _zoomIn(), shortcut: 'Alt+='),
+            _MenuItem(t('zoom_out'), Icons.zoom_out, () => _zoomOut(), shortcut: 'Alt+-'),
             _MenuItem(t('reset_zoom'), Icons.zoom_out_map, () => _resetZoom(), shortcut: 'Alt+O'),
             _MenuDivider(),
             _MenuItem(t('fullscreen'), Icons.fullscreen, () => _toggleFullscreen(), shortcut: 'F11'),
@@ -5763,18 +6008,18 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('port_forwarding'), Icons.settings_ethernet, () => _showPortForwarding(), shortcut: 'Alt+F'),
             _MenuDivider(),
             // 遠端桌面
-            _MenuItem(t('vnc_remote'), Icons.desktop_windows, () => _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true), shortcut: 'Ctrl+Shift+V'),
-            _MenuItem(t('rdp_remote'), Icons.computer, () => _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true), shortcut: 'Ctrl+Shift+R'),
+            _MenuItem(t('vnc_remote'), Icons.desktop_windows, () => _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true), shortcut: 'Alt+Shift+V'),
+            _MenuItem(t('rdp_remote'), Icons.computer, () => _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true), shortcut: 'Alt+Shift+R'),
             _MenuDivider(),
             // 資料庫
-            _MenuItem(t('database_editor'), Icons.table_view, () => _openDatabaseEditor(), shortcut: 'Ctrl+Shift+D'),
-            _MenuItem(t('new_database'), Icons.add_chart, () => _showNewDatabaseDialog(), shortcut: 'Ctrl+Shift+B'),
+            _MenuItem(t('database_editor'), Icons.table_view, () => _openDatabaseEditor(), shortcut: 'Alt+Shift+D'),
+            _MenuItem(t('new_database'), Icons.add_chart, () => _showNewDatabaseDialog(), shortcut: 'Alt+Shift+B'),
             _MenuDivider(),
             // AI 設定
-            _MenuItem(t('model_permissions'), Icons.admin_panel_settings, () => _showAISettings(), shortcut: 'Ctrl+Shift+M'),
+            _MenuItem(t('model_permissions'), Icons.admin_panel_settings, () => _showAISettings(), shortcut: 'Alt+Shift+M'),
             _MenuDivider(),
             _MenuItem('快捷鍵設定', Icons.keyboard, () => _showVisualKeyboardSettings()),
-            _MenuItem(t('settings'), Icons.settings, () => _openSettings(), shortcut: 'Ctrl+,'),
+            _MenuItem(t('settings'), Icons.settings, () => _openSettings(), shortcut: 'Alt+,'),
           ]),
 
           // Help Menu (說明)
@@ -5784,7 +6029,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('redeem_license_key'), Icons.vpn_key, () => _showHelp()),
             _MenuDivider(),
             _MenuItem(t('membership'), Icons.card_membership, () => _showMembershipInfo()),
-            _MenuItem(t('check_updates'), Icons.system_update, () => _checkUpdates(), shortcut: 'Ctrl+Shift+U'),
+            _MenuItem(t('check_updates'), Icons.system_update, () => _checkUpdates(), shortcut: 'Alt+Shift+U'),
             _MenuItem(t('upgrade_membership'), Icons.workspace_premium, () => _upgradeMembership()),
             _MenuDivider(),
             _MenuItem(t('about'), Icons.info_outline, () => _showAbout(), shortcut: 'F12'),
@@ -6076,12 +6321,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
               disabled: true,
             ),
 
-          // Disconnect
+          // Disconnect - 檢查當前分頁的 SSH 連線或全域連線
           _buildToolbarButton(
             icon: Icons.link_off,
             tooltip: _tooltipWithShortcut('Disconnect', 'disconnect'),
-            onPressed: _currentConnection != null ? _disconnect : null,
-            disabled: _currentConnection == null,
+            onPressed: (_hasActiveConnection()) ? _disconnect : null,
+            disabled: !_hasActiveConnection(),
           ),
 
           // Reconnect
@@ -7672,13 +7917,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
             onPointerUp: (_) => Future.delayed(const Duration(milliseconds: 50), () => _onTerminalSelectionEnd()),
             child: Focus(
               onKeyEvent: (node, event) {
+                // 只攔截 Alt 快捷鍵，Ctrl 完全不攔截（讓 screen/nano/vim 等程式正常運作）
                 if (event is KeyDownEvent) {
                   final isAlt = HardwareKeyboard.instance.isAltPressed;
-                  final isCtrl = HardwareKeyboard.instance.isControlPressed;
                   final isShift = HardwareKeyboard.instance.isShiftPressed;
                   final key = event.logicalKey;
                   final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId && key.keyId <= LogicalKeyboardKey.keyZ.keyId;
-                  if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) return KeyEventResult.handled;
+                  final isNumberKey = key.keyId >= LogicalKeyboardKey.digit1.keyId && key.keyId <= LogicalKeyboardKey.digit9.keyId;
+                  // 只攔截 Alt 組合鍵
+                  if (isAlt && (isLetterKey || isNumberKey)) return KeyEventResult.handled;
+                  if (isAlt && isShift && isLetterKey) return KeyEventResult.handled;
                 }
                 return KeyEventResult.ignored;
               },
@@ -7729,19 +7977,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
             },
             child: Focus(
               onKeyEvent: (node, event) {
-                // 攔截所有 Alt+字母、Ctrl+字母、Ctrl+Shift+字母 快捷鍵，避免被終端機處理
+                // 只攔截 Alt 快捷鍵，Ctrl 完全不攔截（讓 screen/nano/vim 等程式正常運作）
                 if (event is KeyDownEvent) {
                   final isAlt = HardwareKeyboard.instance.isAltPressed;
-                  final isCtrl = HardwareKeyboard.instance.isControlPressed;
                   final isShift = HardwareKeyboard.instance.isShiftPressed;
                   final key = event.logicalKey;
 
-                  // 檢查是否為字母鍵 (A-Z)
+                  // 檢查是否為字母鍵 (A-Z) 或數字鍵 (1-9)
                   final isLetterKey = key.keyId >= LogicalKeyboardKey.keyA.keyId &&
                                       key.keyId <= LogicalKeyboardKey.keyZ.keyId;
+                  final isNumberKey = key.keyId >= LogicalKeyboardKey.digit1.keyId &&
+                                      key.keyId <= LogicalKeyboardKey.digit9.keyId;
 
-                  // Alt+任何字母、Ctrl+任何字母、Ctrl+Shift+任何字母 都要攔截
-                  if ((isAlt || isCtrl || (isCtrl && isShift)) && isLetterKey) {
+                  // 只攔截 Alt 組合鍵
+                  if (isAlt && (isLetterKey || isNumberKey)) {
+                    return KeyEventResult.handled;
+                  }
+                  if (isAlt && isShift && isLetterKey) {
                     return KeyEventResult.handled;
                   }
                 }
@@ -9038,14 +9290,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       ],
                     ),
                   )
-                : ListView.builder(
-                    controller: currentTab.aiScrollController,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    itemCount: currentTab.aiMessages.length,
-                    itemBuilder: (context, index) {
-                      final msg = currentTab.aiMessages[index];
-                      return _buildAIMessageBubble(msg, currentTab);
-                    },
+                : SelectionArea(
+                    child: ListView.builder(
+                      controller: currentTab.aiScrollController,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      itemCount: currentTab.aiMessages.length,
+                      itemBuilder: (context, index) {
+                        final msg = currentTab.aiMessages[index];
+                        return _buildAIMessageBubble(msg, currentTab);
+                      },
+                    ),
                   ),
           ),
 
@@ -9822,6 +10076,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       return Container(
         margin: const EdgeInsets.only(bottom: 4),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               '✗ ',
@@ -9831,12 +10086,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 fontFamily: _currentFont,
               ),
             ),
-            Text(
-              '已取消',
-              style: TextStyle(
-                color: themeError,
-                fontSize: 13,
-                fontFamily: _currentFont,
+            Expanded(
+              child: SelectableText(
+                msg.content.length > 2 ? msg.content.substring(2) : '已取消',
+                style: TextStyle(
+                  color: themeError,
+                  fontSize: 13,
+                  fontFamily: _currentFont,
+                ),
               ),
             ),
           ],
@@ -11344,26 +11601,31 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       title: Text(conn.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
                     ),
                   ),
-                  child: ListTile(
-                    dense: true,
-                    visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-                    contentPadding: const EdgeInsets.only(left: 8, right: 8),
-                    leading: Icon(
-                      _getConnectionTypeIcon(conn.type),
-                      size: 14,
-                      color: _getConnectionTypeColor(conn.type),
+                  child: GestureDetector(
+                    onSecondaryTapDown: (details) {
+                      _showConnectionContextMenu(context, details.globalPosition, conn, group);
+                    },
+                    child: ListTile(
+                      dense: true,
+                      visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
+                      contentPadding: const EdgeInsets.only(left: 8, right: 8),
+                      leading: Icon(
+                        _getConnectionTypeIcon(conn.type),
+                        size: 14,
+                        color: _getConnectionTypeColor(conn.type),
+                      ),
+                      minLeadingWidth: 14,
+                      title: Text(
+                        conn.name,
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        conn.type,
+                        style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
+                      ),
+                      onTap: () => _connectTo(conn),
                     ),
-                    minLeadingWidth: 14,
-                    title: Text(
-                      conn.name,
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      conn.type,
-                      style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
-                    ),
-                    onTap: () => _connectTo(conn),
                   ),
                 );
               }).toList(),
@@ -12745,6 +13007,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
+  /// 檢查是否有活動連線（包括當前分頁的 SSH 連線、全域 SSH、PTY 或 shell）
+  bool _hasActiveConnection() {
+    // 檢查當前分頁的 SSH 連線
+    if (_terminalTabs.isNotEmpty && _activeTerminalTabIndex < _terminalTabs.length) {
+      final currentTab = _terminalTabs[_activeTerminalTabIndex];
+      if (currentTab.sshSession != null) return true;
+      if (currentTab.pty != null) return true;
+    }
+    // 檢查全域連線
+    if (_sshSession != null) return true;
+    if (_pty != null) return true;
+    if (_shellProcess != null) return true;
+    if (_currentConnection != null) return true;
+    return false;
+  }
+
   void _disconnect() {
     if (_pty != null) {
       _pty!.kill();
@@ -12754,6 +13032,24 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _shellProcess!.kill();
       _shellProcess = null;
     }
+    // 斷開當前分頁的 SSH 連線
+    if (_terminalTabs.isNotEmpty && _activeTerminalTabIndex < _terminalTabs.length) {
+      final currentTab = _terminalTabs[_activeTerminalTabIndex];
+      if (currentTab.sshSession != null) {
+        currentTab.sshSession!.close();
+        currentTab.sshSession = null;
+      }
+      if (currentTab.pty != null) {
+        currentTab.pty!.kill();
+        currentTab.pty = null;
+      }
+    }
+    // 斷開全域 SSH 連線
+    if (_sshSession != null) {
+      _sshSession!.close();
+      _sshSession = null;
+    }
+    _currentConnection = null;
     _terminal.write('\r\n\x1B[33m[${t('disconnected')}]\x1B[0m\r\n');
     _showOverlayToast(t('disconnected'), Icons.link_off);
   }
@@ -12834,23 +13130,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
       final text = data!.text!;
       final bytes = const Utf8Encoder().convert(text);
 
-      // 優先處理 SSH 連線
-      if (_sshSession != null) {
-        _sshSession!.write(bytes);
-        return;
-      }
-
-      // 處理當前分頁的 PTY
+      // 處理當前分頁
       if (_terminalTabs.isNotEmpty && _activeTerminalTabIndex < _terminalTabs.length) {
         final currentTab = _terminalTabs[_activeTerminalTabIndex];
+
+        // 優先使用當前分頁的 SSH 連線
+        if (currentTab.sshSession != null) {
+          currentTab.sshSession!.write(bytes);
+          return;
+        }
+
+        // 使用當前分頁的 PTY
         if (currentTab.pty != null) {
           currentTab.pty!.write(bytes);
           return;
         }
       }
 
-      // 備用：使用預設的 PTY 或 Process
-      if (_pty != null) {
+      // 備用：使用全域的 SSH 或 PTY (for backwards compatibility)
+      if (_sshSession != null) {
+        _sshSession!.write(bytes);
+      } else if (_pty != null) {
         _pty!.write(bytes);
       } else if (_shellProcess != null) {
         _shellProcess!.stdin.add(bytes);
@@ -13498,30 +13798,43 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // Tools Menu Actions
   void _openDatabaseEditor() {
+    // 收集所有資料庫類型的連線
+    final dbTypes = {'MySQL', 'PostgreSQL', 'MariaDB', 'SQLite', 'MongoDB', 'Redis'};
+    final dbConnections = <Connection>[];
+    for (final group in _connectionGroups) {
+      for (final conn in group.connections) {
+        if (dbTypes.contains(conn.type)) {
+          dbConnections.add(conn);
+        }
+      }
+    }
+
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.table_view, color: Colors.white),
-            const SizedBox(width: 12),
-            Text(t('database_editor'), style: const TextStyle(color: Colors.white)),
-          ],
-        ),
-        content: SizedBox(
-          width: 600,
-          height: 400,
-          child: Column(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF2A2A3E),
+          title: Row(
             children: [
-              // Database connection list
-              Expanded(
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E1E2E),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Center(
+              Icon(Icons.table_view, color: Colors.white),
+              const SizedBox(width: 12),
+              Text(t('database_editor'), style: const TextStyle(color: Colors.white)),
+              const Spacer(),
+              IconButton(
+                icon: const Icon(Icons.add, color: Colors.white),
+                tooltip: t('new_database'),
+                onPressed: () {
+                  Navigator.pop(context);
+                  _showNewDatabaseDialog();
+                },
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 600,
+            height: 400,
+            child: dbConnections.isEmpty
+                ? Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -13540,20 +13853,79 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         ),
                       ],
                     ),
+                  )
+                : ListView.builder(
+                    itemCount: dbConnections.length,
+                    itemBuilder: (context, index) {
+                      final conn = dbConnections[index];
+                      return ListTile(
+                        leading: Icon(
+                          conn.type == 'MongoDB' ? Icons.dns :
+                          conn.type == 'Redis' ? Icons.memory :
+                          Icons.storage,
+                          color: conn.type == 'MySQL' ? Colors.blue :
+                                 conn.type == 'PostgreSQL' ? Colors.indigo :
+                                 conn.type == 'MongoDB' ? Colors.green :
+                                 conn.type == 'Redis' ? Colors.red :
+                                 Colors.purple,
+                        ),
+                        title: Text(conn.name, style: const TextStyle(color: Colors.white)),
+                        subtitle: Text(
+                          '${conn.type} - ${conn.host}:${conn.port}',
+                          style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.play_arrow, color: Colors.green),
+                              tooltip: t('connect'),
+                              onPressed: () {
+                                Navigator.pop(context);
+                                _connectToDatabase(conn);
+                              },
+                            ),
+                            IconButton(
+                              icon: Icon(Icons.delete, color: Colors.red.shade300),
+                              tooltip: t('delete'),
+                              onPressed: () {
+                                _deleteDatabaseConnection(conn);
+                                setDialogState(() {
+                                  dbConnections.remove(conn);
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
-                ),
-              ),
-            ],
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('close'), style: TextStyle(color: Colors.white)),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('close'), style: TextStyle(color: Colors.white)),
-          ),
-        ],
       ),
     );
+  }
+
+  void _connectToDatabase(Connection conn) {
+    // 根據資料庫類型連線
+    _showOverlayToast('連線到 ${conn.name}...', Icons.sync);
+    // TODO: 實作資料庫連線邏輯
+  }
+
+  void _deleteDatabaseConnection(Connection conn) {
+    // 從所有群組中刪除此連線
+    for (final group in _connectionGroups) {
+      group.connections.removeWhere((c) => c == conn);
+    }
+    setState(() {});
+    _saveConnections();
+    _showOverlayToast('已刪除 ${conn.name}', Icons.delete);
   }
 
   void _showNewDatabaseDialog() {
@@ -13691,7 +14063,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
 
-  void _showFileTransfer() {
+  void _showFileTransfer() async {
     // 檢查是否有 SSH 連線（優先使用當前 Tab 的連線）
     final currentTab = _terminalTabs.isNotEmpty && _activeTerminalTabIndex < _terminalTabs.length ? _terminalTabs[_activeTerminalTabIndex] : null;
     final sshClient = currentTab?.sshClient ?? _sshClient;
@@ -13705,10 +14077,39 @@ class _TerminalScreenState extends State<TerminalScreen> {
     String currentPath = '/';
     List<Map<String, dynamic>> remoteFiles = [];
     bool isLoading = true;
+    bool isLoadingPath = true;  // 路徑讀取中
     String? selectedFile;
     String? errorMessage;
     SftpClient? sftpClient;
-    final pathController = TextEditingController(text: '/');
+    final pathController = TextEditingController(text: '讀取路徑中...');
+
+    // 非同步取得當前路徑
+    Future<void> fetchCurrentPath(StateSetter setDialogState) async {
+      try {
+        final result = await sshClient.run('pwd');
+        final pwd = String.fromCharCodes(result).trim();
+        if (pwd.isNotEmpty && pwd.startsWith('/')) {
+          currentPath = pwd;
+          setDialogState(() {
+            pathController.text = pwd;
+            isLoadingPath = false;
+          });
+        } else {
+          setDialogState(() {
+            pathController.text = '/';
+            currentPath = '/';
+            isLoadingPath = false;
+          });
+        }
+      } catch (e) {
+        print('[FileTransfer] 無法取得 pwd: $e');
+        setDialogState(() {
+          pathController.text = '/';
+          currentPath = '/';
+          isLoadingPath = false;
+        });
+      }
+    }
 
     // 載入遠端目錄
     Future<void> loadRemoteDirectory(String path, StateSetter setDialogState) async {
@@ -13758,9 +14159,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          // 首次載入
-          if (isLoading && remoteFiles.isEmpty && errorMessage == null) {
-            loadRemoteDirectory(currentPath, setDialogState);
+          // 首次載入：先取得路徑，再載入目錄
+          if (isLoadingPath && remoteFiles.isEmpty && errorMessage == null) {
+            fetchCurrentPath(setDialogState).then((_) {
+              loadRemoteDirectory(currentPath, setDialogState);
+            });
           }
 
           return AlertDialog(
@@ -13786,24 +14189,141 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: Colors.grey.shade700),
                       ),
-                      child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
                         child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.cloud_upload, size: 48, color: Colors.blue.shade300),
+                            // 標題
+                            Row(
+                              children: [
+                                Icon(Icons.cloud_upload, color: Colors.blue.shade300, size: 20),
+                                const SizedBox(width: 8),
+                                Text('上傳檔案', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                              ],
+                            ),
                             const SizedBox(height: 16),
-                            Text('上傳檔案', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                            // 上傳目標路徑輸入框
+                            Row(
+                              children: [
+                                Text('上傳目標路徑:', style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
+                                if (isLoadingPath) ...[
+                                  const SizedBox(width: 8),
+                                  SizedBox(
+                                    width: 12,
+                                    height: 12,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.blue.shade300,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text('讀取中...', style: TextStyle(color: Colors.blue.shade300, fontSize: 11)),
+                                ],
+                              ],
+                            ),
                             const SizedBox(height: 8),
-                            Text(t('drag_drop_files'), textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
-                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: pathController,
+                                    enabled: !isLoadingPath,
+                                    style: TextStyle(
+                                      color: isLoadingPath ? Colors.grey : Colors.white,
+                                      fontSize: 12,
+                                      fontFamily: 'monospace',
+                                    ),
+                                    decoration: InputDecoration(
+                                      hintText: '/path/to/upload',
+                                      hintStyle: TextStyle(color: Colors.grey.shade600),
+                                      filled: true,
+                                      fillColor: const Color(0xFF2A2A3E),
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(4),
+                                        borderSide: BorderSide(color: Colors.grey.shade600),
+                                      ),
+                                      enabledBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(4),
+                                        borderSide: BorderSide(color: Colors.grey.shade600),
+                                      ),
+                                      focusedBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(4),
+                                        borderSide: BorderSide(color: Colors.blue.shade400),
+                                      ),
+                                    ),
+                                    onSubmitted: (value) {
+                                      if (value.isNotEmpty && !isLoadingPath) {
+                                        currentPath = value;
+                                        loadRemoteDirectory(value, setDialogState);
+                                      }
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                IconButton(
+                                  onPressed: () {
+                                    final newPath = pathController.text.trim();
+                                    if (newPath.isNotEmpty) {
+                                      currentPath = newPath;
+                                      loadRemoteDirectory(newPath, setDialogState);
+                                    }
+                                  },
+                                  icon: Icon(Icons.check, color: Colors.green.shade400, size: 20),
+                                  tooltip: '前往此路徑',
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: Colors.green.shade900.withOpacity(0.3),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            // 提示文字
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.shade900.withOpacity(0.2),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: Colors.orange.shade700.withOpacity(0.5)),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.info_outline, color: Colors.orange.shade400, size: 14),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '輸入終端機的當前目錄 (用 pwd 查看)',
+                                      style: TextStyle(color: Colors.orange.shade300, fontSize: 11),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Spacer(),
+                            // 上傳按鈕
+                            Icon(Icons.cloud_upload, size: 40, color: Colors.blue.shade400.withOpacity(0.5)),
+                            const SizedBox(height: 12),
                             ElevatedButton.icon(
                               onPressed: () async {
-                                await _uploadFileViaSFTP(sshClient, setDialogState);
+                                final uploadPath = pathController.text.trim();
+                                if (uploadPath.isEmpty) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('請輸入上傳目標路徑'), backgroundColor: Colors.red),
+                                  );
+                                  return;
+                                }
+                                await _uploadFileViaSFTP(sshClient, uploadPath, setDialogState);
+                                // 上傳完成後重新載入目錄
+                                loadRemoteDirectory(uploadPath, setDialogState);
                               },
                               icon: const Icon(Icons.upload_file, color: Colors.white, size: 18),
-                              label: Text('選擇檔案', style: TextStyle(color: Colors.white)),
-                              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade400),
+                              label: Text('選擇檔案上傳', style: TextStyle(color: Colors.white)),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.blue.shade600,
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                              ),
                             ),
+                            const Spacer(),
                           ],
                         ),
                       ),
@@ -14170,7 +14690,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 
-  Future<void> _uploadFileViaSFTP(SSHClient sshClient, StateSetter setDialogState) async {
+  Future<void> _uploadFileViaSFTP(SSHClient sshClient, String uploadDir, StateSetter setDialogState) async {
     try {
       // 開啟檔案選擇器
       final result = await FilePicker.platform.pickFiles();
@@ -14191,8 +14711,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
       final localFile = File(file.path!);
       final fileData = await localFile.readAsBytes();
 
-      // 上傳到遠端 (預設上傳到當前目錄)
-      final remotePath = './${file.name}';
+      // 上傳到指定目錄
+      final remotePath = uploadDir == '/' ? '/${file.name}' : '$uploadDir/${file.name}';
       final remoteFile = await sftp.open(remotePath, mode: SftpFileOpenMode.create | SftpFileOpenMode.write | SftpFileOpenMode.truncate);
       await remoteFile.writeBytes(fileData);
       await remoteFile.close();
@@ -19066,6 +19586,25 @@ del "%~f0"
     String authMethod = 'password';
     String? selectedKeyPath;
 
+    // 連線類型
+    String connectionType = 'SSH';
+    final connectionTypes = ['SSH', 'Serial', 'Telnet', 'MySQL', 'PostgreSQL', 'MongoDB', 'Redis'];
+
+    // Serial port 設定
+    String selectedComPort = 'COM1';
+    int selectedBaudRate = 9600;
+    int selectedDataBits = 8;
+    int selectedStopBits = 1;
+    String selectedParity = 'None';
+    String selectedFlowControl = 'None';
+
+    final comPorts = ['COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9', 'COM10'];
+    final baudRates = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+    final dataBitsList = [5, 6, 7, 8];
+    final stopBitsList = [1, 2];
+    final parityList = ['None', 'Odd', 'Even', 'Mark', 'Space'];
+    final flowControlList = ['None', 'Hardware (RTS/CTS)', 'Software (XON/XOFF)'];
+
     // 載入 SSH 金鑰列表
     final sshKeys = await _loadSSHKeysList();
 
@@ -19083,12 +19622,62 @@ del "%~f0"
             ],
           ),
           content: SizedBox(
-            width: 400,
+            width: 450,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Connection Type
+                  Text('連線類型', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  const SizedBox(height: 4),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.grey.shade600),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: connectionType,
+                        isExpanded: true,
+                        dropdownColor: const Color(0xFF3A3A4E),
+                        style: const TextStyle(color: Colors.white),
+                        items: connectionTypes.map((type) => DropdownMenuItem(
+                          value: type,
+                          child: Row(
+                            children: [
+                              Icon(
+                                type == 'SSH' ? Icons.terminal :
+                                type == 'Serial' ? Icons.usb :
+                                type == 'Telnet' ? Icons.computer :
+                                type == 'MySQL' || type == 'PostgreSQL' ? Icons.storage :
+                                type == 'MongoDB' ? Icons.cloud :
+                                type == 'Redis' ? Icons.memory : Icons.link,
+                                size: 18, color: Colors.blue.shade400,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(type),
+                            ],
+                          ),
+                        )).toList(),
+                        onChanged: (v) {
+                          setDialogState(() {
+                            connectionType = v!;
+                            // 自動設定預設 port
+                            if (v == 'SSH') portController.text = '22';
+                            else if (v == 'Telnet') portController.text = '23';
+                            else if (v == 'MySQL') portController.text = '3306';
+                            else if (v == 'PostgreSQL') portController.text = '5432';
+                            else if (v == 'MongoDB') portController.text = '27017';
+                            else if (v == 'Redis') portController.text = '6379';
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
                   // Name
                   Text(t('name'), style: TextStyle(color: Colors.white, fontSize: 12)),
                   const SizedBox(height: 4),
@@ -19096,7 +19685,7 @@ del "%~f0"
                     controller: nameController,
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
-                      hintText: 'My Server',
+                      hintText: connectionType == 'Serial' ? 'My Serial Device' : 'My Server',
                       hintStyle: TextStyle(color: Colors.grey.shade600),
                       enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
                       focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
@@ -19105,148 +19694,350 @@ del "%~f0"
                   ),
                   const SizedBox(height: 16),
 
-                  // Host & Port
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(t('host'), style: TextStyle(color: Colors.white, fontSize: 12)),
-                            const SizedBox(height: 4),
-                            TextField(
-                              controller: hostController,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: InputDecoration(
-                                hintText: '192.168.1.1',
-                                hintStyle: TextStyle(color: Colors.grey.shade600),
-                                enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
-                                focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  // Serial Port 設定
+                  if (connectionType == 'Serial') ...[
+                    // COM Port & Baud Rate
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('COM 埠', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                decoration: BoxDecoration(
+                                  border: Border.all(color: Colors.grey.shade600),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<String>(
+                                    value: selectedComPort,
+                                    isExpanded: true,
+                                    dropdownColor: const Color(0xFF3A3A4E),
+                                    style: const TextStyle(color: Colors.white),
+                                    items: comPorts.map((port) => DropdownMenuItem(
+                                      value: port,
+                                      child: Text(port),
+                                    )).toList(),
+                                    onChanged: (v) => setDialogState(() => selectedComPort = v!),
+                                  ),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        flex: 1,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(t('port'), style: TextStyle(color: Colors.white, fontSize: 12)),
-                            const SizedBox(height: 4),
-                            TextField(
-                              controller: portController,
-                              style: const TextStyle(color: Colors.white),
-                              keyboardType: TextInputType.number,
-                              decoration: InputDecoration(
-                                enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
-                                focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('波特率 (Baud Rate)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                decoration: BoxDecoration(
+                                  border: Border.all(color: Colors.grey.shade600),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<int>(
+                                    value: selectedBaudRate,
+                                    isExpanded: true,
+                                    dropdownColor: const Color(0xFF3A3A4E),
+                                    style: const TextStyle(color: Colors.white),
+                                    items: baudRates.map((rate) => DropdownMenuItem(
+                                      value: rate,
+                                      child: Text('$rate'),
+                                    )).toList(),
+                                    onChanged: (v) => setDialogState(() => selectedBaudRate = v!),
+                                  ),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Username
-                  Text(t('username'), style: TextStyle(color: Colors.white, fontSize: 12)),
-                  const SizedBox(height: 4),
-                  TextField(
-                    controller: usernameController,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: InputDecoration(
-                      hintText: 'root',
-                      hintStyle: TextStyle(color: Colors.grey.shade600),
-                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
-                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 12),
 
-                  // Auth Method
-                  Text('驗證方式', style: TextStyle(color: Colors.white, fontSize: 12)),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: RadioListTile<String>(
-                          title: Text(t('password'), style: const TextStyle(color: Colors.white, fontSize: 13)),
-                          value: 'password',
-                          groupValue: authMethod,
-                          activeColor: Colors.blue.shade400,
-                          contentPadding: EdgeInsets.zero,
-                          onChanged: (v) => setDialogState(() => authMethod = v!),
+                    // Data Bits & Stop Bits
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('資料位元 (Data Bits)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                decoration: BoxDecoration(
+                                  border: Border.all(color: Colors.grey.shade600),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<int>(
+                                    value: selectedDataBits,
+                                    isExpanded: true,
+                                    dropdownColor: const Color(0xFF3A3A4E),
+                                    style: const TextStyle(color: Colors.white),
+                                    items: dataBitsList.map((bits) => DropdownMenuItem(
+                                      value: bits,
+                                      child: Text('$bits'),
+                                    )).toList(),
+                                    onChanged: (v) => setDialogState(() => selectedDataBits = v!),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      Expanded(
-                        child: RadioListTile<String>(
-                          title: const Text('SSH 金鑰', style: TextStyle(color: Colors.white, fontSize: 13)),
-                          value: 'key',
-                          groupValue: authMethod,
-                          activeColor: Colors.blue.shade400,
-                          contentPadding: EdgeInsets.zero,
-                          onChanged: (v) => setDialogState(() => authMethod = v!),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('停止位元 (Stop Bits)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                decoration: BoxDecoration(
+                                  border: Border.all(color: Colors.grey.shade600),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<int>(
+                                    value: selectedStopBits,
+                                    isExpanded: true,
+                                    dropdownColor: const Color(0xFF3A3A4E),
+                                    style: const TextStyle(color: Colors.white),
+                                    items: stopBitsList.map((bits) => DropdownMenuItem(
+                                      value: bits,
+                                      child: Text('$bits'),
+                                    )).toList(),
+                                    onChanged: (v) => setDialogState(() => selectedStopBits = v!),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
 
-                  // Password or Key selection
-                  if (authMethod == 'password') ...[
-                    Text(t('password'), style: TextStyle(color: Colors.white, fontSize: 12)),
+                    // Parity & Flow Control
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('同位檢查 (Parity)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                decoration: BoxDecoration(
+                                  border: Border.all(color: Colors.grey.shade600),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<String>(
+                                    value: selectedParity,
+                                    isExpanded: true,
+                                    dropdownColor: const Color(0xFF3A3A4E),
+                                    style: const TextStyle(color: Colors.white),
+                                    items: parityList.map((p) => DropdownMenuItem(
+                                      value: p,
+                                      child: Text(p),
+                                    )).toList(),
+                                    onChanged: (v) => setDialogState(() => selectedParity = v!),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('流量控制 (Flow Control)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                decoration: BoxDecoration(
+                                  border: Border.all(color: Colors.grey.shade600),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<String>(
+                                    value: selectedFlowControl,
+                                    isExpanded: true,
+                                    dropdownColor: const Color(0xFF3A3A4E),
+                                    style: const TextStyle(color: Colors.white),
+                                    items: flowControlList.map((fc) => DropdownMenuItem(
+                                      value: fc,
+                                      child: Text(fc, style: TextStyle(fontSize: 12)),
+                                    )).toList(),
+                                    onChanged: (v) => setDialogState(() => selectedFlowControl = v!),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else ...[
+                    // Host & Port (for non-Serial connections)
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(t('host'), style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              TextField(
+                                controller: hostController,
+                                style: const TextStyle(color: Colors.white),
+                                decoration: InputDecoration(
+                                  hintText: '192.168.1.1',
+                                  hintStyle: TextStyle(color: Colors.grey.shade600),
+                                  enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                                  focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 1,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(t('port'), style: TextStyle(color: Colors.white, fontSize: 12)),
+                              const SizedBox(height: 4),
+                              TextField(
+                                controller: portController,
+                                style: const TextStyle(color: Colors.white),
+                                keyboardType: TextInputType.number,
+                                decoration: InputDecoration(
+                                  enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                                  focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Username
+                    Text(t('username'), style: TextStyle(color: Colors.white, fontSize: 12)),
                     const SizedBox(height: 4),
                     TextField(
-                      controller: passwordController,
-                      obscureText: true,
+                      controller: usernameController,
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
+                        hintText: 'root',
+                        hintStyle: TextStyle(color: Colors.grey.shade600),
                         enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
                         focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                     ),
-                  ] else ...[
-                    Text('選擇 SSH 金鑰', style: TextStyle(color: Colors.white, fontSize: 12)),
-                    const SizedBox(height: 4),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey.shade600),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: selectedKeyPath,
-                          hint: Text(sshKeys.isEmpty ? '沒有可用的 SSH 金鑰' : '選擇金鑰...', style: TextStyle(color: Colors.grey.shade600)),
-                          isExpanded: true,
-                          dropdownColor: const Color(0xFF3A3A4E),
-                          style: const TextStyle(color: Colors.white),
-                          items: sshKeys.map((key) => DropdownMenuItem<String>(
-                            value: key['id']?.toString() ?? key['name'] as String? ?? '',
-                            child: Row(
-                              children: [
-                                Icon(Icons.vpn_key, size: 16, color: Colors.white),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    key['name'] as String? ?? '未命名金鑰',
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
+                    const SizedBox(height: 16),
+
+                    // Auth Method (only for SSH)
+                    if (connectionType == 'SSH') ...[
+                      Text('驗證方式', style: TextStyle(color: Colors.white, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: RadioListTile<String>(
+                              title: Text(t('password'), style: const TextStyle(color: Colors.white, fontSize: 13)),
+                              value: 'password',
+                              groupValue: authMethod,
+                              activeColor: Colors.blue.shade400,
+                              contentPadding: EdgeInsets.zero,
+                              onChanged: (v) => setDialogState(() => authMethod = v!),
                             ),
-                          )).toList(),
-                          onChanged: sshKeys.isEmpty ? null : (v) => setDialogState(() => selectedKeyPath = v),
+                          ),
+                          Expanded(
+                            child: RadioListTile<String>(
+                              title: const Text('SSH 金鑰', style: TextStyle(color: Colors.white, fontSize: 13)),
+                              value: 'key',
+                              groupValue: authMethod,
+                              activeColor: Colors.blue.shade400,
+                              contentPadding: EdgeInsets.zero,
+                              onChanged: (v) => setDialogState(() => authMethod = v!),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+
+                    // Password or Key selection
+                    if (authMethod == 'password' || connectionType != 'SSH') ...[
+                      Text(t('password'), style: TextStyle(color: Colors.white, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      TextField(
+                        controller: passwordController,
+                        obscureText: true,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: InputDecoration(
+                          enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.grey.shade600)),
+                          focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.blue.shade400)),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         ),
                       ),
-                    ),
+                    ] else if (connectionType == 'SSH') ...[
+                      Text('選擇 SSH 金鑰', style: TextStyle(color: Colors.white, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.grey.shade600),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: selectedKeyPath,
+                            hint: Text(sshKeys.isEmpty ? '沒有可用的 SSH 金鑰' : '選擇金鑰...', style: TextStyle(color: Colors.grey.shade600)),
+                            isExpanded: true,
+                            dropdownColor: const Color(0xFF3A3A4E),
+                            style: const TextStyle(color: Colors.white),
+                            items: sshKeys.map((key) => DropdownMenuItem<String>(
+                              value: key['id']?.toString() ?? key['name'] as String? ?? '',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.vpn_key, size: 16, color: Colors.white),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      key['name'] as String? ?? '未命名金鑰',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )).toList(),
+                            onChanged: sshKeys.isEmpty ? null : (v) => setDialogState(() => selectedKeyPath = v),
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                   const SizedBox(height: 16),
 
@@ -19286,17 +20077,26 @@ del "%~f0"
             ),
             ElevatedButton(
               onPressed: () {
-                if (nameController.text.isEmpty || hostController.text.isEmpty) {
-                  return;
-                }
-                // Save connection
+                // 驗證必填欄位
+                if (nameController.text.isEmpty) return;
+                if (connectionType != 'Serial' && hostController.text.isEmpty) return;
+
+                // 建立連線
                 final conn = Connection(
                   name: nameController.text,
-                  host: hostController.text,
-                  port: int.tryParse(portController.text) ?? 22,
+                  type: connectionType,
+                  host: connectionType == 'Serial' ? '' : hostController.text,
+                  port: connectionType == 'Serial' ? 0 : (int.tryParse(portController.text) ?? 22),
                   username: usernameController.text,
                   password: authMethod == 'password' ? passwordController.text : null,
                   sshKeyId: authMethod == 'key' ? selectedKeyPath : null,
+                  // Serial 設定
+                  serialPort: connectionType == 'Serial' ? selectedComPort : null,
+                  baudRate: connectionType == 'Serial' ? selectedBaudRate : null,
+                  dataBits: connectionType == 'Serial' ? selectedDataBits : null,
+                  stopBits: connectionType == 'Serial' ? selectedStopBits : null,
+                  parity: connectionType == 'Serial' ? selectedParity : null,
+                  flowControl: connectionType == 'Serial' ? selectedFlowControl : null,
                 );
                 setState(() {
                   if (_connectionGroups.isNotEmpty) {

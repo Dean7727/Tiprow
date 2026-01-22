@@ -1,11 +1,11 @@
 ; Tiprow Installer Script for Inno Setup
-; Version 1.0.0
+; Version 2.0.1
 
 #define MyAppName "Tiprow"
-#define MyAppVersion "1.9.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "TechGenius Labs"
 #define MyAppURL "https://techgenius.tiprow.ngrok.app"
-#define MyAppExeName "termail.exe"
+#define MyAppExeName "Tiprow.exe"
 
 [Setup]
 AppId={{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
