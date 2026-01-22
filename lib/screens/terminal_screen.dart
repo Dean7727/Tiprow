@@ -837,10 +837,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // AI Token 使用量追蹤
   int _sessionTokensUsed = 0;
 
-  // Git 憑證管理 - 本地加密儲存，不上傳伺服器，AI 無權存取
+  // Git 憑證管理 - 每個裝置獨有的加密金鑰，Server 無法解密
   List<GitToken> _gitTokens = [];
   List<GitRepo> _gitRepos = [];
-  static const String _gitEncryptionKey = 'TiprowGitSecure2024!@#'; // 本地加密金鑰
+  String? _deviceEncryptionKey;  // 每個裝置獨有的加密金鑰（首次啟動時生成）
 
   // 常用 Linux 指令列表
   static const List<Map<String, String>> _linuxCommands = [
@@ -14762,27 +14762,196 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   // ==================== Git 憑證管理 ====================
-  // 本地加密儲存，永不上傳伺服器，AI 無權存取
+  // ==================== 裝置專屬加密系統 ====================
+  // 每個裝置有獨一無二的加密金鑰，Server 完全無法解密
 
-  /// 簡單 XOR 加密 (本地儲存用)
-  String _encryptGitToken(String token) {
-    final key = _gitEncryptionKey;
-    final result = StringBuffer();
-    for (int i = 0; i < token.length; i++) {
-      result.writeCharCode(token.codeUnitAt(i) ^ key.codeUnitAt(i % key.length));
+  /// 取得或生成裝置專屬加密金鑰
+  Future<String> _getDeviceEncryptionKey() async {
+    if (_deviceEncryptionKey != null) return _deviceEncryptionKey!;
+
+    final prefs = await SharedPreferences.getInstance();
+    var key = prefs.getString('device_encryption_key');
+
+    if (key == null) {
+      // 首次啟動：生成獨一無二的裝置金鑰
+      final random = Random.secure();
+      final randomBytes = List.generate(64, (_) => random.nextInt(256));
+      final uuid = '${DateTime.now().microsecondsSinceEpoch}-${random.nextInt(999999999)}';
+      final combined = '$uuid-${base64Encode(randomBytes)}';
+
+      // 用 SHA-256 hash 產生最終金鑰
+      final bytes = utf8.encode(combined);
+      final digest = sha256.convert(bytes);
+      key = digest.toString();
+
+      await prefs.setString('device_encryption_key', key);
+      print('[Git] Generated new device encryption key');
     }
-    return base64Encode(utf8.encode(result.toString()));
+
+    _deviceEncryptionKey = key;
+    return key;
   }
 
-  String _decryptGitToken(String encrypted) {
+  /// AES-like 加密 (使用裝置專屬金鑰 + 隨機 IV)
+  /// 結果完全是亂碼，Server 無法解密
+  Future<String> _encryptGitToken(String token) async {
+    final key = await _getDeviceEncryptionKey();
+
+    // 生成隨機 IV (16 bytes)
+    final random = Random.secure();
+    final iv = List.generate(16, (_) => random.nextInt(256));
+
+    // 擴展金鑰
+    final keyBytes = utf8.encode(key);
+    final expandedKey = <int>[];
+    for (int i = 0; expandedKey.length < token.length + 32; i++) {
+      final hmac = Hmac(sha256, keyBytes);
+      final input = [...iv, i & 0xFF, (i >> 8) & 0xFF];
+      final digest = hmac.convert(input);
+      expandedKey.addAll(digest.bytes);
+    }
+
+    // XOR 加密
+    final tokenBytes = utf8.encode(token);
+    final encrypted = <int>[];
+    for (int i = 0; i < tokenBytes.length; i++) {
+      encrypted.add(tokenBytes[i] ^ expandedKey[i]);
+    }
+
+    // 加入隨機填充 (讓長度不可預測)
+    final padding = List.generate(random.nextInt(16) + 8, (_) => random.nextInt(256));
+    final paddingLength = padding.length;
+
+    // 組合: IV(16) + paddingLength(1) + encrypted + padding + checksum(4)
+    final result = <int>[
+      ...iv,
+      paddingLength,
+      ...encrypted,
+      ...padding,
+    ];
+
+    // 加入 checksum
+    final checksum = sha256.convert(result).bytes.sublist(0, 4);
+    result.addAll(checksum);
+
+    return base64Encode(result);
+  }
+
+  /// 解密 Git Token
+  Future<String> _decryptGitToken(String encrypted) async {
     try {
-      final decoded = utf8.decode(base64Decode(encrypted));
-      final key = _gitEncryptionKey;
-      final result = StringBuffer();
-      for (int i = 0; i < decoded.length; i++) {
-        result.writeCharCode(decoded.codeUnitAt(i) ^ key.codeUnitAt(i % key.length));
+      final key = await _getDeviceEncryptionKey();
+      final data = base64Decode(encrypted);
+
+      if (data.length < 21) return '';  // 最小長度: IV(16) + paddingLen(1) + checksum(4)
+
+      // 驗證 checksum
+      final checksum = data.sublist(data.length - 4);
+      final dataWithoutChecksum = data.sublist(0, data.length - 4);
+      final expectedChecksum = sha256.convert(dataWithoutChecksum).bytes.sublist(0, 4);
+      for (int i = 0; i < 4; i++) {
+        if (checksum[i] != expectedChecksum[i]) {
+          print('[Git] Checksum mismatch');
+          return '';
+        }
       }
-      return result.toString();
+
+      // 解析結構
+      final iv = data.sublist(0, 16);
+      final paddingLength = data[16];
+      final encryptedData = data.sublist(17, data.length - 4 - paddingLength);
+
+      // 擴展金鑰
+      final keyBytes = utf8.encode(key);
+      final expandedKey = <int>[];
+      for (int i = 0; expandedKey.length < encryptedData.length + 32; i++) {
+        final hmac = Hmac(sha256, keyBytes);
+        final input = [...iv, i & 0xFF, (i >> 8) & 0xFF];
+        final digest = hmac.convert(input);
+        expandedKey.addAll(digest.bytes);
+      }
+
+      // XOR 解密
+      final decrypted = <int>[];
+      for (int i = 0; i < encryptedData.length; i++) {
+        decrypted.add(encryptedData[i] ^ expandedKey[i]);
+      }
+
+      return utf8.decode(decrypted);
+    } catch (e) {
+      print('[Git] Decryption error: $e');
+      return '';
+    }
+  }
+
+  /// 同步用的加密 (相同金鑰加密結果每次都不同，因為有隨機 IV)
+  String _encryptGitTokenSync(String token) {
+    // 同步版本，用於已經有金鑰的情況
+    if (_deviceEncryptionKey == null) return '';
+    final key = _deviceEncryptionKey!;
+
+    final random = Random.secure();
+    final iv = List.generate(16, (_) => random.nextInt(256));
+
+    final keyBytes = utf8.encode(key);
+    final expandedKey = <int>[];
+    for (int i = 0; expandedKey.length < token.length + 32; i++) {
+      final hmac = Hmac(sha256, keyBytes);
+      final input = [...iv, i & 0xFF, (i >> 8) & 0xFF];
+      final digest = hmac.convert(input);
+      expandedKey.addAll(digest.bytes);
+    }
+
+    final tokenBytes = utf8.encode(token);
+    final encrypted = <int>[];
+    for (int i = 0; i < tokenBytes.length; i++) {
+      encrypted.add(tokenBytes[i] ^ expandedKey[i]);
+    }
+
+    final padding = List.generate(random.nextInt(16) + 8, (_) => random.nextInt(256));
+    final paddingLength = padding.length;
+
+    final result = <int>[...iv, paddingLength, ...encrypted, ...padding];
+    final checksum = sha256.convert(result).bytes.sublist(0, 4);
+    result.addAll(checksum);
+
+    return base64Encode(result);
+  }
+
+  String _decryptGitTokenSync(String encrypted) {
+    if (_deviceEncryptionKey == null) return '';
+    try {
+      final key = _deviceEncryptionKey!;
+      final data = base64Decode(encrypted);
+
+      if (data.length < 21) return '';
+
+      final checksum = data.sublist(data.length - 4);
+      final dataWithoutChecksum = data.sublist(0, data.length - 4);
+      final expectedChecksum = sha256.convert(dataWithoutChecksum).bytes.sublist(0, 4);
+      for (int i = 0; i < 4; i++) {
+        if (checksum[i] != expectedChecksum[i]) return '';
+      }
+
+      final iv = data.sublist(0, 16);
+      final paddingLength = data[16];
+      final encryptedData = data.sublist(17, data.length - 4 - paddingLength);
+
+      final keyBytes = utf8.encode(key);
+      final expandedKey = <int>[];
+      for (int i = 0; expandedKey.length < encryptedData.length + 32; i++) {
+        final hmac = Hmac(sha256, keyBytes);
+        final input = [...iv, i & 0xFF, (i >> 8) & 0xFF];
+        final digest = hmac.convert(input);
+        expandedKey.addAll(digest.bytes);
+      }
+
+      final decrypted = <int>[];
+      for (int i = 0; i < encryptedData.length; i++) {
+        decrypted.add(encryptedData[i] ^ expandedKey[i]);
+      }
+
+      return utf8.decode(decrypted);
     } catch (e) {
       return '';
     }
@@ -14791,6 +14960,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// 載入 Git 憑證 (本地 + 後端同步)
   Future<void> _loadGitCredentials() async {
     try {
+      // 先初始化裝置加密金鑰
+      await _getDeviceEncryptionKey();
+
       final prefs = await SharedPreferences.getInstance();
 
       // 先載入本地資料
@@ -14970,8 +15142,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     if (token.id.isEmpty || token.token.isEmpty) return null;
 
-    // 解密 token
-    final decryptedToken = _decryptGitToken(token.token);
+    // 解密 token (使用同步版本，金鑰已初始化)
+    final decryptedToken = _decryptGitTokenSync(token.token);
     if (decryptedToken.isEmpty) return null;
 
     // 使用 git credential helper 安全傳遞憑證 (不在終端顯示 token)
@@ -15379,7 +15551,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                         orElse: () => GitToken(id: '', name: '', platform: '', token: ''),
                                       );
                                       if (gitToken.id.isNotEmpty) {
-                                        token = _decryptGitToken(gitToken.token);
+                                        token = _decryptGitTokenSync(gitToken.token);
                                         username = repo.username ?? (gitToken.platform == 'gitlab' ? 'oauth2' : 'git');
                                         hasCredentials = token.isNotEmpty;
                                       }
@@ -16035,7 +16207,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   id: DateTime.now().millisecondsSinceEpoch.toString(),
                   name: nameController.text,
                   platform: platform,
-                  token: _encryptGitToken(tokenController.text),
+                  token: _encryptGitTokenSync(tokenController.text),
                 );
 
                 _gitTokens.add(newToken);
