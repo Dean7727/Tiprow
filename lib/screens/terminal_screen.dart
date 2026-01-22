@@ -10766,6 +10766,28 @@ class _TerminalScreenState extends State<TerminalScreen> {
         final command = result.command!;
         final isDangerous = _isCommandDangerous(command);
 
+        // 防止重複執行同一指令 - 檢查最近執行的指令
+        final recentCommands = _agentHistory
+            .where((h) => h['type'] == 'command')
+            .map((h) => h['command'] as String?)
+            .toList();
+
+        // 如果同一指令已經執行過 2 次，強制完成任務
+        final sameCommandCount = recentCommands.where((c) => c == command).length;
+        if (sameCommandCount >= 2) {
+          print('[Agent] 偵測到重複指令 ($sameCommandCount 次)，強制完成任務');
+          setState(() {
+            _aiProcessing = false;
+            tab.aiMessages.add(AIMessage(
+              isUser: false,
+              content: '偵測到重複指令，任務已完成。',
+              agentTool: 'done',
+            ));
+          });
+          _scrollAIToBottom(tab);
+          return;
+        }
+
         // 無權限模式 - 完全禁止
         if (_aiPermissionLevel == 'none') {
           setState(() {
