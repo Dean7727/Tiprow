@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
+import 'dart:math';
 import 'dart:ui' as ui;
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -14775,7 +14777,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (key == null) {
       // 首次啟動：生成獨一無二的裝置金鑰
       final random = Random.secure();
-      final randomBytes = List.generate(64, (_) => random.nextInt(256));
+      final randomBytes = List<int>.generate(64, (_) => random.nextInt(256));
       final uuid = '${DateTime.now().microsecondsSinceEpoch}-${random.nextInt(999999999)}';
       final combined = '$uuid-${base64Encode(randomBytes)}';
 
