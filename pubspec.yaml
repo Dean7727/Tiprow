@@ -2,7 +2,7 @@ name: tiprow
 description: "Tiprow - Modern Terminal Application"
 publish_to: 'none'
 
-version: 2.1.4+1
+version: 2.1.7+1
 
 environment:
   sdk: ^3.10.0
@@ -44,6 +44,10 @@ dependencies:
   file_picker: ^8.0.0
   # Deep linking for OAuth callback
   app_links: ^6.3.2
+  # WebView for Windows (AI 網路模式瀏覽器控制)
+  webview_windows: ^0.4.0
+  # Archive for file compression
+  archive: ^3.6.1
 
 dev_dependencies:
   flutter_test:

@@ -15,6 +15,10 @@ class AIService {
   bool _licenseExpired = false;
   String _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。協助使用者處理 shell 指令、SSH 連線和系統管理任務。請簡潔扼要地提供實用的解決方案。';
 
+  // 取消請求標誌
+  bool _cancelRequested = false;
+  http.Client? _httpClient;
+
   // Token 限額（從後台同步）
   Map<String, int> _dailyLimits = {'input': 0, 'output': 0};
   Map<String, int> _dailyUsage = {'input': 0, 'output': 0};
@@ -67,6 +71,22 @@ class AIService {
   void setAuthToken(String token) {
     _authToken = token;
   }
+
+  /// 取消正在進行的請求
+  void cancelRequest() {
+    _cancelRequested = true;
+    _httpClient?.close();
+    _httpClient = null;
+    print('[AIService] Request cancelled');
+  }
+
+  /// 重置取消標誌
+  void resetCancel() {
+    _cancelRequested = false;
+  }
+
+  /// 是否已請求取消
+  bool get isCancelled => _cancelRequested;
 
   /// 設定自訂系統提示詞
   void setCustomPrompt(String prompt) {
@@ -457,8 +477,19 @@ class AIService {
       );
     }
 
+    // 檢查是否已取消
+    if (_cancelRequested) {
+      _cancelRequested = false;
+      return AgentResponse(
+        success: false,
+        message: '已取消',
+      );
+    }
+
     try {
-      final response = await http.post(
+      // 使用可取消的 http client
+      _httpClient = http.Client();
+      final response = await _httpClient!.post(
         Uri.parse('${ApiConfig.baseUrl}/ai/agent'),
         headers: ApiConfig.authHeaders(_authToken!),
         body: jsonEncode({
@@ -504,10 +535,21 @@ class AIService {
         );
       }
     } catch (e) {
+      // 檢查是否是因為取消而導致的錯誤
+      if (_cancelRequested) {
+        _cancelRequested = false;
+        return AgentResponse(
+          success: false,
+          message: '已取消',
+        );
+      }
       return AgentResponse(
         success: false,
         message: 'Agent error: $e',
       );
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
     }
   }
 

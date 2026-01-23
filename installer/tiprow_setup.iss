@@ -2,7 +2,7 @@
 ; Version 2.1.4
 
 #define MyAppName "Tiprow"
-#define MyAppVersion "2.1.4"
+#define MyAppVersion "2.1.7"
 #define MyAppPublisher "TechGenius Labs"
 #define MyAppURL "https://techgenius.tiprow.ngrok.app"
 #define MyAppExeName "Tiprow.exe"

@@ -19,6 +19,7 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:archive/archive.dart';
+import 'package:webview_windows/webview_windows.dart' as webview;
 import '../models/user.dart';
 import '../config/api_config.dart';
 import '../services/auth_service.dart';
@@ -109,7 +110,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   bool _intentionalShellStop = false;
 
   // Update check
-  static const String _currentVersion = '2.0.1';
+  static const String _currentVersion = '2.1.7';
   String? _latestVersion;
   String? _updateUrl;
   bool _hasUpdate = false;
@@ -794,8 +795,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
   List<AIMessage> _aiMessages = [];
   // 可用模型列表 (從後台 API 動態獲取)
   List<String> _availableAIModels = ['llama3.2'];  // 預設模型
-  /// AI Permission Levels: 'none', 'readonly', 'approval', 'full'
+  /// AI Agent Modes: 'work', 'web', 'remote'
+  /// - work: 工作模式，AI 協助終端機操作
+  /// - web: 網路模式，終端機變成瀏覽器，AI 可操控瀏覽器
+  /// - remote: 遠端模式，終端機變成遠端桌面，AI 可協助遠端操作
+  String _aiAgentMode = 'work';
+
+  /// AI Permission Levels: 'readonly', 'approval', 'full'
+  /// - readonly: 唯讀，AI 只能查看不能執行
+  /// - approval: 需確認，AI 執行前需要用戶確認
+  /// - full: 完整權限，AI 可直接執行
   String _aiPermissionLevel = 'full';  // 預設自動執行模式，提升效率
+
+  // AI Agent 任務執行設定
+  int _aiMaxSteps = 50;  // 最大執行步數
+  int _aiMaxConsecutiveThink = 5;  // 最大連續思考次數
+  bool _aiPersistentMode = false;  // 持久模式：不會因為連續思考/跳過而停止
+
   // Token 用量追蹤
   TokenUsage _tokenUsage = TokenUsage();
   // AI Agent 待確認指令
@@ -804,6 +820,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
   String? _pendingAgentCommand;
   TerminalTab? _pendingAgentTab;
   String? _pendingAgentTask;
+  // Web 瀏覽器模式狀態
+  List<WebTab> _webTabs = [];
+  int _activeWebTabIndex = 0;
+  final _urlController = TextEditingController();
+  webview.WebviewController? _webviewController;
+  bool _webviewReady = false;
+  String _currentWebUrl = 'https://www.google.com';
+
+  // 網頁書籤 (我的最愛)
+  List<Map<String, String>> _webBookmarks = [
+    {'name': 'Google', 'url': 'https://www.google.com', 'icon': 'search'},
+    {'name': 'GitHub', 'url': 'https://github.com', 'icon': 'code'},
+    {'name': 'Stack Overflow', 'url': 'https://stackoverflow.com', 'icon': 'question_answer'},
+    {'name': 'MDN', 'url': 'https://developer.mozilla.org', 'icon': 'book'},
+  ];
+
   // AI Panel 高度 (用於拖動調整)
   double _aiPanelHeight = 250.0;
   static const double _minAiPanelHeight = 150.0;
@@ -2119,6 +2151,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _loadSettings();
     _loadShortcuts();
     _loadGitCredentials();  // 載入 Git 憑證
+    _loadBookmarks();  // 載入網頁書籤
     _checkTrialReminder();
     _checkForUpdates();
     // 重要：先初始化 AI 和 SyncService token，再載入連線
@@ -2139,12 +2172,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   /// 終端鍵盤事件處理器 - 攔截快捷鍵避免被終端處理
   /// 只攔截 Alt 組合鍵，所有 Ctrl 鍵都直接傳給終端（讓 nano/vi 等程式正常運作）
+  /// Mac: Cmd+C/V 複製貼上, Ctrl+C 傳送 SIGINT
+  /// Windows/Linux: Ctrl+Shift+C/V 複製貼上, Ctrl+C 傳送 SIGINT
   KeyEventResult _handleTerminalKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
     final isAlt = HardwareKeyboard.instance.isAltPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
     final isCtrl = HardwareKeyboard.instance.isControlPressed;
+    final isMeta = HardwareKeyboard.instance.isMetaPressed;  // Mac Cmd 鍵
+    final isMac = Platform.isMacOS;
     final key = event.logicalKey;
 
     // 檢查是否為需要攔截的快捷鍵
@@ -2153,25 +2190,37 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final isNumberKey = key.keyId >= LogicalKeyboardKey.digit1.keyId &&
                         key.keyId <= LogicalKeyboardKey.digit9.keyId;
 
-    // Ctrl+Shift+C - 複製 (Linux 風格，優先檢查)
-    if (isCtrl && isShift && key == LogicalKeyboardKey.keyC) {
+    // Mac: Cmd+C - 複製
+    if (isMac && isMeta && !isShift && key == LogicalKeyboardKey.keyC) {
       _copyToClipboard();
       return KeyEventResult.handled;
     }
 
-    // Ctrl+Shift+V - 貼上 (Linux 風格，優先檢查)
-    if (isCtrl && isShift && key == LogicalKeyboardKey.keyV) {
+    // Mac: Cmd+V - 貼上
+    if (isMac && isMeta && !isShift && key == LogicalKeyboardKey.keyV) {
+      _pasteFromClipboard();
+      return KeyEventResult.handled;
+    }
+
+    // Windows/Linux: Ctrl+Shift+C - 複製
+    if (!isMac && isCtrl && isShift && key == LogicalKeyboardKey.keyC) {
+      _copyToClipboard();
+      return KeyEventResult.handled;
+    }
+
+    // Windows/Linux: Ctrl+Shift+V - 貼上
+    if (!isMac && isCtrl && isShift && key == LogicalKeyboardKey.keyV) {
       _pasteFromClipboard();
       return KeyEventResult.handled;
     }
 
     // Ctrl+C - 完全不攔截，直接讓終端處理 (發送 SIGINT / 退出程式)
-    // 使用者可以用 Ctrl+Shift+C 或滑鼠選取自動複製來複製文字
+    // 使用者可以用 Ctrl+Shift+C (Win/Linux) 或 Cmd+C (Mac) 或滑鼠選取自動複製來複製文字
     if (isCtrl && !isShift && key == LogicalKeyboardKey.keyC) {
       return KeyEventResult.ignored;
     }
 
-    // Ctrl+V - 完全不攔截，使用者可用 Ctrl+Shift+V 或右鍵貼上
+    // Ctrl+V - 完全不攔截，使用者可用 Ctrl+Shift+V (Win/Linux) 或 Cmd+V (Mac) 或右鍵貼上
     // 這樣在 vim/nano 等程式中 Ctrl+V 可以正常使用
     if (isCtrl && !isShift && key == LogicalKeyboardKey.keyV) {
       return KeyEventResult.ignored;
@@ -2216,13 +2265,80 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   /// 全域鍵盤處理器 - 處理快捷鍵
-  /// 所有應用快捷鍵都使用 Alt 組合，Ctrl 完全不攔截（讓 nano/vi 等終端程式正常運作）
+  /// Windows/Linux: Alt 組合鍵，Ctrl 完全不攔截（讓 nano/vi 等終端程式正常運作）
+  /// Mac: 使用 Cmd 組合鍵 (標準 macOS 快捷鍵) 及 Option(Alt) 組合鍵
   bool _globalKeyHandler(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
 
     final isAlt = HardwareKeyboard.instance.isAltPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
+    final isMeta = HardwareKeyboard.instance.isMetaPressed;  // Mac Cmd 鍵
+    final isMac = Platform.isMacOS;
     final key = event.logicalKey;
+
+    // === Mac Cmd 組合鍵 (標準 macOS 快捷鍵) ===
+    if (isMac && isMeta && !isShift) {
+      if (key == LogicalKeyboardKey.keyT) {
+        _addTab();  // 新分頁 Cmd+T
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyW) {
+        if (_terminalTabs.isNotEmpty) {
+          _closeTerminalTab(_activeTerminalTabIndex);  // 關閉分頁 Cmd+W
+        }
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyN) {
+        _addTab();  // 新分頁 Cmd+N
+        return true;
+      }
+      if (key == LogicalKeyboardKey.comma) {
+        _openSettings();  // 設定 Cmd+,
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyK) {
+        _terminal.buffer.clear();  // 清除螢幕 Cmd+K
+        _terminal.buffer.setCursor(0, 0);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.equal) {
+        _zoomIn();  // 放大 Cmd++
+        return true;
+      }
+      if (key == LogicalKeyboardKey.minus) {
+        _zoomOut();  // 縮小 Cmd+-
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit0) {
+        _resetZoom();  // 重設縮放 Cmd+0
+        return true;
+      }
+      // Cmd+1,2,3,4 切換分頁
+      if (key == LogicalKeyboardKey.digit1 && _terminalTabs.isNotEmpty) {
+        setState(() => _activeTerminalTabIndex = 0);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit2 && _terminalTabs.length > 1) {
+        setState(() => _activeTerminalTabIndex = 1);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit3 && _terminalTabs.length > 2) {
+        setState(() => _activeTerminalTabIndex = 2);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit4 && _terminalTabs.length > 3) {
+        setState(() => _activeTerminalTabIndex = 3);
+        return true;
+      }
+    }
+
+    // === Mac Cmd+Shift 組合鍵 ===
+    if (isMac && isMeta && isShift) {
+      if (key == LogicalKeyboardKey.keyF) {
+        _showSearch();  // 搜尋 Cmd+Shift+F
+        return true;
+      }
+    }
 
     // === Alt+Shift 組合鍵 ===
     if (isAlt && isShift) {
@@ -2248,10 +2364,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
       if (key == LogicalKeyboardKey.keyR) {
         _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true);  // RDP 遠端桌面
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyD) {
-        _openDatabaseEditor();  // 資料庫編輯器
         return true;
       }
       if (key == LogicalKeyboardKey.keyB) {
@@ -2710,7 +2822,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     // 先從本地載入設定
     final savedPermissionLevel = prefs.getString('ai_permission_level');
+    final savedAgentMode = prefs.getString('ai_agent_mode');
     debugPrint('[Settings] Loaded AI permission level from local: $savedPermissionLevel');
+    debugPrint('[Settings] Loaded AI agent mode from local: $savedAgentMode');
 
     // 載入 Token 用量 - 優先使用伺服器回傳的資料
     TokenUsage loadedTokenUsage = TokenUsage();
@@ -2745,7 +2859,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _fontSize = prefs.getDouble('font_size') ?? 14.0;
       _screenshotSavePath = prefs.getString('screenshot_path') ?? '';
       _aiPermissionLevel = savedPermissionLevel ?? 'full';
+      _aiAgentMode = savedAgentMode ?? 'work';
       _tokenUsage = loadedTokenUsage;
+
+      // 載入 AI 任務執行設定
+      _aiMaxSteps = prefs.getInt('ai_max_steps') ?? 50;
+      _aiMaxConsecutiveThink = prefs.getInt('ai_max_consecutive_think') ?? 5;
+      _aiPersistentMode = prefs.getBool('ai_persistent_mode') ?? false;
 
       // 載入自訂主題設定
       _useCustomTheme = prefs.getBool('use_custom_theme') ?? false;
@@ -3771,6 +3891,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _winImeFocusNode.dispose();
     _pty?.kill();
     _shellProcess?.kill();
+    // 釋放 WebView
+    _webviewController?.dispose();
     super.dispose();
   }
 
@@ -4940,23 +5062,190 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
+  // 瀏覽器視圖 (網路模式) - 內嵌 WebView
+  Widget _buildBrowserView() {
+    // 如果 WebView 還沒準備好，顯示載入畫面並開始初始化
+    if (!_webviewReady) {
+      // 啟動初始化 (如果還沒開始)
+      if (_webviewController == null) {
+        _startWebviewInit();
+      }
+      return Container(
+        color: const Color(0xFF1E1E2E),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(color: Colors.purple.shade400),
+              const SizedBox(height: 16),
+              Text('正在載入瀏覽器...', style: TextStyle(color: Colors.grey.shade400)),
+              const SizedBox(height: 8),
+              Text('首次載入可能需要幾秒鐘', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        // 瀏覽器工具列
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xFF2D2D3D),
+            border: Border(bottom: BorderSide(color: Colors.purple.shade700, width: 1)),
+          ),
+          child: Row(
+            children: [
+              // 返回
+              IconButton(
+                icon: Icon(Icons.arrow_back, size: 18, color: Colors.grey.shade400),
+                onPressed: () => _webviewController?.goBack(),
+                tooltip: '返回',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              ),
+              // 前進
+              IconButton(
+                icon: Icon(Icons.arrow_forward, size: 18, color: Colors.grey.shade400),
+                onPressed: () => _webviewController?.goForward(),
+                tooltip: '前進',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              ),
+              // 重新整理
+              IconButton(
+                icon: Icon(Icons.refresh, size: 18, color: Colors.grey.shade400),
+                onPressed: () => _webviewController?.reload(),
+                tooltip: '重新整理',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              ),
+              // 首頁
+              IconButton(
+                icon: Icon(Icons.home, size: 18, color: Colors.grey.shade400),
+                onPressed: () => _webviewController?.loadUrl('https://www.google.com'),
+                tooltip: '首頁',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              ),
+              const SizedBox(width: 8),
+              // 網址列
+              Expanded(
+                child: Container(
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E1E2E),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.grey.shade700),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.lock, size: 14, color: Colors.green.shade400),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _urlController,
+                          style: TextStyle(color: Colors.white, fontSize: 13),
+                          decoration: InputDecoration(
+                            hintText: '輸入網址...',
+                            hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                          onSubmitted: (url) {
+                            if (url.isNotEmpty) {
+                              String fullUrl;
+                              if (url.startsWith('http://') || url.startsWith('https://')) {
+                                fullUrl = url;
+                              } else if (url.contains('.') && !url.contains(' ')) {
+                                fullUrl = 'https://$url';
+                              } else {
+                                fullUrl = 'https://www.google.com/search?q=${Uri.encodeComponent(url)}';
+                              }
+                              _webviewController?.loadUrl(fullUrl);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // 網路模式指示
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.purple.withOpacity(0.2),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.language, size: 14, color: Colors.purple),
+                    const SizedBox(width: 4),
+                    Text('網路模式', style: TextStyle(color: Colors.purple, fontSize: 11)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        // WebView
+        Expanded(
+          child: webview.Webview(_webviewController!),
+        ),
+      ],
+    );
+  }
+
+  // 啟動 WebView 初始化
+  void _startWebviewInit() async {
+    try {
+      debugPrint('[WebView] Starting initialization...');
+      _webviewController = webview.WebviewController();
+      await _webviewController!.initialize();
+      debugPrint('[WebView] Initialized');
+      await _webviewController!.setBackgroundColor(const Color(0xFF1E1E2E));
+      await _webviewController!.loadUrl(_currentWebUrl);
+      debugPrint('[WebView] Loaded URL: $_currentWebUrl');
+      _urlController.text = _currentWebUrl;
+      if (mounted) {
+        setState(() => _webviewReady = true);
+      }
+    } catch (e) {
+      debugPrint('[WebView] Init error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('無法載入瀏覽器: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
   // 根據 AI 面板位置建構佈局
   Widget _buildTerminalWithAIPanel() {
     final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
-    final terminalWidget = Expanded(child: _buildTerminalView());
+    // 主視圖：終端機
+    final mainView = _buildTerminalView();
+    final terminalWidget = Expanded(child: mainView);
     debugPrint('[AI Panel Layout] showAI=$showAI, position=$_aiPanelPosition');
 
-    // 如果 AI 模式關閉，只顯示終端機
+    // 如果 AI 模式關閉，根據模式顯示終端機或瀏覽器
     if (!showAI) {
-      return _buildTerminalView();
+      return mainView;
     }
 
-    // 浮動視窗模式 - 終端機全螢幕，AI 面板另開 overlay
+    // 浮動視窗模式 - 終端機/瀏覽器全螢幕，AI 面板另開 overlay
     final isAIPanelHighlighted = _highlightedComponent == 'aipanel';
     if (_aiPanelPosition == 'window') {
       return Stack(
         children: [
-          _buildTerminalView(),
+          mainView,
           // 浮動 AI 視窗
           Positioned(
             right: 20,
@@ -5046,13 +5335,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
       final aiPanel = Container(
         height: _aiPanelHeight,
         decoration: aiPanelDecoration(),
-        child: _buildFullAIPanel(isHorizontal: true),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: _buildTabAIView(),
+        ),
       );
+      final divider = const SizedBox(height: 4);
 
       return Column(
         children: _aiPanelPosition == 'top'
-            ? [aiPanel, terminalWidget]
-            : [terminalWidget, aiPanel],
+            ? [aiPanel, divider, terminalWidget]
+            : [terminalWidget, divider, aiPanel],
       );
     }
 
@@ -5061,13 +5354,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
       final aiPanel = Container(
         width: _aiPanelWidth,
         decoration: aiPanelDecoration(),
-        child: _buildFullAIPanel(isHorizontal: false),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: _buildTabAIView(),
+        ),
       );
+      final divider = const SizedBox(width: 4);
 
       return Row(
         children: _aiPanelPosition == 'left'
-            ? [aiPanel, terminalWidget]
-            : [terminalWidget, aiPanel],
+            ? [aiPanel, divider, terminalWidget]
+            : [terminalWidget, divider, aiPanel],
       );
     }
 
@@ -5075,13 +5372,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
     return Column(
       children: [
         terminalWidget,
+        const SizedBox(height: 4),
         Container(
           height: _aiPanelHeight,
           decoration: BoxDecoration(
             color: const Color(0xFF1E1E2E),
             border: Border(top: BorderSide(color: Colors.blue.shade700, width: 2)),
           ),
-          child: _buildFullAIPanel(isHorizontal: true),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: _buildTabAIView(),
+          ),
         ),
       ],
     );
@@ -5097,19 +5398,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
     Color permissionColor;
     String permissionLabel;
     switch (_aiPermissionLevel) {
-      case 'none':
-        permissionIcon = Icons.block;
-        permissionColor = Colors.red;
-        permissionLabel = '禁用';
-        break;
       case 'readonly':
         permissionIcon = Icons.visibility;
-        permissionColor = Colors.orange;
+        permissionColor = Colors.grey;
         permissionLabel = '唯讀';
         break;
       case 'approval':
         permissionIcon = Icons.check_circle_outline;
-        permissionColor = Colors.yellow;
+        permissionColor = Colors.amber;
         permissionLabel = '需確認';
         break;
       case 'full':
@@ -5118,9 +5414,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         permissionLabel = '完整';
         break;
       default:
-        permissionIcon = Icons.check_circle_outline;
-        permissionColor = Colors.yellow;
-        permissionLabel = '需確認';
+        permissionIcon = Icons.flash_on;
+        permissionColor = Colors.green;
+        permissionLabel = '完整';
     }
 
     // 標題列 - 根據水平/垂直模式調整顯示
@@ -5213,18 +5509,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
               _saveSettings();
             },
             itemBuilder: (context) => [
-              PopupMenuItem(value: 'none', child: Row(children: [
-                Icon(Icons.block, size: 18, color: Colors.red),
-                const SizedBox(width: 10),
-                Text('禁用', style: TextStyle(fontSize: 15)),
-              ])),
               PopupMenuItem(value: 'readonly', child: Row(children: [
-                Icon(Icons.visibility, size: 18, color: Colors.orange),
+                Icon(Icons.visibility, size: 18, color: Colors.grey),
                 const SizedBox(width: 10),
                 Text('唯讀', style: TextStyle(fontSize: 15)),
               ])),
               PopupMenuItem(value: 'approval', child: Row(children: [
-                Icon(Icons.check_circle_outline, size: 18, color: Colors.yellow),
+                Icon(Icons.check_circle_outline, size: 18, color: Colors.amber),
                 const SizedBox(width: 10),
                 Text('需確認', style: TextStyle(fontSize: 15)),
               ])),
@@ -5386,7 +5677,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   // 垂直佈局的 AI 面板 (用於左右模式) - 保留向下兼容
   Widget _buildVerticalAIPanel() {
-    return _buildFullAIPanel(isHorizontal: false);
+    return _buildTabAIView();
   }
 
   // Claude Code 風格的 AI 輸入列
@@ -5603,10 +5894,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
             },
             itemBuilder: (context) {
               final options = [
-                {'value': 'full', 'label': '自動執行', 'desc': 'AI 指令自動執行', 'color': Colors.green},
-                {'value': 'approval', 'label': '需確認', 'desc': '執行前需確認', 'color': Colors.orange},
-                {'value': 'readonly', 'label': '唯讀', 'desc': '只能查詢', 'color': Colors.blue},
-                {'value': 'none', 'label': '停用', 'desc': 'AI 功能停用', 'color': Colors.red},
+                {'value': 'full', 'label': '完整權限', 'desc': 'AI 指令自動執行', 'color': Colors.green},
+                {'value': 'approval', 'label': '需確認', 'desc': '執行前需確認', 'color': Colors.amber},
+                {'value': 'readonly', 'label': '唯讀', 'desc': '只能查詢', 'color': Colors.grey},
               ];
               return options.map((opt) => PopupMenuItem<String>(
                 value: opt['value'] as String,
@@ -5634,21 +5924,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
                 color: _aiPermissionLevel == 'full'
-                    ? Colors.green.shade700.withOpacity(0.3)
+                    ? Colors.green.withOpacity(0.2)
                     : _aiPermissionLevel == 'approval'
-                        ? Colors.orange.shade700.withOpacity(0.3)
-                        : _aiPermissionLevel == 'readonly'
-                            ? Colors.blue.shade700.withOpacity(0.3)
-                            : Colors.red.shade700.withOpacity(0.3),
+                        ? Colors.amber.withOpacity(0.2)
+                        : Colors.grey.withOpacity(0.2),
                 borderRadius: BorderRadius.circular(4),
                 border: Border.all(
                   color: _aiPermissionLevel == 'full'
-                      ? Colors.green.shade600
+                      ? Colors.green
                       : _aiPermissionLevel == 'approval'
-                          ? Colors.orange.shade600
-                          : _aiPermissionLevel == 'readonly'
-                              ? Colors.blue.shade600
-                              : Colors.red.shade600,
+                          ? Colors.amber
+                          : Colors.grey,
                   width: 0.5,
                 ),
               ),
@@ -5658,21 +5944,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 children: [
                   Text(
                     _aiPermissionLevel == 'full'
-                        ? '自動執行'
+                        ? '完整'
                         : _aiPermissionLevel == 'approval'
-                            ? '需確認'
-                            : _aiPermissionLevel == 'readonly'
-                                ? '唯讀'
-                                : '停用',
+                            ? '確認'
+                            : '唯讀',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: _aiPermissionLevel == 'full'
+                          ? Colors.green
+                          : _aiPermissionLevel == 'approval'
+                              ? Colors.amber
+                              : Colors.grey,
                       fontSize: 12,
                       fontWeight: FontWeight.w500,
                     ),
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(width: 2),
-                  Icon(Icons.arrow_drop_down, size: 14, color: Colors.white70),
+                  Icon(Icons.arrow_drop_down, size: 14, color: _aiPermissionLevel == 'full'
+                      ? Colors.green
+                      : _aiPermissionLevel == 'approval'
+                          ? Colors.amber
+                          : Colors.grey),
                 ],
               ),
             ),
@@ -5731,6 +6023,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ),
               tooltip: '停止 AI',
               onPressed: () {
+                // 取消正在進行的 AI 請求
+                _aiService.cancelRequest();
                 setState(() {
                   currentTab.aiProcessing = false;
                   currentTab.currentAgentStep = '已停止';
@@ -5845,6 +6139,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void _stopAIProcessing() {
     if (_terminalTabs.isEmpty) return;
     final currentTab = _terminalTabs[_activeTerminalTabIndex];
+
+    // 取消正在進行的 AI 請求
+    _aiService.cancelRequest();
+
     setState(() {
       currentTab.aiProcessing = false;
       currentTab.currentAgentStep = '已停止';
@@ -5897,6 +6195,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       return;
     }
 
+    // 重置取消標誌
+    _aiService.resetCancel();
+
     setState(() {
       // 加入用戶輸入到對話框
       tab.aiMessages.add(AIMessage(isUser: true, content: text));
@@ -5920,8 +6221,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Future<void> _runAgentLoopTerminal(TerminalTab tab, String task) async {
     int stepCount = 0;
     int consecutiveThinkCount = 0;  // 追蹤連續思考次數
-    const maxSteps = 50;  // 增加步數上限，讓複雜任務能完成
-    const maxConsecutiveThink = 5;  // 最多連續思考 5 次
+    // 使用用戶設定的參數
+    final maxSteps = _aiMaxSteps;
+    final maxConsecutiveThink = _aiMaxConsecutiveThink;
+    final persistentMode = _aiPersistentMode;
+
+    debugPrint('[AI Agent] Settings: maxSteps=$maxSteps, maxConsecutiveThink=$maxConsecutiveThink, persistentMode=$persistentMode');
 
     while (stepCount < maxSteps && tab.aiProcessing) {
       stepCount++;
@@ -5994,8 +6299,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               break;
             }
           }
-          // 如果連續跳過超過 3 次，停止循環
-          if (skipCount >= 3) {
+          // 如果連續跳過超過 3 次，停止循環 - 持久模式下不停止
+          if (!persistentMode && skipCount >= 3) {
             debugPrint('[AI Agent] 連續跳過 $skipCount 次，停止循環');
             setState(() {
               tab.currentAgentStep = 'AI 無法理解請求';
@@ -6007,24 +6312,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
               details: '請嘗試更具體的描述，例如：「切換到桌面目錄」或「cd ~/Desktop」',
             );
             return;
+          } else if (persistentMode && skipCount >= 3) {
+            // 持久模式：清除跳過歷史，繼續嘗試
+            debugPrint('[AI Agent] 持久模式：連續跳過 $skipCount 次，繼續嘗試');
+            tab.agentHistory.removeWhere((h) => h['type'] == 'skip');
           }
           continue;
         }
 
         // 根據權限等級決定是否執行
-        if (_aiPermissionLevel == 'none') {
-          // 無權限模式：完全禁止
-          setState(() {
-            tab.currentAgentStep = 'AI 已停用';
-            tab.aiProcessing = false;
-          });
-          _showAICompletionNotification(
-            success: false,
-            message: 'AI 功能已停用',
-            details: '請在設定中啟用 AI 權限',
-          );
-          return;
-        } else if (_aiPermissionLevel == 'readonly') {
+        if (_aiPermissionLevel == 'readonly') {
           // 只讀模式：不執行任何指令
           setState(() {
             tab.currentAgentStep = '只讀模式，無法執行指令';
@@ -6081,8 +6378,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 記錄執行指令
         await _saveAILog(type: 'execute', content: result.message ?? '執行指令', command: command);
 
+        // 偵錯：列印指令
+        debugPrint('[AI Agent Execute] Command: $command');
+
         // 執行指令（shell 會 echo 命令本身）
-        final output = await _executeAndCaptureOutput(tab, command);
+        String output = await _executeAndCaptureOutput(tab, command);
 
         // 更新訊息狀態為已完成
         setState(() {
@@ -6119,8 +6419,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
       } else if (result.tool == 'think') {
         consecutiveThinkCount++;
 
-        // 檢查是否連續思考太多次（卡住）
-        if (consecutiveThinkCount >= maxConsecutiveThink) {
+        // 檢查是否連續思考太多次（卡住）- 持久模式下不停止
+        if (!persistentMode && consecutiveThinkCount >= maxConsecutiveThink) {
           debugPrint('[AI Agent] 連續思考 $consecutiveThinkCount 次，可能卡住');
           setState(() {
             tab.currentAgentStep = 'AI 思考中斷';
@@ -6138,6 +6438,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
             details: '連續思考超過 $maxConsecutiveThink 次，可能遇到困難',
           );
           return;
+        } else if (persistentMode && consecutiveThinkCount >= maxConsecutiveThink) {
+          // 持久模式：重置計數但繼續執行
+          debugPrint('[AI Agent] 持久模式：連續思考 $consecutiveThinkCount 次，繼續嘗試');
+          consecutiveThinkCount = 0;
         }
 
         // 更新 AI 狀態顯示，並在對話窗口顯示思考內容
@@ -6216,11 +6520,49 @@ class _TerminalScreenState extends State<TerminalScreen> {
       tab.pendingCommand = null;  // 同時清除 AI 面板的待確認狀態
       _currentAgentStep = '執行中...';
       _aiProcessing = true;  // 確保繼續執行
+      tab.aiProcessing = true;  // 確保 tab 也標記為處理中
+
+      // 更新最後一條訊息的狀態為執行中
+      if (tab.aiMessages.isNotEmpty) {
+        final lastMsg = tab.aiMessages.last;
+        if (lastMsg.command == command && !lastMsg.isExecuting) {
+          tab.aiMessages[tab.aiMessages.length - 1] = lastMsg.copyWith(
+            isExecuting: true,
+            agentStep: '執行中...',
+          );
+        }
+      }
     });
+    _scrollAIToBottom(tab);
 
     // 執行指令
-    final output = await _executeAndCaptureOutput(tab, command);
+    String output = await _executeAndCaptureOutput(tab, command);
 
+    // 更新最後一條訊息顯示執行結果
+    setState(() {
+      if (tab.aiMessages.isNotEmpty) {
+        final lastMsg = tab.aiMessages.last;
+        if (lastMsg.command == command && lastMsg.isExecuting) {
+          tab.aiMessages[tab.aiMessages.length - 1] = lastMsg.copyWith(
+            isExecuting: false,
+            commandOutput: output.length > 500 ? '${output.substring(0, 500)}...' : output,
+          );
+        }
+      }
+    });
+    _scrollAIToBottom(tab);
+
+    // 記錄到 tab 的 agent history
+    tab.agentHistory.add({
+      'type': 'command',
+      'command': command,
+    });
+    tab.agentHistory.add({
+      'type': 'result',
+      'output': output,
+    });
+
+    // 也記錄到全域 _agentHistory
     _agentHistory.add({
       'type': 'command',
       'command': command,
@@ -6229,6 +6571,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       'type': 'result',
       'output': output,
     });
+
+    // 短暫延遲讓 UI 更新
+    await Future.delayed(const Duration(milliseconds: 300));
 
     // 繼續 Agent 循環
     await _runAgentLoopTerminal(tab, task);
@@ -6441,6 +6786,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('sessions'), Icons.dns, () => _showSessionsManager(), shortcut: 'Alt+Shift+S'),
             _MenuItem('模型日誌', Icons.history, () => _showAILogs(), shortcut: 'Alt+Shift+H'),
             _MenuDivider(),
+            _MenuItem(t('new_database'), Icons.add_chart, () => _showNewDatabaseDialog(), shortcut: 'Alt+Shift+B'),
+            _MenuDivider(),
             _MenuItem(t('encoding'), Icons.text_format, () => _showEncodingDialog(), shortcut: 'Alt+E'),
             _MenuDivider(),
             _MenuItem(t('zoom_in'), Icons.zoom_in, () => _zoomIn(), shortcut: 'Alt+='),
@@ -6462,10 +6809,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('vnc_remote'), Icons.desktop_windows, () => _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true), shortcut: 'Alt+Shift+V'),
             _MenuItem(t('rdp_remote'), Icons.computer, () => _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true), shortcut: 'Alt+Shift+R'),
             _MenuDivider(),
-            // 資料庫
-            _MenuItem(t('database_editor'), Icons.table_view, () => _openDatabaseEditor(), shortcut: 'Alt+Shift+D'),
-            _MenuItem(t('new_database'), Icons.add_chart, () => _showNewDatabaseDialog(), shortcut: 'Alt+Shift+B'),
-            _MenuDivider(),
             // Git 憑證管理
             _MenuItem('Git 憑證管理', Icons.key, () => _showGitCredentialManager(), shortcut: 'Alt+J'),
             _MenuItem('Git 助手', Icons.terminal, () => _showGitCloneHelper(), shortcut: 'Alt+Shift+G'),
@@ -6474,7 +6817,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('model_permissions'), Icons.admin_panel_settings, () => _showAISettings(), shortcut: 'Alt+Shift+M'),
             _MenuDivider(),
             _MenuItem('快捷鍵設定', Icons.keyboard, () => _showVisualKeyboardSettings()),
-            _MenuItem(t('settings'), Icons.settings, () => _openSettings(), shortcut: 'Alt+,'),
           ]),
 
           // Help Menu (說明)
@@ -6951,7 +7293,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
                   // === 資料庫 ===
                   _buildShortcutSectionHeader('資料庫'),
-                  _buildShortcutRow('資料庫編輯器', 'database_editor', setDialogState),
                   _buildShortcutRow('新增資料庫', 'new_database', setDialogState),
                   _buildShortcutRow('模型權限', 'model_permissions', setDialogState),
 
@@ -7232,7 +7573,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
       'model_logs': '模型日誌',
       'vnc_remote': 'VNC 遠端',
       'rdp_remote': 'RDP 遠端',
-      'database_editor': '資料庫編輯器',
       'new_database': '新增資料庫',
       'model_permissions': '模型權限',
       'browse_website': '預覽網站',
@@ -8037,64 +8377,65 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Widget _buildMainContentWithAI() {
     final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
 
-    // Terminal 內容區 (分頁 + 終端)
-    Widget terminalContent = Expanded(
-      child: Column(
-        children: [
-          // Tab Bar (有背景圖時變透明)
-          Container(
-            height: 36,
-            color: customBackgroundImage != null ? themeBackground.withOpacity(0.7) : themeBackground,
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (int index = 0; index < _terminalTabs.length; index++)
-                          _buildTerminalTabItem(_terminalTabs[index], index, index == _activeTerminalTabIndex && _currentTabIndex == 0),
-                        Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                          child: InkWell(
-                            onTap: _addTab,
-                            borderRadius: BorderRadius.circular(4),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                              child: Icon(Icons.add, size: 16, color: themeTextSecondary),
-                            ),
+    // Terminal 內容區 (分頁 + 終端) - 不使用 Expanded 包裝，因為可能會放入 Stack
+    Widget terminalView = Column(
+      children: [
+        // Tab Bar (有背景圖時變透明)
+        Container(
+          height: 36,
+          color: customBackgroundImage != null ? themeBackground.withOpacity(0.7) : themeBackground,
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (int index = 0; index < _terminalTabs.length; index++)
+                        _buildTerminalTabItem(_terminalTabs[index], index, index == _activeTerminalTabIndex && _currentTabIndex == 0),
+                      Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        child: InkWell(
+                          onTap: _addTab,
+                          borderRadius: BorderRadius.circular(4),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                            child: Icon(Icons.add, size: 16, color: themeTextSecondary),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
-                if (_showDatabasePanel)
-                  _buildTab('Database', Icons.storage, 1, onClose: () {
-                    _dbService.disconnect();
-                    setState(() {
-                      _showDatabasePanel = false;
-                      _currentTabIndex = 0;
-                      _lastQueryResult = null;
-                      _databases = [];
-                      _tables = [];
-                      _currentConnection = null;
-                      _sidebarExpanded = true;
-                    });
-                  }),
-              ],
-            ),
+              ),
+              if (_showDatabasePanel)
+                _buildTab('Database', Icons.storage, 1, onClose: () {
+                  _dbService.disconnect();
+                  setState(() {
+                    _showDatabasePanel = false;
+                    _currentTabIndex = 0;
+                    _lastQueryResult = null;
+                    _databases = [];
+                    _tables = [];
+                    _currentConnection = null;
+                    _sidebarExpanded = true;
+                  });
+                }),
+            ],
           ),
-          // Tab Content
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(5),
-              child: _currentTabIndex == 0 ? _buildPureTerminalView() : _buildDatabasePanel(),
-            ),
+        ),
+        // Tab Content
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.all(5),
+            child: _currentTabIndex == 0 ? _buildPureTerminalView() : _buildDatabasePanel(),
           ),
-        ],
-      ),
+        ),
+      ],
     );
+
+    // 為 Row/Column 使用的版本 (需要 Expanded)
+    Widget terminalContent = Expanded(child: terminalView);
 
     // 分隔線
     Widget hDivider = MouseRegion(
@@ -8120,7 +8461,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
       width: (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') ? _aiPanelWidth : null,
       height: (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') ? _aiPanelHeight : null,
       color: const Color(0xFF1E1E2E),
-      child: _buildFullAIPanel(isHorizontal: _aiPanelPosition == 'top' || _aiPanelPosition == 'bottom'),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: _buildTabAIView(),
+      ),
     );
 
     // 主內容區 (不含側邊欄)
@@ -8128,12 +8472,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     if (!showAI) {
       // AI 關閉時，只顯示終端內容
-      mainContent = terminalContent;
+      mainContent = terminalView;
     } else if (_aiPanelPosition == 'window') {
       // 浮動視窗模式 - 可拖曳和調整大小
       mainContent = Stack(
         children: [
-          terminalContent,
+          terminalView,
           Positioned(
             left: _floatingWindowX,
             top: _floatingWindowY,
@@ -8171,7 +8515,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           ),
                         ),
                       ),
-                      Expanded(child: ClipRRect(borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(12), bottomRight: Radius.circular(12)), child: _buildFullAIPanel(isHorizontal: false))),
+                      Expanded(child: ClipRRect(borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(12), bottomRight: Radius.circular(12)), child: _buildTabAIView())),
                     ],
                   ),
                 ),
@@ -8261,24 +8605,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Widget _buildTerminalWithAIPanelOutside() {
     final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
 
-    // Terminal 區域 (帶 padding 和框架)
-    Widget terminalSection = Expanded(
-      child: Padding(
-        padding: const EdgeInsets.all(5),
-        child: _buildPureTerminalView(),
-      ),
+    // Terminal 區域 (帶 padding 和框架) - 不使用 Expanded 包裝基礎視圖
+    Widget terminalView = Padding(
+      padding: const EdgeInsets.all(5),
+      child: _buildPureTerminalView(),
     );
 
     // 如果 AI 模式關閉，只顯示終端機
     if (!showAI) {
-      return terminalSection;
+      return terminalView;
     }
 
     // 浮動視窗模式 - 可拖曳
     if (_aiPanelPosition == 'window') {
       return Stack(
         children: [
-          terminalSection,
+          terminalView,
           Positioned(
             left: _floatingWindowX,
             top: _floatingWindowY,
@@ -8343,7 +8685,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         bottomLeft: Radius.circular(12),
                         bottomRight: Radius.circular(12),
                       ),
-                      child: _buildFullAIPanel(isHorizontal: false),
+                      child: _buildTabAIView(),
                     ),
                   ),
                 ],
@@ -8402,8 +8744,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
       width: (_aiPanelPosition == 'left' || _aiPanelPosition == 'right') ? _aiPanelWidth : null,
       height: (_aiPanelPosition == 'top' || _aiPanelPosition == 'bottom') ? _aiPanelHeight : null,
       color: const Color(0xFF1E1E2E),
-      child: _buildFullAIPanel(isHorizontal: _aiPanelPosition == 'top' || _aiPanelPosition == 'bottom'),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: _buildTabAIView(),
+      ),
     );
+
+    // Terminal 區域使用 Expanded (只用於 Row/Column)
+    Widget terminalSection = Expanded(child: terminalView);
 
     // 上下分割
     if (_aiPanelPosition == 'top') {
@@ -8490,6 +8838,282 @@ class _TerminalScreenState extends State<TerminalScreen> {
         if (_showTerminalCommandSearch) _buildTerminalCommandSearchOverlay(),
       ],
     );
+  }
+
+  // 網頁瀏覽器視圖 (網路模式)
+  Widget _buildWebBrowserView() {
+    final currentTab = _webTabs.isNotEmpty && _activeWebTabIndex < _webTabs.length
+        ? _webTabs[_activeWebTabIndex]
+        : null;
+
+    return Container(
+      color: themeBackground,
+      child: Column(
+        children: [
+          // 瀏覽器工具列
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: themeSurfaceVariant,
+              border: Border(bottom: BorderSide(color: themeBorder)),
+            ),
+            child: Row(
+              children: [
+                // 導航按鈕
+                IconButton(
+                  icon: Icon(Icons.arrow_back, size: 18, color: currentTab?.canGoBack() == true ? themeTextPrimary : themeTextMuted),
+                  onPressed: currentTab?.canGoBack() == true ? () {
+                    setState(() {
+                      currentTab?.goBack();
+                      _urlController.text = currentTab?.url ?? '';
+                    });
+                    _loadWebPage(currentTab!.url);
+                  } : null,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                ),
+                IconButton(
+                  icon: Icon(Icons.arrow_forward, size: 18, color: currentTab?.canGoForward() == true ? themeTextPrimary : themeTextMuted),
+                  onPressed: currentTab?.canGoForward() == true ? () {
+                    setState(() {
+                      currentTab?.goForward();
+                      _urlController.text = currentTab?.url ?? '';
+                    });
+                    _loadWebPage(currentTab!.url);
+                  } : null,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                ),
+                IconButton(
+                  icon: Icon(currentTab?.isLoading == true ? Icons.close : Icons.refresh, size: 18, color: themeTextPrimary),
+                  onPressed: () {
+                    if (currentTab?.isLoading == true) {
+                      setState(() => currentTab?.isLoading = false);
+                    } else if (currentTab?.url.isNotEmpty == true) {
+                      _loadWebPage(currentTab!.url);
+                    }
+                  },
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                ),
+                const SizedBox(width: 8),
+                // URL 輸入框
+                Expanded(
+                  child: Container(
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: themeBackground,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: themeBorder),
+                    ),
+                    child: TextField(
+                      controller: _urlController,
+                      style: TextStyle(color: themeTextPrimary, fontSize: 13),
+                      decoration: InputDecoration(
+                        hintText: '輸入網址或搜尋...',
+                        hintStyle: TextStyle(color: themeTextMuted, fontSize: 13),
+                        prefixIcon: Icon(Icons.language, size: 16, color: themeTextMuted),
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      ),
+                      onSubmitted: (url) {
+                        if (url.isNotEmpty) {
+                          // 自動加上 http:// 如果沒有協議
+                          if (!url.startsWith('http://') && !url.startsWith('https://')) {
+                            url = 'http://$url';
+                          }
+                          if (currentTab != null) {
+                            currentTab.navigateTo(url);
+                            _loadWebPage(url);
+                          } else {
+                            _addWebTab(url);
+                          }
+                        }
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // AI 助手按鈕
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(colors: [Colors.purple, Colors.blue]),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.auto_awesome, size: 14, color: Colors.white),
+                      const SizedBox(width: 4),
+                      Text('AI', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w500)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // 網頁內容區域
+          Expanded(
+            child: currentTab == null
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.language, size: 64, color: themeTextMuted.withOpacity(0.3)),
+                        const SizedBox(height: 16),
+                        Text('AI 網路模式', style: TextStyle(color: themeTextSecondary, fontSize: 18, fontWeight: FontWeight.w500)),
+                        const SizedBox(height: 8),
+                        Text('在上方輸入網址開始瀏覽', style: TextStyle(color: themeTextMuted, fontSize: 13)),
+                        const SizedBox(height: 4),
+                        Text('AI 可以幫你操控瀏覽器、擷取資訊', style: TextStyle(color: themeTextMuted, fontSize: 12)),
+                        const SizedBox(height: 24),
+                        // 快速連結
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            _buildQuickLink('localhost:3000', Icons.code),
+                            _buildQuickLink('localhost:8080', Icons.api),
+                            _buildQuickLink('localhost:5000', Icons.web),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )
+                : currentTab.isLoading
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircularProgressIndicator(color: themePrimary),
+                            const SizedBox(height: 16),
+                            Text('載入中...', style: TextStyle(color: themeTextMuted)),
+                          ],
+                        ),
+                      )
+                    : currentTab.content.isEmpty
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.web_asset_off, size: 48, color: themeTextMuted.withOpacity(0.5)),
+                                const SizedBox(height: 12),
+                                Text('無法載入頁面', style: TextStyle(color: themeTextMuted)),
+                                const SizedBox(height: 4),
+                                Text(currentTab.url, style: TextStyle(color: themeTextMuted, fontSize: 11)),
+                              ],
+                            ),
+                          )
+                        : SingleChildScrollView(
+                            padding: const EdgeInsets.all(16),
+                            child: SelectableText(
+                              currentTab.content,
+                              style: TextStyle(color: themeTextPrimary, fontSize: 13, fontFamily: _currentFont),
+                            ),
+                          ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickLink(String url, IconData icon) {
+    return InkWell(
+      onTap: () {
+        _addWebTab('http://$url');
+      },
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: themeCardBackground,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: themeBorder),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: themePrimary),
+            const SizedBox(width: 6),
+            Text(url, style: TextStyle(color: themeTextPrimary, fontSize: 12)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _addWebTab([String? url]) {
+    setState(() {
+      final tab = WebTab(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        title: url ?? '新分頁',
+        url: url ?? '',
+      );
+      _webTabs.add(tab);
+      _activeWebTabIndex = _webTabs.length - 1;
+      if (url != null) {
+        _urlController.text = url;
+        _loadWebPage(url);
+      }
+    });
+  }
+
+  Future<void> _loadWebPage(String url) async {
+    if (_webTabs.isEmpty || _activeWebTabIndex >= _webTabs.length) return;
+    final tab = _webTabs[_activeWebTabIndex];
+
+    setState(() {
+      tab.isLoading = true;
+      tab.url = url;
+      _urlController.text = url;
+    });
+
+    try {
+      // 使用 HTTP 請求獲取網頁內容
+      final response = await http.get(Uri.parse(url)).timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => throw Exception('Request timeout'),
+      );
+
+      if (response.statusCode == 200) {
+        // 簡單處理 HTML - 移除標籤，保留文字內容
+        String content = response.body;
+        // 移除 script 和 style 標籤及其內容
+        content = content.replaceAll(RegExp(r'<script[^>]*>[\s\S]*?</script>', caseSensitive: false), '');
+        content = content.replaceAll(RegExp(r'<style[^>]*>[\s\S]*?</style>', caseSensitive: false), '');
+        // 移除 HTML 標籤
+        content = content.replaceAll(RegExp(r'<[^>]+>'), ' ');
+        // 處理 HTML 實體
+        content = content.replaceAll('&nbsp;', ' ');
+        content = content.replaceAll('&amp;', '&');
+        content = content.replaceAll('&lt;', '<');
+        content = content.replaceAll('&gt;', '>');
+        content = content.replaceAll('&quot;', '"');
+        // 移除多餘空白
+        content = content.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+        // 提取標題
+        final titleMatch = RegExp(r'<title[^>]*>([^<]+)</title>', caseSensitive: false).firstMatch(response.body);
+        final title = titleMatch?.group(1)?.trim() ?? url;
+
+        setState(() {
+          tab.content = content;
+          tab.title = title.length > 30 ? '${title.substring(0, 30)}...' : title;
+          tab.isLoading = false;
+        });
+      } else {
+        setState(() {
+          tab.content = '錯誤: HTTP ${response.statusCode}';
+          tab.isLoading = false;
+        });
+      }
+    } catch (e) {
+      setState(() {
+        tab.content = '載入失敗: $e';
+        tab.isLoading = false;
+      });
+    }
   }
 
   Widget _buildTerminalArea() {
@@ -8587,7 +9211,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               color: const Color(0xFF1E1E2E),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: _buildFullAIPanel(isHorizontal: false),
+                child: _buildTabAIView(),
               ),
             ),
           ),
@@ -8664,7 +9288,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
         decoration: BoxDecoration(
           color: const Color(0xFF1E1E2E),
         ),
-        child: _buildFullAIPanel(isHorizontal: true),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: _buildTabAIView(),
+        ),
       );
 
       return Column(
@@ -8681,7 +9308,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
         decoration: BoxDecoration(
           color: const Color(0xFF1E1E2E),
         ),
-        child: _buildFullAIPanel(isHorizontal: false),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: _buildTabAIView(),
+        ),
       );
 
       return Row(
@@ -8701,7 +9331,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
           decoration: BoxDecoration(
             color: const Color(0xFF1E1E2E),
           ),
-          child: _buildFullAIPanel(isHorizontal: true),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: _buildTabAIView(),
+          ),
         ),
       ],
     );
@@ -9598,64 +10231,59 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ],
                 ),
                 const SizedBox(width: 12),
-                // 狀態指示
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: _aiService.isAvailable
-                        ? themeSuccess.withOpacity(0.15)
-                        : themeError.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: _aiService.isAvailable ? themeSuccess : themeError,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _aiService.isAvailable ? _aiService.modelName : 'Offline',
-                        style: TextStyle(
-                          color: _aiService.isAvailable ? themeSuccess : themeError,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // Token 使用量
-                if (_sessionTokensUsed > 0) ...[
-                  const SizedBox(width: 8),
-                  Container(
+                // 模型選擇下拉選單
+                PopupMenuButton<String>(
+                  onSelected: (model) {
+                    _aiService.setModel(model);
+                    setState(() {});
+                  },
+                  child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: themeTextMuted.withOpacity(0.1),
+                      color: _aiService.isAvailable
+                          ? themeSuccess.withOpacity(0.15)
+                          : themeError.withOpacity(0.15),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.token, size: 12, color: themeTextMuted),
-                        const SizedBox(width: 4),
-                        Text(
-                          _formatTokenCount(_sessionTokensUsed),
-                          style: TextStyle(
-                            color: themeTextMuted,
-                            fontSize: 10,
-                            fontFamily: _currentFont,
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: _aiService.isAvailable ? themeSuccess : themeError,
+                            shape: BoxShape.circle,
                           ),
                         ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _aiService.isAvailable ? _aiService.modelName : 'Offline',
+                          style: TextStyle(
+                            color: _aiService.isAvailable ? themeSuccess : themeError,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        Icon(Icons.arrow_drop_down, size: 14, color: _aiService.isAvailable ? themeSuccess : themeError),
                       ],
                     ),
                   ),
-                ],
+                  itemBuilder: (context) => _availableAIModels.map((model) {
+                    String displayName = model;
+                    if (model.contains('claude-3-5-sonnet')) displayName = 'Claude 3.5 Sonnet';
+                    else if (model.contains('claude-3-opus')) displayName = 'Claude 3 Opus';
+                    else if (model == 'gpt-4o') displayName = 'GPT-4o';
+                    else if (model == 'gpt-4o-mini') displayName = 'GPT-4o Mini';
+                    else if (model == 'gpt-4') displayName = 'GPT-4';
+                    else if (model == 'gpt-3.5-turbo') displayName = 'GPT-3.5 Turbo';
+                    else if (model.contains('llama')) displayName = 'Llama ${model.split('llama').last}';
+                    return PopupMenuItem<String>(
+                      value: model,
+                      child: Text(displayName, style: const TextStyle(fontSize: 13)),
+                    );
+                  }).toList(),
+                ),
                 // AI 思考中動畫
                 if (_aiProcessing) ...[
                   const SizedBox(width: 8),
@@ -9682,32 +10310,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                 ],
                 const Spacer(),
-                // 返回終端按鈕
-                InkWell(
-                  onTap: () {
-                    setState(() {
-                      currentTab.showAIMode = false;
-                    });
-                  },
-                  borderRadius: BorderRadius.circular(4),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: themeBackground,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: themeBorder),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.keyboard_return, size: 12, color: themeTextMuted),
-                        const SizedBox(width: 4),
-                        Text('Terminal', style: TextStyle(color: themeTextMuted, fontSize: 11)),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
                 // 設定按鈕
                 InkWell(
                   onTap: _showAISettings,
@@ -9715,20 +10317,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   child: Padding(
                     padding: const EdgeInsets.all(4),
                     child: Icon(Icons.settings, size: 16, color: themeTextMuted),
-                  ),
-                ),
-                // 清除對話按鈕
-                InkWell(
-                  onTap: () {
-                    setState(() {
-                      currentTab.aiMessages.clear();
-                      currentTab.pendingCommand = null;
-                    });
-                  },
-                  borderRadius: BorderRadius.circular(4),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(Icons.delete_outline, size: 16, color: themeTextMuted),
                   ),
                 ),
               ],
@@ -10133,37 +10721,117 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          // 完整權限指示器 (左側)
-                          if (_aiPermissionLevel == 'full')
-                            Tooltip(
-                              message: '完整權限模式 - AI 指令將自動執行',
-                              child: Container(
-                                margin: const EdgeInsets.only(right: 10, bottom: 4),
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: [themeSuccess.withOpacity(0.3), themeSuccess.withOpacity(0.2)],
-                                  ),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: themeSuccess, width: 1),
+                          // 權限選擇器 (左側)
+                          PopupMenuButton<String>(
+                            onSelected: (level) async {
+                              setState(() => _aiPermissionLevel = level);
+                              _saveSettings();
+                              final prefs = await SharedPreferences.getInstance();
+                              await prefs.setString('ai_permission_level', level);
+                            },
+                            child: Container(
+                              margin: const EdgeInsets.only(right: 10, bottom: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: _aiPermissionLevel == 'full'
+                                    ? Colors.green.withOpacity(0.2)
+                                    : _aiPermissionLevel == 'approval'
+                                        ? Colors.amber.withOpacity(0.2)
+                                        : Colors.grey.withOpacity(0.2),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _aiPermissionLevel == 'full'
+                                      ? Colors.green
+                                      : _aiPermissionLevel == 'approval'
+                                          ? Colors.amber
+                                          : Colors.grey,
+                                  width: 1,
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.bolt, color: themeSuccess, size: 18),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      '自動',
-                                      style: GoogleFonts.notoSansTc(
-                                        color: themeSuccess,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _aiPermissionLevel == 'full'
+                                        ? Icons.flash_on
+                                        : _aiPermissionLevel == 'approval'
+                                            ? Icons.check_circle_outline
+                                            : Icons.visibility,
+                                    color: _aiPermissionLevel == 'full'
+                                        ? Colors.green
+                                        : _aiPermissionLevel == 'approval'
+                                            ? Colors.amber
+                                            : Colors.grey,
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _aiPermissionLevel == 'full'
+                                        ? '完整'
+                                        : _aiPermissionLevel == 'approval'
+                                            ? '確認'
+                                            : '唯讀',
+                                    style: TextStyle(
+                                      color: _aiPermissionLevel == 'full'
+                                          ? Colors.green
+                                          : _aiPermissionLevel == 'approval'
+                                              ? Colors.amber
+                                              : Colors.grey,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
                                     ),
+                                  ),
+                                  Icon(
+                                    Icons.arrow_drop_down,
+                                    size: 16,
+                                    color: _aiPermissionLevel == 'full'
+                                        ? Colors.green
+                                        : _aiPermissionLevel == 'approval'
+                                            ? Colors.amber
+                                            : Colors.grey,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: 'full',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.flash_on, size: 16, color: Colors.green),
+                                    const SizedBox(width: 8),
+                                    const Text('完整權限'),
+                                    const SizedBox(width: 8),
+                                    Text('自動執行', style: TextStyle(color: themeTextMuted, fontSize: 11)),
                                   ],
                                 ),
                               ),
-                            ),
+                              PopupMenuItem(
+                                value: 'approval',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.check_circle_outline, size: 16, color: Colors.amber),
+                                    const SizedBox(width: 8),
+                                    const Text('需確認'),
+                                    const SizedBox(width: 8),
+                                    Text('執行前確認', style: TextStyle(color: themeTextMuted, fontSize: 11)),
+                                  ],
+                                ),
+                              ),
+                              PopupMenuItem(
+                                value: 'readonly',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.visibility, size: 16, color: Colors.grey),
+                                    const SizedBox(width: 8),
+                                    const Text('唯讀'),
+                                    const SizedBox(width: 8),
+                                    Text('只能查詢', style: TextStyle(color: themeTextMuted, fontSize: 11)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                           Expanded(
                             child: Focus(
                               onKeyEvent: (node, event) {
@@ -10790,20 +11458,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
           return;
         }
 
-        // 無權限模式 - 完全禁止
-        if (_aiPermissionLevel == 'none') {
-          setState(() {
-            _aiProcessing = false;
-            tab.aiMessages.add(AIMessage(
-              isUser: false,
-              content: 'AI 功能已停用',
-              agentTool: 'error',
-            ));
-          });
-          _scrollAIToBottom(tab);
-          return;
-        }
-
         // 只讀模式 - 不能執行指令
         if (_aiPermissionLevel == 'readonly') {
           setState(() {
@@ -10868,7 +11522,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         });
 
         // 執行指令並捕獲輸出
-        final output = await _executeAndCaptureOutput(tab, command);
+        String output = await _executeAndCaptureOutput(tab, command);
 
         // 更新 UI 顯示結果
         setState(() {
@@ -10981,7 +11635,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     });
 
     // 執行並捕獲輸出
-    final output = await _executeAndCaptureOutput(tab, command);
+    String output = await _executeAndCaptureOutput(tab, command);
 
     // 更新訊息顯示結果
     setState(() {
@@ -11020,6 +11674,340 @@ class _TerminalScreenState extends State<TerminalScreen> {
       ));
     });
     _scrollAIToBottom(tab);
+  }
+
+  // 檢查是否為網頁相關指令
+  bool _isWebCommand(String command) {
+    final trimmedCommand = command.trim();
+    final lowerCommand = trimmedCommand.toLowerCase();
+
+    debugPrint('[isWebCommand] Checking: $command');
+
+    // 檢查是否是 URL
+    final urlPattern = RegExp(r'^(https?://|www\.)', caseSensitive: false);
+    if (urlPattern.hasMatch(trimmedCommand)) {
+      debugPrint('[isWebCommand] Matched: direct URL');
+      return true;
+    }
+
+    // 檢查指令中是否包含 URL (任何位置)
+    final containsUrl = RegExp(r'https?://|www\.', caseSensitive: false).hasMatch(lowerCommand);
+    if (containsUrl) {
+      // 如果指令中包含 URL，很可能是網頁相關指令
+      debugPrint('[isWebCommand] Matched: contains URL');
+      return true;
+    }
+
+    // 檢查常見的瀏覽器相關命令 (不需要包含 URL)
+    final webCommands = [
+      'open ', 'start ', 'explorer ', 'xdg-open ', 'browse ', 'navigate ',
+      'cmd /c start ', 'powershell start ', 'rundll32 url.dll',
+      'curl ', 'wget ',  // 網路相關指令
+    ];
+    for (final cmd in webCommands) {
+      if (lowerCommand.startsWith(cmd)) {
+        debugPrint('[isWebCommand] Matched: web command prefix "$cmd"');
+        return true;
+      }
+    }
+
+    // 單純的搜尋指令
+    final searchCommands = ['google ', 'search ', '搜尋 ', 'bing ', 'yahoo '];
+    for (final cmd in searchCommands) {
+      if (lowerCommand.startsWith(cmd)) {
+        debugPrint('[isWebCommand] Matched: search command "$cmd"');
+        return true;
+      }
+    }
+
+    // 網頁自動化指令
+    final webAutoCommands = [
+      'click ', 'fill ', 'type ', 'input ', 'submit',
+      'get_content', 'get_links', 'get_title', 'js ',
+      '點擊 ', '填寫 ', '輸入 ', '提交', '獲取內容', '獲取連結',
+    ];
+    for (final cmd in webAutoCommands) {
+      if (lowerCommand.startsWith(cmd)) {
+        debugPrint('[isWebCommand] Matched: web automation "$cmd"');
+        return true;
+      }
+    }
+
+    debugPrint('[isWebCommand] No match');
+    return false;
+  }
+
+  // 從指令中提取 URL
+  String? _extractUrlFromCommand(String command) {
+    debugPrint('[extractUrl] Input: $command');
+
+    // 直接是 URL
+    final urlPattern = RegExp(r"(https?://[^\s]+|www\.[^\s]+)");
+    final match = urlPattern.firstMatch(command);
+    if (match != null) {
+      var url = match.group(1)!;
+      // 清理可能的尾隨符號
+      url = url.replaceAll(RegExp(r'[,;)\]}>]+$'), '');
+      if (url.startsWith('www.')) {
+        url = 'https://$url';
+      }
+      debugPrint('[extractUrl] Found URL: $url');
+      return url;
+    }
+
+    // 搜尋指令 (google, search, 搜尋, bing 等)
+    final searchPatterns = [
+      RegExp(r'^(?:google|search|搜尋|bing|yahoo)\s+(.+)', caseSensitive: false),
+      RegExp(r'^(?:start|open|explorer)\s+(?:google|search|搜尋)\s+(.+)', caseSensitive: false),
+    ];
+    for (final pattern in searchPatterns) {
+      final searchMatch = pattern.firstMatch(command.trim());
+      if (searchMatch != null) {
+        final query = searchMatch.group(1)!.trim();
+        final searchUrl = 'https://www.google.com/search?q=${Uri.encodeComponent(query)}';
+        debugPrint('[extractUrl] Search query: $query -> $searchUrl');
+        return searchUrl;
+      }
+    }
+
+    // 如果指令以 start/open/explorer 開頭，嘗試提取後面的內容作為 URL
+    final openPattern = RegExp(r'^(?:start|open|explorer|xdg-open|cmd\s*/c\s*start)\s+(.+)', caseSensitive: false);
+    final openMatch = openPattern.firstMatch(command.trim());
+    if (openMatch != null) {
+      var target = openMatch.group(1)!.trim();
+      // 移除引號
+      target = target.replaceAll(RegExp(r'^["\x27]+|["\x27]+$'), '');
+      if (target.contains('.') && !target.contains(' ')) {
+        // 看起來像是網址
+        if (!target.startsWith('http')) {
+          target = 'https://$target';
+        }
+        debugPrint('[extractUrl] Open command target: $target');
+        return target;
+      }
+    }
+
+    debugPrint('[extractUrl] No URL found');
+    return null;
+  }
+
+  // 在網路模式下執行網頁指令
+  Future<String> _executeWebCommand(TerminalTab tab, String command) async {
+    debugPrint('[AI WebCommand] 執行網頁指令: $command');
+    final lowerCommand = command.trim().toLowerCase();
+
+    // 網頁自動化指令處理
+    if (lowerCommand.startsWith('click ') || lowerCommand.startsWith('點擊 ')) {
+      final selector = command.substring(command.indexOf(' ') + 1).trim();
+      final result = await _clickWebElement(selector);
+      tab.aiMessages.add(AIMessage(isUser: false, content: '🖱️ $result', agentTool: 'web'));
+      return result;
+    }
+
+    if (lowerCommand.startsWith('fill ') || lowerCommand.startsWith('type ') ||
+        lowerCommand.startsWith('input ') || lowerCommand.startsWith('填寫 ') ||
+        lowerCommand.startsWith('輸入 ')) {
+      // 格式: fill selector value 或 fill "selector" "value"
+      final parts = command.substring(command.indexOf(' ') + 1).trim();
+      final match = RegExp(r'^([^\s]+)\s+(.+)$').firstMatch(parts);
+      if (match != null) {
+        final selector = match.group(1)!;
+        final value = match.group(2)!;
+        final result = await _fillWebFormField(selector, value);
+        tab.aiMessages.add(AIMessage(isUser: false, content: '✏️ $result', agentTool: 'web'));
+        return result;
+      }
+      return '格式錯誤，請使用: fill <selector> <value>';
+    }
+
+    if (lowerCommand == 'submit' || lowerCommand == '提交') {
+      final result = await _clickWebElement('button[type="submit"], input[type="submit"], form button');
+      tab.aiMessages.add(AIMessage(isUser: false, content: '📤 $result', agentTool: 'web'));
+      return result;
+    }
+
+    if (lowerCommand == 'get_content' || lowerCommand == '獲取內容') {
+      final result = await _getWebPageContent();
+      tab.aiMessages.add(AIMessage(isUser: false, content: '📄 頁面內容:\n${result.substring(0, result.length > 500 ? 500 : result.length)}...', agentTool: 'web'));
+      return result;
+    }
+
+    if (lowerCommand == 'get_links' || lowerCommand == '獲取連結') {
+      final result = await _getWebPageLinks();
+      tab.aiMessages.add(AIMessage(isUser: false, content: '🔗 頁面連結:\n$result', agentTool: 'web'));
+      return result;
+    }
+
+    if (lowerCommand == 'get_title' || lowerCommand == '獲取標題') {
+      final result = await _getWebPageTitle();
+      tab.aiMessages.add(AIMessage(isUser: false, content: '📑 頁面標題: $result', agentTool: 'web'));
+      return result;
+    }
+
+    if (lowerCommand.startsWith('js ')) {
+      final script = command.substring(3).trim();
+      final result = await _executeWebJavaScript(script);
+      tab.aiMessages.add(AIMessage(isUser: false, content: '⚡ JS 執行結果: $result', agentTool: 'web'));
+      return result;
+    }
+
+    // 預設：嘗試提取 URL 並載入
+    final url = _extractUrlFromCommand(command);
+    if (url == null) {
+      return '無法解析指令: $command';
+    }
+
+    debugPrint('[AI WebCommand] 載入 URL: $url');
+
+    // 在內嵌 WebView 中載入 URL
+    setState(() {
+      _currentWebUrl = url;
+    });
+    _urlController.text = url;
+
+    try {
+      if (_webviewController != null && _webviewReady) {
+        await _webviewController!.loadUrl(url);
+        // 等待頁面載入
+        await Future.delayed(const Duration(milliseconds: 1000));
+        final title = await _getWebPageTitle();
+        tab.aiMessages.add(AIMessage(
+          isUser: false,
+          content: '🌐 已開啟: $title\n$url',
+          agentTool: 'web',
+        ));
+        return '已載入網頁: $url ($title)';
+      } else {
+        // WebView 未就緒，嘗試初始化
+        _startWebviewInit();
+        await Future.delayed(const Duration(milliseconds: 500));
+        if (_webviewController != null) {
+          await _webviewController!.loadUrl(url);
+          return '已載入網頁: $url';
+        }
+        return '瀏覽器正在初始化中，請稍後再試';
+      }
+    } catch (e) {
+      debugPrint('[AI WebCommand] 載入失敗: $e');
+      return '載入網頁失敗: $e';
+    }
+  }
+
+  // 網頁自動化：執行 JavaScript
+  Future<String> _executeWebJavaScript(String script) async {
+    if (_webviewController == null || !_webviewReady) {
+      return '錯誤：瀏覽器未就緒';
+    }
+    try {
+      final result = await _webviewController!.executeScript(script);
+      debugPrint('[WebJS] Executed: $script => $result');
+      return result?.toString() ?? '執行完成';
+    } catch (e) {
+      debugPrint('[WebJS] Error: $e');
+      return '執行失敗: $e';
+    }
+  }
+
+  // 網頁自動化：獲取頁面內容
+  Future<String> _getWebPageContent() async {
+    if (_webviewController == null || !_webviewReady) {
+      return '錯誤：瀏覽器未就緒';
+    }
+    try {
+      final result = await _webviewController!.executeScript(
+        'document.body.innerText.substring(0, 5000)'
+      );
+      return result?.toString() ?? '';
+    } catch (e) {
+      return '獲取失敗: $e';
+    }
+  }
+
+  // 網頁自動化：填寫表單欄位
+  Future<String> _fillWebFormField(String selector, String value) async {
+    if (_webviewController == null || !_webviewReady) {
+      return '錯誤：瀏覽器未就緒';
+    }
+    try {
+      final escapedValue = value.replaceAll("'", "\\'");
+      final script = '''
+        (function() {
+          var el = document.querySelector('$selector');
+          if (el) {
+            el.value = '$escapedValue';
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return '已填寫: $selector';
+          }
+          return '找不到元素: $selector';
+        })()
+      ''';
+      final result = await _webviewController!.executeScript(script);
+      debugPrint('[WebForm] Fill $selector => $result');
+      return result?.toString() ?? '填寫完成';
+    } catch (e) {
+      return '填寫失敗: $e';
+    }
+  }
+
+  // 網頁自動化：點擊元素
+  Future<String> _clickWebElement(String selector) async {
+    if (_webviewController == null || !_webviewReady) {
+      return '錯誤：瀏覽器未就緒';
+    }
+    try {
+      final script = '''
+        (function() {
+          var el = document.querySelector('$selector');
+          if (el) {
+            el.click();
+            return '已點擊: $selector';
+          }
+          return '找不到元素: $selector';
+        })()
+      ''';
+      final result = await _webviewController!.executeScript(script);
+      debugPrint('[WebClick] Click $selector => $result');
+      return result?.toString() ?? '點擊完成';
+    } catch (e) {
+      return '點擊失敗: $e';
+    }
+  }
+
+  // 網頁自動化：獲取頁面標題
+  Future<String> _getWebPageTitle() async {
+    if (_webviewController == null || !_webviewReady) {
+      return '錯誤：瀏覽器未就緒';
+    }
+    try {
+      final result = await _webviewController!.executeScript('document.title');
+      return result?.toString() ?? '';
+    } catch (e) {
+      return '獲取失敗: $e';
+    }
+  }
+
+  // 網頁自動化：獲取所有連結
+  Future<String> _getWebPageLinks() async {
+    if (_webviewController == null || !_webviewReady) {
+      return '錯誤：瀏覽器未就緒';
+    }
+    try {
+      final script = '''
+        (function() {
+          var links = document.querySelectorAll('a[href]');
+          var result = [];
+          for (var i = 0; i < Math.min(links.length, 20); i++) {
+            result.push({text: links[i].innerText.trim().substring(0, 50), href: links[i].href});
+          }
+          return JSON.stringify(result);
+        })()
+      ''';
+      final result = await _webviewController!.executeScript(script);
+      return result?.toString() ?? '[]';
+    } catch (e) {
+      return '獲取失敗: $e';
+    }
   }
 
   // 執行指令並捕獲輸出
@@ -12022,6 +13010,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
             padding: const EdgeInsets.all(12),
             child: Row(
               children: [
+                Icon(
+                  Icons.dns,
+                  size: 16,
+                  color: Colors.blue.shade400,
+                ),
+                const SizedBox(width: 8),
                 Text(
                   t('connections'),
                   style: GoogleFonts.notoSansTc(
@@ -12032,7 +13026,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 ),
                 const Spacer(),
                 IconButton(
-                  icon: const Icon(Icons.add, size: 18),
+                  icon: Icon(Icons.add, size: 18),
                   color: Colors.blue.shade400,
                   onPressed: _addConnection,
                   padding: EdgeInsets.zero,
@@ -12043,15 +13037,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
           ),
 
-          // Categories
+          // 連線列表
           Expanded(
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               children: [
                 ..._connectionGroups.map((group) => _buildGroupItem(group)),
-                const SizedBox(height: 8),
-                // Remote Connections Section (RDP/VNC)
-                _buildRemoteSection(),
               ],
             ),
           ),
@@ -12352,6 +13343,199 @@ class _TerminalScreenState extends State<TerminalScreen> {
       ),
       onTap: () => _connectRemote(conn),
     );
+  }
+
+  // 網頁書籤列表
+  Widget _buildWebBookmarksList() {
+    return ListView(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      children: [
+        ..._webBookmarks.map((bookmark) => _buildBookmarkItem(bookmark)),
+        if (_webBookmarks.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Center(
+              child: Text(
+                '點擊 + 新增書籤',
+                style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildBookmarkItem(Map<String, String> bookmark) {
+    IconData iconData;
+    switch (bookmark['icon']) {
+      case 'search':
+        iconData = Icons.search;
+        break;
+      case 'code':
+        iconData = Icons.code;
+        break;
+      case 'question_answer':
+        iconData = Icons.question_answer;
+        break;
+      case 'book':
+        iconData = Icons.book;
+        break;
+      default:
+        iconData = Icons.bookmark;
+    }
+
+    return ListTile(
+      dense: true,
+      visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+      leading: Icon(iconData, size: 18, color: Colors.purple.shade300),
+      title: Text(
+        bookmark['name'] ?? '',
+        style: TextStyle(color: themeForeground, fontSize: 12),
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        bookmark['url'] ?? '',
+        style: TextStyle(color: themeForeground.withOpacity(0.5), fontSize: 10),
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: PopupMenuButton<String>(
+        icon: Icon(Icons.more_vert, size: 16, color: themeForeground.withOpacity(0.5)),
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+        color: themeDialog,
+        onSelected: (value) {
+          if (value == 'delete') {
+            setState(() {
+              _webBookmarks.remove(bookmark);
+            });
+            _saveBookmarks();
+          }
+        },
+        itemBuilder: (context) => [
+          PopupMenuItem(
+            value: 'delete',
+            child: Row(
+              children: [
+                Icon(Icons.delete, size: 16, color: Colors.red.shade300),
+                const SizedBox(width: 8),
+                Text('刪除', style: TextStyle(color: themeForeground, fontSize: 12)),
+              ],
+            ),
+          ),
+        ],
+      ),
+      onTap: () {
+        // 在內嵌 WebView 中開啟書籤
+        final url = bookmark['url'] ?? 'https://www.google.com';
+        setState(() {
+          _currentWebUrl = url;
+        });
+        _urlController.text = url;
+        _webviewController?.loadUrl(url);
+      },
+    );
+  }
+
+  void _addWebBookmark() {
+    final nameController = TextEditingController();
+    final urlController = TextEditingController(text: 'https://');
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: themeDialog,
+        title: Row(
+          children: [
+            Icon(Icons.bookmark_add, color: Colors.purple.shade300),
+            const SizedBox(width: 12),
+            Text('新增書籤', style: TextStyle(color: themeForeground)),
+          ],
+        ),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameController,
+                style: TextStyle(color: themeForeground, fontSize: 14),
+                decoration: InputDecoration(
+                  labelText: '名稱',
+                  labelStyle: TextStyle(color: Colors.grey.shade400),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  filled: true,
+                  fillColor: themeBackground,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: urlController,
+                style: TextStyle(color: themeForeground, fontSize: 14),
+                decoration: InputDecoration(
+                  labelText: 'URL',
+                  labelStyle: TextStyle(color: Colors.grey.shade400),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  filled: true,
+                  fillColor: themeBackground,
+                  hintText: 'https://example.com',
+                  hintStyle: TextStyle(color: Colors.grey.shade600),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('取消', style: TextStyle(color: Colors.grey.shade400)),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              if (nameController.text.isNotEmpty && urlController.text.isNotEmpty) {
+                setState(() {
+                  _webBookmarks.add({
+                    'name': nameController.text,
+                    'url': urlController.text,
+                    'icon': 'bookmark',
+                  });
+                });
+                _saveBookmarks();
+                Navigator.pop(context);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.purple.shade600,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('新增'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _saveBookmarks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final bookmarksJson = _webBookmarks.map((b) => '${b['name']}|${b['url']}|${b['icon']}').join(';;;');
+    await prefs.setString('web_bookmarks', bookmarksJson);
+  }
+
+  Future<void> _loadBookmarks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final bookmarksJson = prefs.getString('web_bookmarks');
+    if (bookmarksJson != null && bookmarksJson.isNotEmpty) {
+      final bookmarks = bookmarksJson.split(';;;').map((b) {
+        final parts = b.split('|');
+        if (parts.length >= 3) {
+          return {'name': parts[0], 'url': parts[1], 'icon': parts[2]};
+        }
+        return null;
+      }).whereType<Map<String, String>>().toList();
+      setState(() {
+        _webBookmarks = bookmarks;
+      });
+    }
   }
 
   Future<void> _connectRemote(RemoteConnection conn) async {
@@ -13569,6 +14753,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
       if (_screenshotSavePath.isNotEmpty) {
         await prefs.setString('screenshot_path', _screenshotSavePath);
       }
+
+      // 儲存 AI Agent 設定
+      await prefs.setString('ai_agent_mode', _aiAgentMode);
+      await prefs.setString('ai_permission_level', _aiPermissionLevel);
 
       // 儲存自訂主題設定
       await prefs.setBool('use_custom_theme', _useCustomTheme);
@@ -21451,32 +22639,6 @@ del "%~f0"
                     ),
                     child: Column(
                       children: [
-                        // No Permission
-                        RadioListTile<String>(
-                          value: 'none',
-                          groupValue: _aiPermissionLevel,
-                          onChanged: (value) async {
-                            setDialogState(() => _aiPermissionLevel = value!);
-                            setState(() {});
-                            final prefs = await SharedPreferences.getInstance();
-                            await prefs.setString('ai_permission_level', value!);
-                          },
-                          title: Row(
-                            children: [
-                              Icon(Icons.block, size: 16, color: Colors.red.shade400),
-                              const SizedBox(width: 8),
-                              Text('無任何權限', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            ],
-                          ),
-                          subtitle: Padding(
-                            padding: const EdgeInsets.only(left: 24),
-                            child: Text('禁止 AI 讀取終端內容，完全關閉 AI 功能', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
-                          ),
-                          activeColor: Colors.purple.shade400,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                          dense: true,
-                        ),
-                        Divider(height: 1, color: Colors.grey.shade800),
                         // Read Only
                         RadioListTile<String>(
                           value: 'readonly',
@@ -21489,16 +22651,16 @@ del "%~f0"
                           },
                           title: Row(
                             children: [
-                              Icon(Icons.visibility, size: 16, color: Colors.white),
+                              Icon(Icons.visibility, size: 16, color: Colors.grey),
                               const SizedBox(width: 8),
-                              Text('只能讀取', style: TextStyle(color: Colors.white, fontSize: 13)),
+                              Text('唯讀', style: TextStyle(color: Colors.white, fontSize: 13)),
                             ],
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(left: 24),
                             child: Text('AI 只能查看終端內容並提供建議，無法執行任何指令', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
                           ),
-                          activeColor: Colors.purple.shade400,
+                          activeColor: Colors.grey,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                           dense: true,
                         ),
@@ -21515,16 +22677,16 @@ del "%~f0"
                           },
                           title: Row(
                             children: [
-                              Icon(Icons.check_circle_outline, size: 16, color: Colors.orange.shade400),
+                              Icon(Icons.check_circle_outline, size: 16, color: Colors.amber),
                               const SizedBox(width: 8),
-                              Text('需要確認', style: TextStyle(color: Colors.white, fontSize: 13)),
+                              Text('需確認', style: TextStyle(color: Colors.white, fontSize: 13)),
                             ],
                           ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(left: 24),
                             child: Text('AI 可以執行指令，但每次都需要您的確認 (正式環境建議)', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
                           ),
-                          activeColor: Colors.purple.shade400,
+                          activeColor: Colors.amber,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                           dense: true,
                         ),
@@ -21557,6 +22719,147 @@ del "%~f0"
                           activeColor: Colors.purple.shade400,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                           dense: true,
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  // 任務執行設定
+                  Text('任務執行設定', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E1E2E),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.grey.shade700),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 持久模式開關
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(Icons.all_inclusive, size: 16, color: Colors.orange.shade400),
+                                      const SizedBox(width: 8),
+                                      Text('持久模式', style: TextStyle(color: Colors.white, fontSize: 13)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '啟用後 AI 不會因連續思考或重複指令而停止，會持續嘗試完成任務',
+                                    style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch(
+                              value: _aiPersistentMode,
+                              onChanged: (value) async {
+                                setDialogState(() => _aiPersistentMode = value);
+                                setState(() {});
+                                final prefs = await SharedPreferences.getInstance();
+                                await prefs.setBool('ai_persistent_mode', value);
+                              },
+                              activeColor: Colors.orange.shade400,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        Divider(height: 1, color: Colors.grey.shade800),
+                        const SizedBox(height: 16),
+                        // 最大步數
+                        Row(
+                          children: [
+                            Icon(Icons.repeat, size: 16, color: Colors.blue.shade400),
+                            const SizedBox(width: 8),
+                            Text('最大執行步數', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            const Spacer(),
+                            Container(
+                              width: 80,
+                              child: DropdownButtonFormField<int>(
+                                value: _aiMaxSteps,
+                                dropdownColor: const Color(0xFF3A3A4E),
+                                style: const TextStyle(color: Colors.white, fontSize: 12),
+                                decoration: InputDecoration(
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(4)),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(4),
+                                    borderSide: BorderSide(color: Colors.grey.shade700),
+                                  ),
+                                ),
+                                items: [20, 50, 100, 200, 500].map((v) => DropdownMenuItem(
+                                  value: v,
+                                  child: Text('$v'),
+                                )).toList(),
+                                onChanged: (value) async {
+                                  if (value != null) {
+                                    setDialogState(() => _aiMaxSteps = value);
+                                    setState(() {});
+                                    final prefs = await SharedPreferences.getInstance();
+                                    await prefs.setInt('ai_max_steps', value);
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'AI 執行單一任務的最大步數，較高的值適合複雜任務',
+                          style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
+                        ),
+                        const SizedBox(height: 16),
+                        // 最大連續思考次數
+                        Row(
+                          children: [
+                            Icon(Icons.psychology, size: 16, color: Colors.purple.shade400),
+                            const SizedBox(width: 8),
+                            Text('最大連續思考', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            const Spacer(),
+                            Container(
+                              width: 80,
+                              child: DropdownButtonFormField<int>(
+                                value: _aiMaxConsecutiveThink,
+                                dropdownColor: const Color(0xFF3A3A4E),
+                                style: const TextStyle(color: Colors.white, fontSize: 12),
+                                decoration: InputDecoration(
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(4)),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(4),
+                                    borderSide: BorderSide(color: Colors.grey.shade700),
+                                  ),
+                                ),
+                                items: [3, 5, 10, 20, 50].map((v) => DropdownMenuItem(
+                                  value: v,
+                                  child: Text('$v'),
+                                )).toList(),
+                                onChanged: (value) async {
+                                  if (value != null) {
+                                    setDialogState(() => _aiMaxConsecutiveThink = value);
+                                    setState(() {});
+                                    final prefs = await SharedPreferences.getInstance();
+                                    await prefs.setInt('ai_max_consecutive_think', value);
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '允許 AI 連續思考的次數，超過後會自動停止（持久模式下不停止）',
+                          style: TextStyle(color: Colors.grey.shade500, fontSize: 10),
                         ),
                       ],
                     ),
@@ -21851,12 +23154,6 @@ del "%~f0"
     Color bgColor;
 
     switch (_aiPermissionLevel) {
-      case 'none':
-        label = '已禁用';
-        icon = Icons.block;
-        color = Colors.red.shade400;
-        bgColor = Colors.red.shade900.withOpacity(0.3);
-        break;
       case 'readonly':
         label = '唯讀';
         icon = Icons.visibility;
@@ -21866,20 +23163,20 @@ del "%~f0"
       case 'approval':
         label = '需確認';
         icon = Icons.check_circle_outline;
-        color = Colors.orange.shade400;
-        bgColor = Colors.orange.shade900.withOpacity(0.3);
+        color = Colors.amber;
+        bgColor = Colors.amber.shade900.withOpacity(0.3);
         break;
       case 'full':
-        label = 'Agent 模式';
+        label = '完整';
         icon = Icons.flash_on;
         color = Colors.green.shade400;
         bgColor = Colors.green.shade900.withOpacity(0.3);
         break;
       default:
-        label = '未知';
-        icon = Icons.help_outline;
-        color = Colors.grey.shade400;
-        bgColor = Colors.grey.shade800.withOpacity(0.5);
+        label = '完整';
+        icon = Icons.flash_on;
+        color = Colors.green.shade400;
+        bgColor = Colors.green.shade900.withOpacity(0.3);
     }
 
     return Container(
@@ -26085,6 +27382,59 @@ class TerminalTab {
     aiInputController.dispose();
     aiInputFocusNode.dispose();
     aiScrollController.dispose();
+  }
+}
+
+// Web 瀏覽器分頁 (網路模式用)
+class WebTab {
+  final String id;
+  String title;
+  String url;
+  String content;  // 網頁內容 (HTML/文字)
+  bool isLoading;
+  List<String> history;  // 瀏覽歷史
+  int historyIndex;
+  DateTime? lastVisited;
+
+  WebTab({
+    required this.id,
+    this.title = '新分頁',
+    this.url = '',
+    this.content = '',
+    this.isLoading = false,
+    List<String>? history,
+    this.historyIndex = -1,
+    this.lastVisited,
+  }) : history = history ?? [];
+
+  void navigateTo(String newUrl) {
+    if (url.isNotEmpty && url != newUrl) {
+      // 如果在歷史中間，移除前面的記錄
+      if (historyIndex < history.length - 1) {
+        history = history.sublist(0, historyIndex + 1);
+      }
+      history.add(url);
+      historyIndex = history.length - 1;
+    }
+    url = newUrl;
+    lastVisited = DateTime.now();
+  }
+
+  bool canGoBack() => historyIndex > 0;
+  bool canGoForward() => historyIndex < history.length - 1;
+
+  void goBack() {
+    if (canGoBack()) {
+      historyIndex--;
+      url = history[historyIndex];
+    }
+  }
+
+  void goForward() {
+    if (canGoForward()) {
+      historyIndex++;
+      url = history[historyIndex];
+    }
   }
 }
 
