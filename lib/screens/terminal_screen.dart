@@ -16965,11 +16965,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
                                   // 建構 git 指令
                                   String finalCommand;
-                                  final needsCredentialForRemote = ['pull', 'push', 'fetch'].any(
+                                  // 需要憑證的操作: pull/push/fetch
+                                  final isRemoteAction = ['pull', 'push', 'fetch'].any(
                                     (cmd) => _gitHelperAction.startsWith(cmd)
-                                  ) && _gitHelperUrlController.text.isEmpty;
+                                  );
+                                  // 如果選擇了 repo 就使用 repo 的憑證，否則檢查 URL 欄位是否為空
+                                  final needsCredentialForRemote = isRemoteAction && _gitHelperRepoId != null;
 
-                                  print('[Git Helper] Action: $_gitHelperAction, needsCredentialForRemote: $needsCredentialForRemote, hasCredentials: $hasCredentials');
+                                  print('[Git Helper] Action: $_gitHelperAction, isRemoteAction: $isRemoteAction, needsCredentialForRemote: $needsCredentialForRemote, hasCredentials: $hasCredentials');
+
+                                  // 如果是遠端操作但沒有憑證，顯示警告
+                                  if (isRemoteAction && !hasCredentials && _gitHelperRepoId == null && _gitHelperUrlController.text.isEmpty) {
+                                    if (_gitRepos.isEmpty || _gitTokens.isEmpty) {
+                                      _showOverlayToast('請先設定 Git Token 和 Repo (點擊右側齒輪)', Icons.warning);
+                                    } else {
+                                      _showOverlayToast('請選擇一個 Repo 或輸入 URL', Icons.warning);
+                                    }
+                                    print('[Git Helper] Warning: No credentials or repo selected for remote action');
+                                    return;
+                                  }
 
                                   if (hasCredentials && needsCredentialForRemote) {
                                     // 取得選中的 repo
@@ -17030,6 +17044,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                   }
 
                                   // 發送指令到終端
+                                  print('[Git Helper] Final command (credentials masked): ${finalCommand.replaceAll(RegExp(r'password=[^"&\s]+'), 'password=***').replaceAll(RegExp(r':[^@]+@'), ':***@')}');
+
                                   if (_terminalTabs.isNotEmpty) {
                                     final tab = _terminalTabs[_activeTerminalTabIndex];
                                     final bytes = utf8.encode('$finalCommand\n');
