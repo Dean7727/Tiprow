@@ -2272,180 +2272,194 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     final isAlt = HardwareKeyboard.instance.isAltPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
+    final isCtrl = HardwareKeyboard.instance.isControlPressed;
     final isMeta = HardwareKeyboard.instance.isMetaPressed;  // Mac Cmd 鍵
     final isMac = Platform.isMacOS;
     final key = event.logicalKey;
 
-    // === Mac Cmd 組合鍵 (標準 macOS 快捷鍵) ===
-    if (isMac && isMeta && !isShift) {
-      if (key == LogicalKeyboardKey.keyT) {
-        _addTab();  // 新分頁 Cmd+T
+    // === 統一快捷鍵處理 ===
+    // macOS: 使用 Cmd (meta) 鍵
+    // Windows/Linux: 使用 Alt 鍵
+    final isModifier = isMac ? isMeta : isAlt;
+
+    // === 檢查配置的快捷鍵 ===
+    for (final entry in _shortcuts.entries) {
+      final config = entry.value;
+      final matches = config.key == key &&
+          config.shift == isShift &&
+          config.ctrl == isCtrl &&
+          ((config.meta && isMeta) || (config.alt && isAlt));
+
+      if (matches) {
+        _executeShortcut(entry.key);
         return true;
       }
+    }
+
+    // === Mac 專用快捷鍵 (標準 macOS 快捷鍵) ===
+    if (isMac && isMeta && !isShift) {
       if (key == LogicalKeyboardKey.keyW) {
         if (_terminalTabs.isNotEmpty) {
           _closeTerminalTab(_activeTerminalTabIndex);  // 關閉分頁 Cmd+W
         }
         return true;
       }
-      if (key == LogicalKeyboardKey.keyN) {
-        _addTab();  // 新分頁 Cmd+N
-        return true;
-      }
-      if (key == LogicalKeyboardKey.comma) {
-        _openSettings();  // 設定 Cmd+,
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyK) {
-        _terminal.buffer.clear();  // 清除螢幕 Cmd+K
-        _terminal.buffer.setCursor(0, 0);
-        return true;
-      }
-      if (key == LogicalKeyboardKey.equal) {
-        _zoomIn();  // 放大 Cmd++
-        return true;
-      }
-      if (key == LogicalKeyboardKey.minus) {
-        _zoomOut();  // 縮小 Cmd+-
-        return true;
-      }
-      if (key == LogicalKeyboardKey.digit0) {
-        _resetZoom();  // 重設縮放 Cmd+0
-        return true;
-      }
-      // Cmd+1,2,3,4 切換分頁
-      if (key == LogicalKeyboardKey.digit1 && _terminalTabs.isNotEmpty) {
-        setState(() => _activeTerminalTabIndex = 0);
-        return true;
-      }
-      if (key == LogicalKeyboardKey.digit2 && _terminalTabs.length > 1) {
-        setState(() => _activeTerminalTabIndex = 1);
-        return true;
-      }
-      if (key == LogicalKeyboardKey.digit3 && _terminalTabs.length > 2) {
-        setState(() => _activeTerminalTabIndex = 2);
-        return true;
-      }
-      if (key == LogicalKeyboardKey.digit4 && _terminalTabs.length > 3) {
-        setState(() => _activeTerminalTabIndex = 3);
-        return true;
-      }
     }
 
-    // === Mac Cmd+Shift 組合鍵 ===
+    // === 額外的 Cmd/Alt 組合鍵處理 ===
+    // macOS: Cmd+Shift 組合鍵
     if (isMac && isMeta && isShift) {
-      if (key == LogicalKeyboardKey.keyF) {
-        _showSearch();  // 搜尋 Cmd+Shift+F
-        return true;
-      }
-    }
-
-    // === Alt+Shift 組合鍵 ===
-    if (isAlt && isShift) {
       if (key == LogicalKeyboardKey.keyK) {
-        _clearScrollback();  // 滾動緩衝區清除
+        _clearScrollback();
         return true;
       }
       if (key == LogicalKeyboardKey.keyL) {
-        _showLanguageDialog();  // 更改語言
+        _showLanguageDialog();
         return true;
       }
       if (key == LogicalKeyboardKey.keyS) {
-        _showSessionsManager();  // 工作階段
+        _showSessionsManager();
         return true;
       }
       if (key == LogicalKeyboardKey.keyA) {
-        _showAILogs();  // 模型日誌
+        _showAILogs();
         return true;
       }
       if (key == LogicalKeyboardKey.keyV) {
-        _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true);  // VNC 遠端桌面
+        _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true);
         return true;
       }
       if (key == LogicalKeyboardKey.keyR) {
-        _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true);  // RDP 遠端桌面
+        _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true);
         return true;
       }
       if (key == LogicalKeyboardKey.keyB) {
-        _showNewDatabaseDialog();  // 新增資料庫
+        _showNewDatabaseDialog();
         return true;
       }
       if (key == LogicalKeyboardKey.keyM) {
-        _showAISettings();  // 模型權限
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyF) {
-        _showSearch();  // 文字搜尋
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyC) {
-        _copyToClipboard();  // 複製
+        _showAISettings();
         return true;
       }
       if (key == LogicalKeyboardKey.keyU) {
-        _checkForUpdates();  // 檢查更新
+        _checkForUpdates();
         return true;
       }
       if (key == LogicalKeyboardKey.keyG) {
-        _showGitCloneHelper();  // Git Clone 助手
+        _showGitCloneHelper();
         return true;
       }
     }
 
-    // === Alt 單獨組合鍵 ===
-    if (isAlt && !isShift) {
-      // 連線管理
-      if (key == LogicalKeyboardKey.keyD) {
-        _disconnectSSH();  // 中斷連線
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyR) {
-        _reconnect();  // 重新連線
+    // Windows/Linux: Alt+Shift 組合鍵
+    if (!isMac && isAlt && isShift) {
+      if (key == LogicalKeyboardKey.keyK) {
+        _clearScrollback();
         return true;
       }
       if (key == LogicalKeyboardKey.keyL) {
-        _terminal.buffer.clear();  // 清除螢幕
+        _showLanguageDialog();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyS) {
+        _showSessionsManager();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyA) {
+        _showAILogs();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyV) {
+        _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyR) {
+        _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyB) {
+        _showNewDatabaseDialog();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyM) {
+        _showAISettings();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyF) {
+        _showSearch();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyC) {
+        _copyToClipboard();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyU) {
+        _checkForUpdates();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyG) {
+        _showGitCloneHelper();
+        return true;
+      }
+    }
+
+    // === 單獨修飾鍵組合 (macOS: Cmd, Windows/Linux: Alt) ===
+    if (isModifier && !isShift) {
+      // 連線管理
+      if (key == LogicalKeyboardKey.keyD) {
+        _disconnectSSH();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyR) {
+        _reconnect();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyL || key == LogicalKeyboardKey.keyK) {
+        _terminal.buffer.clear();
         _terminal.buffer.setCursor(0, 0);
         return true;
       }
       if (key == LogicalKeyboardKey.keyE) {
-        _showEncodingDialog();  // 編碼
+        _showEncodingDialog();
         return true;
       }
       if (key == LogicalKeyboardKey.keyB) {
-        setState(() => _sidebarExpanded = !_sidebarExpanded);  // 切換側邊欄
+        setState(() => _sidebarExpanded = !_sidebarExpanded);
         return true;
       }
       if (key == LogicalKeyboardKey.keyG) {
-        _showSidebarGroups();  // 側邊欄群組
+        _showSidebarGroups();
         return true;
       }
       if (key == LogicalKeyboardKey.keyY) {
-        _openSSHKeys();  // SSH 金鑰
+        _openSSHKeys();
         return true;
       }
       if (key == LogicalKeyboardKey.keyT) {
-        _showFileTransfer();  // 檔案傳輸
+        if (isMac) {
+          _addTab();  // macOS: Cmd+T 新分頁
+        } else {
+          _showFileTransfer();  // Windows/Linux: Alt+T 檔案傳輸
+        }
         return true;
       }
       if (key == LogicalKeyboardKey.keyP) {
-        _showPortForwarding();  // 通訊轉發 (Port forwarding)
+        _showPortForwarding();
         return true;
       }
       if (key == LogicalKeyboardKey.keyU) {
-        _showThemeSettings();  // Theme
+        _showThemeSettings();
         return true;
       }
       if (key == LogicalKeyboardKey.keyS) {
-        _takeScreenshot();  // Screenshot
+        _takeScreenshot();
         return true;
       }
       if (key == LogicalKeyboardKey.keyJ) {
-        _showGitCredentialManager();  // Git 憑證管理
+        _showGitCredentialManager();
         return true;
       }
       if (key == LogicalKeyboardKey.keyX) {
-        // 開啟 AI
         if (_terminalTabs.isNotEmpty) {
           setState(() {
             _terminalTabs[_activeTerminalTabIndex].showAIMode = true;
@@ -2454,23 +2468,31 @@ class _TerminalScreenState extends State<TerminalScreen> {
         }
         return true;
       }
+      if (key == LogicalKeyboardKey.keyN) {
+        _addTab();  // 新分頁
+        return true;
+      }
       if (key == LogicalKeyboardKey.comma) {
-        _openSettings();  // 設定 (Alt+,)
+        _openSettings();
         return true;
       }
       if (key == LogicalKeyboardKey.equal) {
-        _zoomIn();  // 放大 (Alt++)
+        _zoomIn();
         return true;
       }
       if (key == LogicalKeyboardKey.minus) {
-        _zoomOut();  // 縮小 (Alt+-)
+        _zoomOut();
         return true;
       }
-      if (key == LogicalKeyboardKey.keyO) {
-        _resetZoom();  // 重設縮放
+      if (key == LogicalKeyboardKey.digit0 || key == LogicalKeyboardKey.keyO) {
+        _resetZoom();
         return true;
       }
-      // Terminal 切換 Alt+1,2,3,4
+      if (key == LogicalKeyboardKey.keyF) {
+        _showSearch();
+        return true;
+      }
+      // Terminal 切換 Cmd/Alt+1,2,3,4
       if (key == LogicalKeyboardKey.digit1 && _terminalTabs.isNotEmpty) {
         setState(() => _activeTerminalTabIndex = 0);
         return true;
@@ -2489,9 +2511,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
     }
 
-    // Alt+K - 指令搜尋
-    if (isAlt && key == LogicalKeyboardKey.keyK) {
-      debugPrint('[GlobalKey] Alt+K pressed!');
+    // Cmd/Alt+K - 指令搜尋
+    if (isModifier && key == LogicalKeyboardKey.keyK) {
+      debugPrint('[GlobalKey] Cmd/Alt+K pressed!');
       setState(() {
         _showTerminalCommandSearch = true;
         _terminalSearchQuery = '';
@@ -2499,11 +2521,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _terminalSearchController.clear();
       });
       Future.microtask(() => _terminalSearchFocusNode.requestFocus());
-      return true; // 已處理
+      return true;
     }
 
-    // Alt+P - AI 模式
-    if (isAlt && key == LogicalKeyboardKey.keyP) {
+    // Cmd/Alt+P - AI 模式
+    if (isModifier && key == LogicalKeyboardKey.keyP) {
       if (_terminalTabs.isNotEmpty) {
         setState(() {
           _terminalTabs[_activeTerminalTabIndex].showAIMode =
@@ -2516,7 +2538,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       return true;
     }
 
-    // Alt+T - 新標籤頁
+    // Alt+T - 新標籤頁 (僅 Windows/Linux，macOS 使用 Cmd+T)
     if (isAlt && key == LogicalKeyboardKey.keyT) {
       _addTab();
       return true;
@@ -2605,9 +2627,74 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Future<void> _loadShortcuts() async {
     final prefs = await SharedPreferences.getInstance();
     final shortcutsJson = prefs.getString('keyboard_shortcuts');
+    final isMac = Platform.isMacOS;
 
-    // 先載入所有預設快捷鍵 (使用 Alt 避免與終端機衝突)
-    final Map<String, ShortcutConfig> defaultShortcuts = {
+    // 根據平台設定預設快捷鍵
+    // macOS: 使用 ⌘ (Cmd) 鍵，符合 macOS 習慣
+    // Windows/Linux: 使用 Alt 鍵，避免與終端機衝突
+    final Map<String, ShortcutConfig> defaultShortcuts = isMac ? {
+          // === macOS 快捷鍵 (使用 ⌘ Cmd) ===
+          // === 連線管理 ===
+          'add_connection': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyN, label: '⌘N'),
+          'disconnect': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyD, label: '⌘D'),
+          'reconnect': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyR, label: '⌘R'),
+          'exit': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyQ, label: '⌘Q'),
+
+          // === 終端操作 ===
+          'copy': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyC, label: '⌘C'),
+          'paste': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyV, label: '⌘V'),
+          'select_all': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyA, label: '⌘A'),
+          'clear_screen': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyK, label: '⌘K'),
+          'encoding': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyE, label: '⌘E'),
+          'clear_scrollback': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyK, label: '⌘⇧K'),
+
+          // === 搜尋 ===
+          'find': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyF, label: '⌘F'),
+          'command_search': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyK, label: '⌘⇧K'),
+
+          // === 工具 ===
+          'file_transfer': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyT, label: '⌘T'),
+          'port_forwarding': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyP, label: '⌘P'),
+          'ssh_keys': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyY, label: '⌘Y'),
+          'screenshot': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyS, label: '⌘⇧S'),
+          'sidebar_groups': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyG, label: '⌘G'),
+          'open_ai': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyX, label: '⌘X'),
+
+          // === 視窗操作 ===
+          'fullscreen': ShortcutConfig(meta: true, ctrl: true, key: LogicalKeyboardKey.keyF, label: '⌃⌘F'),
+          'toggle_sidebar': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyB, label: '⌘B'),
+          'zoom_in': ShortcutConfig(meta: true, key: LogicalKeyboardKey.equal, label: '⌘+'),
+          'zoom_out': ShortcutConfig(meta: true, key: LogicalKeyboardKey.minus, label: '⌘-'),
+          'zoom_reset': ShortcutConfig(meta: true, key: LogicalKeyboardKey.digit0, label: '⌘0'),
+
+          // === 設定與外觀 ===
+          'settings': ShortcutConfig(meta: true, key: LogicalKeyboardKey.comma, label: '⌘,'),
+          'theme': ShortcutConfig(meta: true, key: LogicalKeyboardKey.keyU, label: '⌘U'),
+          'language': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyL, label: '⌘⇧L'),
+          'sessions': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyS, label: '⌘⇧S'),
+          'model_logs': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyA, label: '⌘⇧A'),
+
+          // === 遠端桌面 ===
+          'vnc_remote': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyV, label: '⌘⇧V'),
+          'rdp_remote': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyR, label: '⌘⇧R'),
+
+          // === 資料庫 ===
+          'database_editor': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyD, label: '⌘⇧D'),
+          'new_database': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyB, label: '⌘⇧B'),
+          'model_permissions': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyM, label: '⌘⇧M'),
+
+          // === 其他 ===
+          'browse_website': ShortcutConfig(key: LogicalKeyboardKey.f1, label: 'F1'),
+          'check_updates': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyU, label: '⌘⇧U'),
+          'about': ShortcutConfig(key: LogicalKeyboardKey.f12, label: 'F12'),
+
+          // === Terminal 切換 ===
+          'terminal_1': ShortcutConfig(meta: true, key: LogicalKeyboardKey.digit1, label: '⌘1'),
+          'terminal_2': ShortcutConfig(meta: true, key: LogicalKeyboardKey.digit2, label: '⌘2'),
+          'terminal_3': ShortcutConfig(meta: true, key: LogicalKeyboardKey.digit3, label: '⌘3'),
+          'terminal_4': ShortcutConfig(meta: true, key: LogicalKeyboardKey.digit4, label: '⌘4'),
+    } : {
+          // === Windows/Linux 快捷鍵 (使用 Alt) ===
           // === 連線管理 ===
           'add_connection': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyN, label: 'Alt+N'),
           'disconnect': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyD, label: 'Alt+D'),
@@ -2615,8 +2702,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'exit': ShortcutConfig(alt: true, key: LogicalKeyboardKey.f4, label: 'Alt+F4'),
 
           // === 終端操作 ===
-          'copy': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyC, label: 'Alt+Shift+C'),
-          'paste': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Alt+Shift+V'),
+          'copy': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyC, label: 'Ctrl+Shift+C'),
+          'paste': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+Shift+V'),
           'select_all': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Alt+Shift+A'),
           'clear_screen': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyL, label: 'Alt+L'),
           'encoding': ShortcutConfig(alt: true, key: LogicalKeyboardKey.keyE, label: 'Alt+E'),
@@ -2669,8 +2756,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'terminal_4': ShortcutConfig(alt: true, key: LogicalKeyboardKey.digit4, label: 'Alt+4'),
     };
 
-    // 強制使用新的預設快捷鍵（Alt 版本），忽略舊的儲存值
-    // 這樣可以確保 Alt 快捷鍵生效，避免與 nano/vi 衝突
+    // 強制使用平台對應的預設快捷鍵
     setState(() {
       _shortcuts = defaultShortcuts;
     });
@@ -5285,11 +5371,41 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           const SizedBox(width: 8),
                           Text('AI 助手', style: TextStyle(color: themeForeground, fontSize: 13)),
                           const Spacer(),
-                          // 位置切換按鈕
-                          IconButton(
-                            icon: Icon(Icons.swap_horiz, size: 16, color: themeForeground.withOpacity(0.7)),
-                            onPressed: _cycleAIPanelPosition,
-                            tooltip: '切換位置: ${_getAIPanelPositionLabel()}',
+                          // 位置切換下拉選單
+                          PopupMenuButton<String>(
+                            icon: Icon(Icons.dashboard_customize, size: 16, color: themeForeground.withOpacity(0.7)),
+                            tooltip: '面板位置: ${_getAIPanelPositionLabel()}',
+                            onSelected: (pos) {
+                              setState(() => _aiPanelPosition = pos);
+                              _saveAIPanelSettings();
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(value: 'bottom', child: Row(children: [
+                                Icon(_aiPanelPosition == 'bottom' ? Icons.check : null, size: 16, color: Colors.green),
+                                const SizedBox(width: 8),
+                                const Text('下方'),
+                              ])),
+                              PopupMenuItem(value: 'top', child: Row(children: [
+                                Icon(_aiPanelPosition == 'top' ? Icons.check : null, size: 16, color: Colors.green),
+                                const SizedBox(width: 8),
+                                const Text('上方'),
+                              ])),
+                              PopupMenuItem(value: 'right', child: Row(children: [
+                                Icon(_aiPanelPosition == 'right' ? Icons.check : null, size: 16, color: Colors.green),
+                                const SizedBox(width: 8),
+                                const Text('右側'),
+                              ])),
+                              PopupMenuItem(value: 'left', child: Row(children: [
+                                Icon(_aiPanelPosition == 'left' ? Icons.check : null, size: 16, color: Colors.green),
+                                const SizedBox(width: 8),
+                                const Text('左側'),
+                              ])),
+                              PopupMenuItem(value: 'window', child: Row(children: [
+                                Icon(_aiPanelPosition == 'window' ? Icons.check : null, size: 16, color: Colors.green),
+                                const SizedBox(width: 8),
+                                const Text('浮動視窗'),
+                              ])),
+                            ],
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                           ),
@@ -5691,82 +5807,97 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     // 如果有待確認的指令，顯示確認執行介面
     if (currentTab.pendingCommand != null) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: panelBgColor,
-          border: Border(top: BorderSide(color: Colors.green.shade700, width: 2)),
-        ),
-        child: Row(
-          children: [
-            // 待確認指示
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.orange.shade700,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.warning_amber, size: 12, color: Colors.white),
-                  const SizedBox(width: 4),
-                  Text(
-                    '待確認',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            // 待確認的指令
-            Expanded(
-              child: Container(
+      return Focus(
+        autofocus: true,
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent) {
+            if (event.logicalKey == LogicalKeyboardKey.enter) {
+              _confirmAgentCommand();
+              return KeyEventResult.handled;
+            } else if (event.logicalKey == LogicalKeyboardKey.escape) {
+              _cancelAgentCommand(currentTab);
+              return KeyEventResult.handled;
+            }
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: panelBgColor,
+            border: Border(top: BorderSide(color: Colors.green.shade700, width: 2)),
+          ),
+          child: Row(
+            children: [
+              // 待確認指示
+              Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.3),
+                  color: Colors.orange.shade700,
                   borderRadius: BorderRadius.circular(4),
                 ),
-                child: Text(
-                  currentTab.pendingCommand!,
-                  style: TextStyle(
-                    color: Colors.green.shade400,
-                    fontSize: 13,
-                    fontFamily: _currentFont,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.warning_amber, size: 12, color: Colors.white),
+                    const SizedBox(width: 4),
+                    Text(
+                      '待確認',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            // 執行按鈕
-            ElevatedButton.icon(
-              onPressed: () => _confirmAgentCommand(),
-              icon: const Icon(Icons.play_arrow, size: 16, color: Colors.white),
-              label: const Text('執行', style: TextStyle(color: Colors.white, fontSize: 12)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green.shade600,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                minimumSize: Size.zero,
+              const SizedBox(width: 12),
+              // 待確認的指令
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.3),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    currentTab.pendingCommand!,
+                    style: TextStyle(
+                      color: Colors.green.shade400,
+                      fontSize: 13,
+                      fontFamily: _currentFont,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            // 取消按鈕
-            ElevatedButton.icon(
-              onPressed: () => _cancelAgentCommand(currentTab),
-              icon: const Icon(Icons.close, size: 16, color: Colors.white),
-              label: const Text('取消', style: TextStyle(color: Colors.white, fontSize: 12)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red.shade600,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                minimumSize: Size.zero,
+              const SizedBox(width: 8),
+              // 執行按鈕 (Enter)
+              ElevatedButton.icon(
+                onPressed: () => _confirmAgentCommand(),
+                icon: const Icon(Icons.play_arrow, size: 16, color: Colors.white),
+                label: const Text('執行 (Enter)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green.shade600,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  minimumSize: Size.zero,
+                ),
               ),
-            ),
-          ],
+              const SizedBox(width: 8),
+              // 取消按鈕 (Esc)
+              ElevatedButton.icon(
+                onPressed: () => _cancelAgentCommand(currentTab),
+                icon: const Icon(Icons.close, size: 16, color: Colors.white),
+                label: const Text('取消 (Esc)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red.shade600,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  minimumSize: Size.zero,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -8509,7 +8640,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               const SizedBox(width: 8),
                               const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
                               const Spacer(),
-                              IconButton(icon: Icon(Icons.swap_horiz, size: 16, color: Colors.grey.shade400), onPressed: _cycleAIPanelPosition, padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
+                              PopupMenuButton<String>(
+                                icon: Icon(Icons.dashboard_customize, size: 16, color: Colors.grey.shade400),
+                                tooltip: '面板位置',
+                                onSelected: (pos) {
+                                  setState(() => _aiPanelPosition = pos);
+                                  _saveAIPanelSettings();
+                                },
+                                itemBuilder: (context) => [
+                                  PopupMenuItem(value: 'bottom', child: Row(children: [Icon(_aiPanelPosition == 'bottom' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('下方')])),
+                                  PopupMenuItem(value: 'top', child: Row(children: [Icon(_aiPanelPosition == 'top' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('上方')])),
+                                  PopupMenuItem(value: 'right', child: Row(children: [Icon(_aiPanelPosition == 'right' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('右側')])),
+                                  PopupMenuItem(value: 'left', child: Row(children: [Icon(_aiPanelPosition == 'left' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('左側')])),
+                                  PopupMenuItem(value: 'window', child: Row(children: [Icon(_aiPanelPosition == 'window' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('浮動視窗')])),
+                                ],
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                              ),
                               IconButton(icon: const Icon(Icons.close, size: 16, color: Colors.white70), onPressed: () => setState(() => _terminalTabs[_activeTerminalTabIndex].showAIMode = false), padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24)),
                             ],
                           ),
@@ -8660,10 +8807,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           const SizedBox(width: 8),
                           const Text('AI 助手', style: TextStyle(color: Colors.white, fontSize: 13)),
                           const Spacer(),
-                          IconButton(
-                            icon: Icon(Icons.swap_horiz, size: 16, color: Colors.grey.shade400),
-                            onPressed: _cycleAIPanelPosition,
-                            tooltip: '切換位置',
+                          PopupMenuButton<String>(
+                            icon: Icon(Icons.dashboard_customize, size: 16, color: Colors.grey.shade400),
+                            tooltip: '面板位置',
+                            onSelected: (pos) {
+                              setState(() => _aiPanelPosition = pos);
+                              _saveAIPanelSettings();
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(value: 'bottom', child: Row(children: [Icon(_aiPanelPosition == 'bottom' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('下方')])),
+                              PopupMenuItem(value: 'top', child: Row(children: [Icon(_aiPanelPosition == 'top' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('上方')])),
+                              PopupMenuItem(value: 'right', child: Row(children: [Icon(_aiPanelPosition == 'right' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('右側')])),
+                              PopupMenuItem(value: 'left', child: Row(children: [Icon(_aiPanelPosition == 'left' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('左側')])),
+                              PopupMenuItem(value: 'window', child: Row(children: [Icon(_aiPanelPosition == 'window' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('浮動視窗')])),
+                            ],
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                           ),
@@ -10310,17 +10467,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                 ],
                 const Spacer(),
-                // 位置切換按鈕
-                InkWell(
-                  onTap: _cycleAIPanelPosition,
-                  borderRadius: BorderRadius.circular(4),
-                  child: Tooltip(
-                    message: '切換位置: ${_getAIPanelPositionLabel()}',
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(Icons.swap_horiz, size: 16, color: themeTextMuted),
-                    ),
-                  ),
+                // 位置切換下拉選單
+                PopupMenuButton<String>(
+                  icon: Icon(Icons.dashboard_customize, size: 16, color: themeTextMuted),
+                  tooltip: '面板位置: ${_getAIPanelPositionLabel()}',
+                  onSelected: (pos) {
+                    setState(() => _aiPanelPosition = pos);
+                    _saveAIPanelSettings();
+                  },
+                  itemBuilder: (context) => [
+                    PopupMenuItem(value: 'bottom', child: Row(children: [Icon(_aiPanelPosition == 'bottom' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('下方')])),
+                    PopupMenuItem(value: 'top', child: Row(children: [Icon(_aiPanelPosition == 'top' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('上方')])),
+                    PopupMenuItem(value: 'right', child: Row(children: [Icon(_aiPanelPosition == 'right' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('右側')])),
+                    PopupMenuItem(value: 'left', child: Row(children: [Icon(_aiPanelPosition == 'left' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('左側')])),
+                    PopupMenuItem(value: 'window', child: Row(children: [Icon(_aiPanelPosition == 'window' ? Icons.check : null, size: 16, color: Colors.green), const SizedBox(width: 8), const Text('浮動視窗')])),
+                  ],
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                 ),
                 const SizedBox(width: 4),
                 // 設定按鈕
@@ -27501,6 +27664,7 @@ class ShortcutConfig {
   final bool ctrl;
   final bool shift;
   final bool alt;
+  final bool meta;  // macOS Cmd 鍵
   final LogicalKeyboardKey key;
   final String label;
 
@@ -27508,12 +27672,13 @@ class ShortcutConfig {
     this.ctrl = false,
     this.shift = false,
     this.alt = false,
+    this.meta = false,
     required this.key,
     required this.label,
   });
 
-  bool matches(LogicalKeyboardKey pressedKey, {bool ctrl = false, bool shift = false, bool alt = false}) {
-    return this.ctrl == ctrl && this.shift == shift && this.alt == alt && key == pressedKey;
+  bool matches(LogicalKeyboardKey pressedKey, {bool ctrl = false, bool shift = false, bool alt = false, bool meta = false}) {
+    return this.ctrl == ctrl && this.shift == shift && this.alt == alt && this.meta == meta && key == pressedKey;
   }
 
   factory ShortcutConfig.fromJson(Map<String, dynamic> json) {
@@ -27521,6 +27686,7 @@ class ShortcutConfig {
       ctrl: json['ctrl'] ?? false,
       shift: json['shift'] ?? false,
       alt: json['alt'] ?? false,
+      meta: json['meta'] ?? false,
       key: LogicalKeyboardKey(json['keyId'] as int),
       label: json['label'] ?? '',
     );
@@ -27531,6 +27697,7 @@ class ShortcutConfig {
       'ctrl': ctrl,
       'shift': shift,
       'alt': alt,
+      'meta': meta,
       'keyId': key.keyId,
       'label': label,
     };
@@ -27540,6 +27707,7 @@ class ShortcutConfig {
     bool? ctrl,
     bool? shift,
     bool? alt,
+    bool? meta,
     LogicalKeyboardKey? key,
     String? label,
   }) {
@@ -27547,6 +27715,7 @@ class ShortcutConfig {
       ctrl: ctrl ?? this.ctrl,
       shift: shift ?? this.shift,
       alt: alt ?? this.alt,
+      meta: meta ?? this.meta,
       key: key ?? this.key,
       label: label ?? this.label,
     );
