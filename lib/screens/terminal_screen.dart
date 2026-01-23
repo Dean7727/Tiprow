@@ -10693,28 +10693,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                       color: themeSuccess,
                                       borderRadius: BorderRadius.circular(8),
                                     ),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        const Icon(Icons.check, size: 18, color: Colors.white),
-                                        const SizedBox(width: 6),
-                                        const Text(
-                                          '執行',
-                                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: Colors.white.withOpacity(0.2),
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: const Text(
-                                            'Enter',
-                                            style: TextStyle(color: Colors.white, fontSize: 11),
-                                          ),
-                                        ),
-                                      ],
+                                    child: const Text(
+                                      '執行 (Enter)',
+                                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                                      textAlign: TextAlign.center,
                                     ),
                                   ),
                                 ),
@@ -10731,28 +10713,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                       borderRadius: BorderRadius.circular(8),
                                       border: Border.all(color: themeError.withOpacity(0.3)),
                                     ),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Icon(Icons.close, size: 18, color: themeError),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          '取消',
-                                          style: TextStyle(color: themeError, fontWeight: FontWeight.w600),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: themeError.withOpacity(0.1),
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: Text(
-                                            'Esc',
-                                            style: TextStyle(color: themeError, fontSize: 11),
-                                          ),
-                                        ),
-                                      ],
+                                    child: Text(
+                                      '取消 (Esc)',
+                                      style: TextStyle(color: themeError, fontWeight: FontWeight.w600),
+                                      textAlign: TextAlign.center,
                                     ),
                                   ),
                                 ),
