@@ -11279,36 +11279,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   maxLines: 20,
                 ),
               ),
-            // 等待確認的操作按鈕
+            // 等待確認的狀態提示 (按鈕已移至底部確認 UI)
             if (!msg.isExecuting && msg.commandOutput == null && tab.pendingCommand == msg.command)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Row(
-                  children: [
-                    InkWell(
-                      onTap: () => _executeAgentCommand(tab, msg.command!),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: themeSuccess,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text('執行 (Y)', style: TextStyle(color: Colors.white, fontSize: 12)),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    InkWell(
-                      onTap: () => _cancelAgentCommand(tab),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: themeError.withOpacity(0.5)),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text('取消 (N)', style: TextStyle(color: themeError, fontSize: 12)),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  '⬇ 請在下方確認執行',
+                  style: TextStyle(color: themeWarning, fontSize: 12, fontStyle: FontStyle.italic),
                 ),
               ),
           ],
@@ -11659,8 +11636,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
               agentStep: result.step,
               isExecuting: false,  // 等待確認，不是執行中
             ));
-            // 設定待確認指令，暫停 Agent
+            // 設定待確認指令，暫停 Agent (同時設定兩個狀態以確保確認按鈕正常運作)
             tab.pendingCommand = command;
+            _pendingAgentCommand = command;
+            _pendingAgentTab = tab;
+            _pendingAgentTask = task;
             _aiProcessing = false;  // 暫停處理，等待用戶確認
           });
           _scrollAIToBottom(tab);
