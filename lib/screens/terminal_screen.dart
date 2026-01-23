@@ -178,7 +178,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       blue: const Color(0xFFBD93F9),
       magenta: const Color(0xFFFF79C6),
       cyan: const Color(0xFF8BE9FD),
-      white: const Color(0xFFF8F8F2),
+      white: const Color(0xFFBFBFBF),  // 改為淺灰色，讓反轉模式下文字可見
       brightBlack: const Color(0xFF6272A4),
       brightRed: const Color(0xFFFF6E6E),
       brightGreen: const Color(0xFF9AEE9A),  // 柔和亮綠色
@@ -186,7 +186,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       brightBlue: const Color(0xFFD6ACFF),
       brightMagenta: const Color(0xFFFF92DF),
       brightCyan: const Color(0xFFA4FFFF),
-      brightWhite: const Color(0xFFFFFFFF),
+      brightWhite: const Color(0xFFE0E0E0),  // 改為淺灰色，讓反轉模式下文字可見
       searchHitBackground: Colors.yellow.withOpacity(0.3),
       searchHitBackgroundCurrent: Colors.orange.withOpacity(0.5),
       searchHitForeground: Colors.black,
@@ -203,7 +203,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       blue: const Color(0xFFFC9867),
       magenta: const Color(0xFFAB9DF2),
       cyan: const Color(0xFF78DCE8),
-      white: const Color(0xFFFCFCFA),
+      white: const Color(0xFFBFBFBF),  // 改為淺灰色，讓反轉模式下文字可見
       brightBlack: const Color(0xFF727072),
       brightRed: const Color(0xFFFF6188),
       brightGreen: const Color(0xFFA9DC76),
@@ -211,7 +211,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       brightBlue: const Color(0xFFFC9867),
       brightMagenta: const Color(0xFFAB9DF2),
       brightCyan: const Color(0xFF78DCE8),
-      brightWhite: const Color(0xFFFFFFFF),
+      brightWhite: const Color(0xFFE0E0E0),  // 改為淺灰色，讓反轉模式下文字可見
       searchHitBackground: Colors.yellow.withOpacity(0.3),
       searchHitBackgroundCurrent: Colors.orange.withOpacity(0.5),
       searchHitForeground: Colors.black,
@@ -261,7 +261,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       brightBlue: const Color(0xFF61AFEF),
       brightMagenta: const Color(0xFFC678DD),
       brightCyan: const Color(0xFF56B6C2),
-      brightWhite: const Color(0xFFFFFFFF),
+      brightWhite: const Color(0xFFE0E0E0),  // 改為淺灰色，讓反轉模式下文字可見
       searchHitBackground: Colors.yellow.withOpacity(0.3),
       searchHitBackgroundCurrent: Colors.orange.withOpacity(0.5),
       searchHitForeground: Colors.black,
@@ -6232,7 +6232,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       stepCount++;
 
       final terminalContent = tab.terminal.buffer.getText();
-      final contextLength = 2000;
+      final contextLength = 4000;  // 增加 context 讓 AI 有更多資訊
       final context = terminalContent.length > contextLength
           ? terminalContent.substring(terminalContent.length - contextLength)
           : terminalContent;
@@ -10310,6 +10310,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                 ],
                 const Spacer(),
+                // 位置切換按鈕
+                InkWell(
+                  onTap: _cycleAIPanelPosition,
+                  borderRadius: BorderRadius.circular(4),
+                  child: Tooltip(
+                    message: '切換位置: ${_getAIPanelPositionLabel()}',
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.swap_horiz, size: 16, color: themeTextMuted),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
                 // 設定按鈕
                 InkWell(
                   onTap: _showAISettings,
@@ -10454,10 +10467,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     onKeyEvent: (node, event) {
                       if (event is KeyDownEvent) {
                         if (event.logicalKey == LogicalKeyboardKey.enter) {
-                          _confirmExecuteAICommand(currentTab);
+                          _confirmAgentCommand();
                           return KeyEventResult.handled;
                         } else if (event.logicalKey == LogicalKeyboardKey.escape) {
-                          _cancelAICommand(currentTab);
+                          _cancelPendingAgentCommand();
                           return KeyEventResult.handled;
                         }
                       }
@@ -10509,7 +10522,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                             children: [
                               Expanded(
                                 child: InkWell(
-                                  onTap: () => _confirmExecuteAICommand(currentTab),
+                                  onTap: () => _confirmAgentCommand(),
                                   borderRadius: BorderRadius.circular(8),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(vertical: 10),
@@ -10546,7 +10559,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               const SizedBox(width: 10),
                               Expanded(
                                 child: InkWell(
-                                  onTap: () => _cancelAICommand(currentTab),
+                                  onTap: () => _cancelPendingAgentCommand(),
                                   borderRadius: BorderRadius.circular(8),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(vertical: 10),
@@ -11389,7 +11402,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       // 取得終端內容作為上下文
       final terminalContent = tab.terminal.buffer.getText();
-      final contextLength = 2000;
+      final contextLength = 4000;  // 增加 context 讓 AI 有更多資訊
       final context = terminalContent.length > contextLength
           ? terminalContent.substring(terminalContent.length - contextLength)
           : terminalContent;
