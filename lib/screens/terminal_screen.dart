@@ -16328,20 +16328,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
     try {
       // 先初始化裝置加密金鑰
       await _getDeviceEncryptionKey();
+      print('[Git] Device encryption key initialized: ${_deviceEncryptionKey != null ? "OK" : "FAILED"}');
 
       final prefs = await SharedPreferences.getInstance();
 
       // 先載入本地資料
       final tokensJson = prefs.getString('git_tokens');
+      print('[Git] Loaded tokensJson from prefs: ${tokensJson != null ? "${tokensJson.length} chars" : "null"}');
       if (tokensJson != null) {
         final List<dynamic> tokensList = jsonDecode(tokensJson);
         _gitTokens = tokensList.map((t) => GitToken.fromJson(t)).toList();
+        print('[Git] Parsed ${_gitTokens.length} tokens');
       }
 
       final reposJson = prefs.getString('git_repos');
+      print('[Git] Loaded reposJson from prefs: ${reposJson != null ? "${reposJson.length} chars" : "null"}');
       if (reposJson != null) {
         final List<dynamic> reposList = jsonDecode(reposJson);
         _gitRepos = reposList.map((r) => GitRepo.fromJson(r)).toList();
+        print('[Git] Parsed ${_gitRepos.length} repos');
       }
 
       // 嘗試從後端載入 (如果有登入)
@@ -16406,32 +16411,43 @@ class _TerminalScreenState extends State<TerminalScreen> {
       final prefs = await SharedPreferences.getInstance();
 
       // 儲存到本地 (token 已加密)
-      await prefs.setString('git_tokens', jsonEncode(_gitTokens.map((t) => t.toJson()).toList()));
-      await prefs.setString('git_repos', jsonEncode(_gitRepos.map((r) => r.toJson()).toList()));
+      final tokensJson = jsonEncode(_gitTokens.map((t) => t.toJson()).toList());
+      final reposJson = jsonEncode(_gitRepos.map((r) => r.toJson()).toList());
+
+      print('[Git] Saving to prefs - tokens: ${tokensJson.length} chars, repos: ${reposJson.length} chars');
+
+      await prefs.setString('git_tokens', tokensJson);
+      await prefs.setString('git_repos', reposJson);
 
       print('[Git] Saved ${_gitTokens.length} tokens, ${_gitRepos.length} repos locally');
 
       // 同步到後端 (如果有登入)
       final token = await _authService.getToken();
+      print('[Git] Auth token for sync: ${token != null ? "present" : "null"}');
+
       if (token != null) {
         try {
           // 同步 Git Tokens
-          await http.post(
+          print('[Git] Syncing tokens to server...');
+          final tokensResponse = await http.post(
             Uri.parse('${ApiConfig.baseUrl}/sync/git-tokens'),
             headers: ApiConfig.authHeaders(token),
             body: jsonEncode({
               'tokens': _gitTokens.map((t) => t.toJson()).toList(),
             }),
           ).timeout(const Duration(seconds: 10));
+          print('[Git] Tokens sync response: ${tokensResponse.statusCode} - ${tokensResponse.body}');
 
           // 同步 Git Repos
-          await http.post(
+          print('[Git] Syncing repos to server...');
+          final reposResponse = await http.post(
             Uri.parse('${ApiConfig.baseUrl}/sync/git-repos'),
             headers: ApiConfig.authHeaders(token),
             body: jsonEncode({
               'repos': _gitRepos.map((r) => r.toJson()).toList(),
             }),
           ).timeout(const Duration(seconds: 10));
+          print('[Git] Repos sync response: ${reposResponse.statusCode} - ${reposResponse.body}');
 
           print('[Git] Synced to server');
         } catch (e) {
@@ -16445,6 +16461,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   /// 檢查 Git 命令並注入憑證
   String? _injectGitCredentials(String command) {
+    print('[Git Inject] Processing command: $command');
+    print('[Git Inject] Available repos: ${_gitRepos.length}, tokens: ${_gitTokens.length}');
+
     // 檢測 git clone/pull/push/fetch 命令
     final gitCmdPattern = RegExp(r'^git\s+(clone|pull|push|fetch)\s+(.+)$', caseSensitive: false);
     final match = gitCmdPattern.firstMatch(command.trim());
@@ -16454,13 +16473,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
       final simpleCmdPattern = RegExp(r'^git\s+(pull|push|fetch)(\s+.*)?$', caseSensitive: false);
       if (simpleCmdPattern.hasMatch(command.trim())) {
         // 這種情況需要先取得 remote URL，比較複雜，暫時跳過
+        print('[Git Inject] Simple git command without URL, skipping');
         return null;
       }
+      print('[Git Inject] Not a recognized git command');
       return null;
     }
 
     final gitAction = match.group(1)!;
     final restOfCommand = match.group(2)!.trim();
+    print('[Git Inject] Git action: $gitAction, rest: $restOfCommand');
 
     // 解析 URL
     String? repoUrl;
@@ -16473,7 +16495,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (urlMatch != null) {
       repoUrl = urlMatch.group(1);
       remainingArgs = urlMatch.group(2) ?? '';
+      print('[Git Inject] Parsed URL: $repoUrl');
     } else {
+      print('[Git Inject] Could not parse URL from: $restOfCommand');
       return null;
     }
 
@@ -16481,6 +16505,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     // 查找匹配的 repo 設定
     GitRepo? matchedRepo;
+    print('[Git Inject] Searching for matching repo...');
     for (final repo in _gitRepos) {
       // 檢查 URL 是否匹配 (忽略 .git 後綴和協議)
       final normalizedRepoUrl = repo.url
@@ -16492,13 +16517,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
           .replaceAll(RegExp(r'^https?://'), '')
           .replaceAll(RegExp(r'^git@([^:]+):'), r'$1/');
 
+      print('[Git Inject] Comparing: "$normalizedRepoUrl" vs "$normalizedInputUrl"');
+
       if (normalizedRepoUrl.toLowerCase() == normalizedInputUrl.toLowerCase()) {
         matchedRepo = repo;
+        print('[Git Inject] Found matching repo: ${repo.name}');
         break;
       }
     }
 
-    if (matchedRepo == null) return null;
+    if (matchedRepo == null) {
+      print('[Git Inject] No matching repo found for URL: $repoUrl');
+      return null;
+    }
 
     // 找到對應的 token
     final token = _gitTokens.firstWhere(
@@ -16906,20 +16937,28 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                   String? token;
                                   bool hasCredentials = false;
 
+                                  print('[Git Helper] Checking credentials...');
+                                  print('[Git Helper] _gitHelperRepoId: $_gitHelperRepoId');
+                                  print('[Git Helper] _gitRepos count: ${_gitRepos.length}');
+                                  print('[Git Helper] _gitTokens count: ${_gitTokens.length}');
+
                                   if (_gitHelperRepoId != null) {
                                     final repo = _gitRepos.firstWhere(
                                       (r) => r.id == _gitHelperRepoId,
                                       orElse: () => GitRepo(id: '', name: '', url: '', tokenId: ''),
                                     );
+                                    print('[Git Helper] Found repo: ${repo.name}, tokenId: ${repo.tokenId}');
                                     if (repo.id.isNotEmpty && repo.tokenId.isNotEmpty) {
                                       final gitToken = _gitTokens.firstWhere(
                                         (t) => t.id == repo.tokenId,
                                         orElse: () => GitToken(id: '', name: '', platform: '', token: ''),
                                       );
+                                      print('[Git Helper] Found token: ${gitToken.name}, platform: ${gitToken.platform}');
                                       if (gitToken.id.isNotEmpty) {
                                         token = _decryptGitTokenSync(gitToken.token);
                                         username = repo.username ?? (gitToken.platform == 'gitlab' ? 'oauth2' : 'git');
                                         hasCredentials = token.isNotEmpty;
+                                        print('[Git Helper] Decrypted token length: ${token.length}, username: $username, hasCredentials: $hasCredentials');
                                       }
                                     }
                                   }
@@ -16930,6 +16969,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     (cmd) => _gitHelperAction.startsWith(cmd)
                                   ) && _gitHelperUrlController.text.isEmpty;
 
+                                  print('[Git Helper] Action: $_gitHelperAction, needsCredentialForRemote: $needsCredentialForRemote, hasCredentials: $hasCredentials');
+
                                   if (hasCredentials && needsCredentialForRemote) {
                                     // 取得選中的 repo
                                     final repo = _gitRepos.firstWhere(
@@ -16938,17 +16979,30 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     );
 
                                     if (repo.url.isNotEmpty && token != null && username != null) {
-                                      // 使用 git credential helper 安全傳遞憑證 (不在終端顯示 token)
-                                      // 轉義特殊字符 (針對 shell 中的單引號)
-                                      final escapedToken = token!.replaceAll("'", "'\"'\"'");
-                                      final escapedUsername = username!.replaceAll("'", "'\"'\"'");
-
-                                      // 使用 git -c 來臨時設定 credential helper，避免 token 顯示在畫面上
-                                      // helper 腳本格式: !f() { echo "username=xxx"; echo "password=xxx"; }; f
-                                      final credentialHelper = '!f() { echo "username=$escapedUsername"; echo "password=$escapedToken"; }; f';
-
-                                      finalCommand = "GIT_TERMINAL_PROMPT=0 git -c credential.helper='$credentialHelper' "
-                                          "$_gitHelperAction${_gitHelperArgsController.text.isNotEmpty ? ' ${_gitHelperArgsController.text}' : ''}";
+                                      // Windows 和 Unix 使用不同的方法注入憑證
+                                      if (Platform.isWindows) {
+                                        // Windows: 直接在 URL 中嵌入憑證 (雖然會在命令中顯示 token，但這是最可靠的方法)
+                                        // 解析 repo URL 並注入憑證
+                                        String repoUrl = repo.url;
+                                        if (repoUrl.startsWith('https://')) {
+                                          // 移除現有的用戶名/密碼
+                                          final uri = Uri.parse(repoUrl);
+                                          final encodedUsername = Uri.encodeComponent(username!);
+                                          final encodedToken = Uri.encodeComponent(token!);
+                                          repoUrl = 'https://$encodedUsername:$encodedToken@${uri.host}${uri.path}';
+                                        }
+                                        // 設定 remote URL 並執行命令
+                                        finalCommand = 'git remote set-url origin "$repoUrl" && git $_gitHelperAction${_gitHelperArgsController.text.isNotEmpty ? ' ${_gitHelperArgsController.text}' : ''}';
+                                        print('[Git Helper] Windows: using URL injection');
+                                      } else {
+                                        // Unix/macOS: 使用 credential helper 安全傳遞憑證
+                                        final escapedToken = token!.replaceAll("'", "'\"'\"'");
+                                        final escapedUsername = username!.replaceAll("'", "'\"'\"'");
+                                        final credentialHelper = '!f() { echo "username=$escapedUsername"; echo "password=$escapedToken"; }; f';
+                                        finalCommand = "GIT_TERMINAL_PROMPT=0 git -c credential.helper='$credentialHelper' "
+                                            "$_gitHelperAction${_gitHelperArgsController.text.isNotEmpty ? ' ${_gitHelperArgsController.text}' : ''}";
+                                        print('[Git Helper] Unix/macOS: using credential helper');
+                                      }
                                     } else {
                                       finalCommand = 'git $_gitHelperAction';
                                       if (_gitHelperArgsController.text.isNotEmpty) {
