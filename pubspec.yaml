@@ -1,8 +1,8 @@
-name: tiprow
-description: "Tiprow - Modern Terminal Application"
+name: tiprow_personal
+description: "Tiprow Personal - Modern Terminal Application"
 publish_to: 'none'
 
-version: 2.1.7+1
+version: 1.0.0+1
 
 environment:
   sdk: ^3.10.0
@@ -26,10 +26,10 @@ dependencies:
   path_provider: ^2.1.1
   # Google fonts for terminal look
   google_fonts: ^6.1.0
-  # Google Sign In
-  google_sign_in: ^6.2.1
-  # Open URL for Discord OAuth
+  # Open URL
   url_launcher: ^6.2.2
+  # Windows Hello / 生物辨識
+  local_auth: ^2.3.0
   # Cryptography for secure data transmission
   crypto: ^3.0.3
   # DES encryption for VNC authentication
@@ -42,8 +42,14 @@ dependencies:
   postgres: ^3.1.1
   # File picker for file transfer
   file_picker: ^8.0.0
-  # Deep linking for OAuth callback
-  app_links: ^6.3.2
+  # Fluent UI 風格元件
+  fluent_ui: ^4.9.2
+  # 視窗控制（自訂標題列）
+  window_manager: ^0.4.3
+  # SQLite 本地資料庫
+  sqflite_common_ffi: ^2.3.0
+  sqflite_common: ^2.5.0
+  path: ^1.8.3
   # WebView for Windows (AI 網路模式瀏覽器控制)
   webview_windows: ^0.4.0
   # Archive for file compression
@@ -75,11 +81,13 @@ flutter:
   assets:
     - assets/logo.png
     - assets/font.png
+    - assets/icons/White/
+    - assets/icons/Black/
 
 msix_config:
-  display_name: Tiprow
+  display_name: Tiprow Personal
   publisher_display_name: TechGenius Labs
-  identity_name: com.techgeniuslabs.tiprow
+  identity_name: com.techgeniuslabs.tiprow.personal
   msix_version: 1.0.0.0
   logo_path: windows/runner/resources/app_icon.ico
   capabilities: internetClient

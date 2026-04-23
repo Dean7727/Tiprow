@@ -11,7 +11,7 @@ class UpdateService {
   UpdateService._internal();
 
   // Current app version (should match pubspec.yaml)
-  static const String currentVersion = '1.5.0';
+  static const String currentVersion = '2.1.9';
   static const int buildNumber = 1;
 
   /// Check for updates from server

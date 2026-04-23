@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/auth_service.dart';
 import '../services/local_auth_server.dart';
@@ -9,6 +8,8 @@ import '../services/encryption_service.dart';
 import '../services/sync_service.dart';
 import '../services/ai_service.dart';
 import '../config/api_config.dart';
+import '../widgets/ui/app_ui.dart';
+import '../l10n/strings.dart';
 import 'terminal_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -25,477 +26,399 @@ class _LoginScreenState extends State<LoginScreen> {
   final _syncService = SyncService();
   final _aiService = AIService();
   bool _isLoading = false;
-  String? _errorMessage;
-  String? _statusMessage;
-  StreamSubscription<String>? _deepLinkSubscription;
+  String? _error;
+  String? _status;
+  StreamSubscription<String>? _sub;
 
   @override
   void initState() {
     super.initState();
-    _listenForDeepLinks();
-    _checkInitialDeepLink();
+    _sub = _deepLinkService.tokenStream.listen(_handleToken);
+    final initial = _deepLinkService.initialUri;
+    if (initial != null && initial.scheme == DeepLinkService.scheme) {
+      final token = initial.queryParameters['token'];
+      if (token != null && token.isNotEmpty) _handleToken(token);
+    }
   }
 
   @override
   void dispose() {
-    _deepLinkSubscription?.cancel();
+    _sub?.cancel();
     super.dispose();
   }
 
-  // 監聽 Deep Link token
-  void _listenForDeepLinks() {
-    _deepLinkSubscription = _deepLinkService.tokenStream.listen((token) {
-      _handleTokenFromDeepLink(token);
-    });
-  }
-
-  // 檢查是否有初始 Deep Link
-  void _checkInitialDeepLink() {
-    final initialUri = _deepLinkService.initialUri;
-    if (initialUri != null && initialUri.scheme == DeepLinkService.scheme) {
-      final token = initialUri.queryParameters['token'];
-      if (token != null && token.isNotEmpty) {
-        _handleTokenFromDeepLink(token);
-      }
-    }
-  }
-
-  // 處理從 Deep Link 收到的 token
-  Future<void> _handleTokenFromDeepLink(String token) async {
+  Future<void> _handleToken(String token) async {
     if (_isLoading) return;
-
     setState(() {
       _isLoading = true;
-      _errorMessage = null;
-      _statusMessage = 'Verifying token...';
+      _error = null;
+      _status = 'verifying token';
     });
 
     try {
       final result = await _authService.verifyAndLogin(token);
-
       if (result.success && result.user != null) {
-        // 初始化服務
         _encryptionService.initialize(result.user!.email, result.user!.createdAt);
         _syncService.setAuthToken(token);
         _aiService.setAuthToken(token);
-
-        if (mounted) {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (context) => TerminalScreen(user: result.user!),
-            ),
-          );
-        }
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(MaterialPageRoute(
+          builder: (_) => TerminalScreen(user: result.user!),
+        ));
       } else {
         setState(() {
           _isLoading = false;
-          _errorMessage = result.message ?? 'Login failed';
-          _statusMessage = null;
+          _error = result.message ?? 'login failed';
+          _status = null;
         });
       }
     } catch (e) {
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Login failed: $e';
-        _statusMessage = null;
+        _error = 'login failed: $e';
+        _status = null;
       });
     }
   }
 
-  Future<void> _handleOAuthLogin(String provider) async {
+  Future<void> _oauth(String provider) async {
     setState(() {
       _isLoading = true;
-      _errorMessage = null;
-      _statusMessage = 'Starting $provider login...';
+      _error = null;
+      _status = 'opening $provider';
     });
 
     try {
-      // 建立輪詢器
-      final authPoller = LocalAuthServer();
-
-      setState(() => _statusMessage = 'Waiting for browser login...');
-
-      // 開啟瀏覽器到 OAuth 頁面（帶上 session_id）
-      final authUrl = Uri.parse(
-        '${ApiConfig.baseUrl}/auth/$provider?session_id=${authPoller.sessionId}'
+      final poller = LocalAuthServer();
+      setState(() => _status = 'awaiting browser auth');
+      final url = Uri.parse(
+        '${ApiConfig.baseUrl}/auth/$provider?session_id=${poller.sessionId}',
       );
+      if (!await canLaunchUrl(url)) {
+        throw Exception('cannot open browser');
+      }
+      await launchUrl(url, mode: LaunchMode.externalApplication);
+      final token = await poller.startAndWaitForToken();
 
-      if (await canLaunchUrl(authUrl)) {
-        await launchUrl(authUrl, mode: LaunchMode.externalApplication);
+      if (token == null || token.isEmpty) {
+        throw Exception('login timeout or cancelled');
+      }
 
-        // 輪詢伺服器等待 token
-        final token = await authPoller.startAndWaitForToken();
-        print('[LoginScreen] Received token: ${token?.substring(0, 20) ?? "null"}...');
+      setState(() => _status = 'verifying token');
+      final result = await _authService.verifyAndLogin(token);
+      if (!result.success || result.user == null) {
+        throw Exception(result.message ?? 'login failed');
+      }
 
-        if (token != null && token.isNotEmpty) {
-          setState(() => _statusMessage = 'Verifying token...');
+      _encryptionService.initialize(result.user!.email, result.user!.createdAt);
+      _syncService.setAuthToken(token);
+      _aiService.setAuthToken(token);
 
-          // 用 token 登入
-          print('[LoginScreen] Calling verifyAndLogin...');
-          final result = await _authService.verifyAndLogin(token);
-          print('[LoginScreen] Result: success=${result.success}, message=${result.message}');
-
-          if (result.success && result.user != null) {
-            // 初始化服務
-            _encryptionService.initialize(result.user!.email, result.user!.createdAt);
-            _syncService.setAuthToken(token);
-            _aiService.setAuthToken(token);
-
-            // 註冊 session (單一登入限制)
-            final sessionResult = await _syncService.registerSession();
-            if (sessionResult != null && sessionResult['code'] == 'ANOTHER_DEVICE') {
-              // 有其他裝置登入，詢問是否踢掉
-              if (mounted) {
-                final forceLogin = await _showOtherDeviceDialog(
-                  sessionResult['existing_device'] ?? 'Unknown Device'
-                );
-                if (forceLogin == true) {
-                  await _syncService.forceSession();
-                } else {
-                  setState(() {
-                    _isLoading = false;
-                    _errorMessage = null;
-                    _statusMessage = null;
-                  });
-                  return;
-                }
-              }
-            }
-
-            if (mounted) {
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute(
-                  builder: (context) => TerminalScreen(user: result.user!),
-                ),
-              );
-            }
-            return;
-          } else {
-            setState(() {
-              _isLoading = false;
-              _errorMessage = result.message ?? 'Login failed';
-              _statusMessage = null;
-            });
-          }
+      final session = await _syncService.registerSession();
+      if (session != null && session['code'] == 'ANOTHER_DEVICE') {
+        if (!mounted) return;
+        final force = await _showOtherDeviceDialog(
+          session['existing_device'] ?? 'Unknown Device',
+        );
+        if (force == true) {
+          await _syncService.forceSession();
         } else {
           setState(() {
             _isLoading = false;
-            _errorMessage = 'Login timeout or cancelled';
-            _statusMessage = null;
+            _status = null;
           });
+          return;
         }
-      } else {
-        setState(() {
-          _isLoading = false;
-          _errorMessage = 'Cannot open browser';
-          _statusMessage = null;
-        });
       }
+
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(MaterialPageRoute(
+        builder: (_) => TerminalScreen(user: result.user!),
+      ));
     } catch (e) {
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Login failed: $e';
-        _statusMessage = null;
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _status = null;
       });
     }
   }
 
-  Future<bool?> _showOtherDeviceDialog(String deviceName) {
+  Future<bool?> _showOtherDeviceDialog(String device) {
     return showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: Colors.orange.shade400),
-            const SizedBox(width: 12),
-            Text('其他裝置已登入', style: GoogleFonts.notoSansTc(color: Colors.white)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '您的帳號目前已在以下裝置登入：',
-              style: TextStyle(color: Colors.grey.shade400),
+      builder: (ctx) {
+        final t = AppTheme.of(ctx);
+        return AppDialog(
+          title: l10n(ctx, 'login.other_device.title'),
+          subtitle: l10n(ctx, 'login.other_device.subtitle'),
+          child: Container(
+            margin: const EdgeInsets.only(bottom: AppTheme.space4),
+            padding: const EdgeInsets.all(AppTheme.space3),
+            decoration: BoxDecoration(
+              color: t.surface,
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              border: Border.all(color: t.border),
             ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E1E2E),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.computer, color: Colors.blue.shade400),
-                  const SizedBox(width: 12),
-                  Text(deviceName, style: const TextStyle(color: Colors.white)),
-                ],
-              ),
+            child: Row(
+              children: [
+                Icon(Icons.desktop_windows_outlined,
+                    size: 16, color: t.textSecondary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(device,
+                      style: t.mono(size: 12, color: t.textPrimary)),
+                ),
+                StatusPill(label: 'ACTIVE', kind: StatusKind.warning),
+              ],
             ),
-            const SizedBox(height: 16),
-            Text(
-              '是否要登出該裝置並在此裝置登入？',
-              style: TextStyle(color: Colors.grey.shade400),
+          ),
+          actions: [
+            AppButton.ghost(
+              label: l10n(ctx, 'common.cancel'),
+              onPressed: () => Navigator.pop(ctx, false),
+            ),
+            AppButton.primary(
+              label: l10n(ctx, 'login.other_device.continue'),
+              onPressed: () => Navigator.pop(ctx, true),
             ),
           ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text('取消', style: TextStyle(color: Colors.grey.shade400)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.blue.shade600,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('登入此裝置'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 顯示試用期過期對話框
-  Future<void> _showTrialExpiredDialog(String? redirectUrl) async {
-    await showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.access_time, color: Colors.red.shade400),
-            const SizedBox(width: 12),
-            Text('試用期已過期', style: GoogleFonts.notoSansTc(color: Colors.white)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '您的 14 天免費試用已結束。',
-              style: TextStyle(color: Colors.grey.shade300, fontSize: 15),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '請購買訂閱以繼續使用 Tiprow 的完整功能：',
-              style: TextStyle(color: Colors.grey.shade400, fontSize: 14),
-            ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E1E2E),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.blue.shade600.withOpacity(0.3)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
-                      const SizedBox(width: 8),
-                      const Text('無限 SSH 連線', style: TextStyle(color: Colors.white)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
-                      const SizedBox(width: 8),
-                      const Text('AI 指令助手', style: TextStyle(color: Colors.white)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
-                      const SizedBox(width: 8),
-                      const Text('雲端同步設定', style: TextStyle(color: Colors.white)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Icon(Icons.check_circle, color: Colors.green.shade400, size: 18),
-                      const SizedBox(width: 8),
-                      const Text('多裝置支援', style: TextStyle(color: Colors.white)),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('關閉', style: TextStyle(color: Colors.grey.shade400)),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              final url = Uri.parse(redirectUrl ?? 'https://techgenius.tiprow.ngrok.app/#pricing');
-              if (await canLaunchUrl(url)) {
-                await launchUrl(url, mode: LaunchMode.externalApplication);
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.blue.shade600,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('查看定價方案'),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
     return Scaffold(
-      backgroundColor: const Color(0xFF1E1E2E),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                // Logo
-                Image.asset(
-                  'assets/logo.png',
-                  width: 80,
-                  height: 80,
-                ),
-                const SizedBox(height: 16),
-                Image.asset(
-                  'assets/font.png',
-                  height: 40,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Modern Terminal Application',
-                  style: GoogleFonts.notoSansTc(
-                    fontSize: 14,
-                    color: Colors.grey.shade400,
+      backgroundColor: t.background,
+      body: Stack(
+        children: [
+          const _GridBackdrop(),
+          Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(AppTheme.space8),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: Container(
+                  padding: const EdgeInsets.all(AppTheme.space6),
+                  decoration: BoxDecoration(
+                    color: t.surface.withOpacity(0.85),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusXl),
+                    border: Border.all(color: t.border),
+                    boxShadow: t.shadowMd,
                   ),
-                ),
-                const SizedBox(height: 40),
-
-                // Error Message
-                if (_errorMessage != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.red.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.red.shade300),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.error_outline, color: Colors.red.shade300),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // brand
+                      Row(children: [
+                        Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: t.surfaceElevated,
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusMd),
+                            border: Border.all(color: t.border),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text('>_',
+                              style: t.mono(
+                                  size: 13,
+                                  weight: FontWeight.w700,
+                                  color: t.accent)),
+                        ),
+                        const SizedBox(width: 10),
+                        Text('tiprow',
+                            style: t.display(
+                                size: 18, weight: FontWeight.w700)),
                         const SizedBox(width: 8),
+                        StatusPill(
+                            label: 'PERSONAL', kind: StatusKind.accent),
+                      ]),
+                      const SizedBox(height: AppTheme.space5),
+                      Text(l10n(context, 'login.signin'),
+                          style: t.display(
+                              size: 22, weight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      Text(
+                        l10n(context, 'login.subtitle'),
+                        style: t.body(color: t.textSecondary),
+                      ),
+                      const SizedBox(height: AppTheme.space5),
+
+                      // error
+                      if (_error != null) ...[
+                        Container(
+                          padding: const EdgeInsets.all(AppTheme.space3),
+                          decoration: BoxDecoration(
+                            color: t.danger.withOpacity(0.08),
+                            border: Border.all(
+                                color: t.danger.withOpacity(0.3)),
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusMd),
+                          ),
+                          child: Row(children: [
+                            Icon(Icons.error_outline,
+                                size: 14, color: t.danger),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(_error!,
+                                  style: t.body(size: 12, color: t.danger)),
+                            ),
+                          ]),
+                        ),
+                        const SizedBox(height: AppTheme.space4),
+                      ],
+
+                      // status
+                      if (_isLoading) ...[
+                        Container(
+                          padding: const EdgeInsets.all(AppTheme.space3),
+                          decoration: BoxDecoration(
+                            color: t.surfaceElevated,
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusMd),
+                            border: Border.all(color: t.border),
+                          ),
+                          child: Row(children: [
+                            SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 1.4, color: t.accent),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(_status ?? '',
+                                style: t.mono(
+                                    size: 11, color: t.textSecondary)),
+                          ]),
+                        ),
+                        const SizedBox(height: AppTheme.space4),
+                      ],
+
+                      // buttons
+                      AppButton(
+                        label: l10n(context, 'login.google'),
+                        leading: const _ProviderGlyph(provider: 'google'),
+                        expand: true,
+                        size: AppButtonSize.lg,
+                        onPressed:
+                            _isLoading ? null : () => _oauth('google'),
+                      ),
+                      const SizedBox(height: AppTheme.space2),
+                      AppButton(
+                        label: l10n(context, 'login.discord'),
+                        leading: const _ProviderGlyph(provider: 'discord'),
+                        expand: true,
+                        size: AppButtonSize.lg,
+                        onPressed:
+                            _isLoading ? null : () => _oauth('discord'),
+                      ),
+
+                      const SizedBox(height: AppTheme.space5),
+
+                      Row(children: [
+                        Icon(Icons.shield_outlined,
+                            size: 12, color: t.textTertiary),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            _errorMessage!,
-                            style: TextStyle(color: Colors.red.shade300),
+                            l10n(context, 'login.security_note'),
+                            style: t.caption(),
                           ),
                         ),
-                      ],
-                    ),
+                      ]),
+                    ],
                   ),
-                  const SizedBox(height: 24),
-                ],
-
-                // Loading State
-                if (_isLoading) ...[
-                  CircularProgressIndicator(color: Colors.blue.shade400),
-                  const SizedBox(height: 16),
-                  if (_statusMessage != null)
-                    Text(
-                      _statusMessage!,
-                      style: TextStyle(color: Colors.grey.shade400),
-                    ),
-                  const SizedBox(height: 24),
-                ],
-
-                // Login Buttons
-                if (!_isLoading) ...[
-                  // Google
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton.icon(
-                      onPressed: () => _handleOAuthLogin('google'),
-                      icon: Image.network(
-                        'https://www.google.com/favicon.ico',
-                        height: 24,
-                        width: 24,
-                        errorBuilder: (_, __, ___) =>
-                            const Icon(Icons.g_mobiledata, size: 24),
-                      ),
-                      label: const Text(
-                        'Sign in with Google',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black87,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Discord
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton.icon(
-                      onPressed: () => _handleOAuthLogin('discord'),
-                      icon: const Icon(Icons.discord, size: 24),
-                      label: const Text(
-                        'Sign in with Discord',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF5865F2),
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 40),
-
-                  // Info
-                  Text(
-                    'First login will auto-register\nwith 14-day free trial',
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.notoSansTc(
-                      fontSize: 12,
-                      color: Colors.grey.shade500,
-                    ),
-                  ),
-                ],
-              ],
+                ),
+              ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProviderGlyph extends StatelessWidget {
+  final String provider;
+  const _ProviderGlyph({required this.provider});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    // Vector-ish monogram rather than network asset
+    final glyph = switch (provider) {
+      'google' => 'G',
+      'discord' => 'D',
+      _ => '?',
+    };
+    final color = switch (provider) {
+      'google' => const Color(0xFFE0734E),
+      'discord' => const Color(0xFF5865F2),
+      _ => t.accent,
+    };
+    return Container(
+      width: 20,
+      height: 20,
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.15),
+        borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      alignment: Alignment.center,
+      child: Text(glyph,
+          style: t.mono(size: 11, weight: FontWeight.w700, color: color)),
+    );
+  }
+}
+
+/// Subtle grid backdrop — fades toward edges. Gives the bg texture without noise.
+class _GridBackdrop extends StatelessWidget {
+  const _GridBackdrop();
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: CustomPaint(
+          painter: _GridPainter(color: t.border.withOpacity(0.5)),
         ),
       ),
     );
   }
+}
+
+class _GridPainter extends CustomPainter {
+  final Color color;
+  _GridPainter({required this.color});
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 0.5;
+    const step = 28.0;
+    for (double x = 0; x < size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (double y = 0; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+    // soft radial fade over the grid
+    final rect = Offset.zero & size;
+    final fade = Paint()
+      ..shader = RadialGradient(
+        colors: [Colors.transparent, const Color(0xFF0B0C0E)],
+        stops: const [0.3, 1.0],
+      ).createShader(rect);
+    canvas.drawRect(rect, fade);
+  }
+
+  @override
+  bool shouldRepaint(covariant _GridPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

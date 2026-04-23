@@ -1,110 +1,55 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user.dart';
-import '../services/auth_service.dart';
 import '../services/localization_service.dart';
 import '../services/update_service.dart';
-import '../config/api_config.dart';
-import 'login_screen.dart';
+import '../services/api_key_service.dart';
+import '../widgets/ui/app_ui.dart';
 
 class SettingsScreen extends StatefulWidget {
   final User user;
-
   const SettingsScreen({super.key, required this.user});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
-  final _authService = AuthService();
+enum _Section { ai, terminal, shell, about }
 
-  // Settings
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _apiKeyService = ApiKeyService();
+  final _updateService = UpdateService();
+
+  _Section _section = _Section.ai;
+
   double _fontSize = 14.0;
   String _fontFamily = 'Fira Code';
   bool _copyOnSelect = true;
   String _shellPath = 'powershell.exe';
 
-  // Login History
-  List<Map<String, dynamic>> _loginHistory = [];
-  bool _isLoadingHistory = false;
-
-  // Active Session
-  Map<String, dynamic>? _activeSession;
-  bool _isLoadingSession = false;
-
-  // Update
-  final _updateService = UpdateService();
-  bool _isCheckingUpdate = false;
-  bool _isDownloading = false;
-  double _downloadProgress = 0.0;
+  final _apiKey = TextEditingController();
+  final _setupToken = TextEditingController();
+  final _ollamaUrl = TextEditingController();
+  bool _obscureApiKey = true;
+  bool _obscureSetupToken = true;
+  bool _checkingUpdate = false;
 
   @override
   void initState() {
     super.initState();
-    _loadSettings();
-    _loadLoginHistory();
-    _loadActiveSession();
+    _loadPrefs();
+    _loadApi();
   }
 
-  Future<void> _loadActiveSession() async {
-    setState(() => _isLoadingSession = true);
-
-    try {
-      final token = await _authService.getToken();
-      if (token == null) return;
-
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/sync/session/current'),
-        headers: ApiConfig.authHeaders(token),
-      ).timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true) {
-          setState(() {
-            _activeSession = data['session'];
-          });
-        }
-      }
-    } catch (e) {
-      print('[Settings] Error loading active session: $e');
-    }
-
-    setState(() => _isLoadingSession = false);
+  @override
+  void dispose() {
+    _apiKey.dispose();
+    _setupToken.dispose();
+    _ollamaUrl.dispose();
+    super.dispose();
   }
 
-  Future<void> _loadLoginHistory() async {
-    setState(() => _isLoadingHistory = true);
-
-    try {
-      final token = await _authService.getToken();
-      if (token == null) return;
-
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/user/login-history?limit=10'),
-        headers: ApiConfig.authHeaders(token),
-      ).timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true) {
-          setState(() {
-            _loginHistory = List<Map<String, dynamic>>.from(data['history'] ?? []);
-          });
-        }
-      }
-    } catch (e) {
-      print('[Settings] Error loading login history: $e');
-    }
-
-    setState(() => _isLoadingHistory = false);
-  }
-
-  Future<void> _loadSettings() async {
+  Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     setState(() {
       _fontSize = prefs.getDouble('font_size') ?? 14.0;
@@ -114,7 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  Future<void> _saveSettings() async {
+  Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble('font_size', _fontSize);
     await prefs.setString('font_family', _fontFamily);
@@ -122,531 +67,856 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await prefs.setString('shell_path', _shellPath);
   }
 
-  Future<void> _logout() async {
-    await _authService.logout();
-    if (mounted) {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (context) => const LoginScreen()),
-        (route) => false,
-      );
-    }
+  Future<void> _loadApi() async {
+    await _apiKeyService.initialize();
+    _ollamaUrl.text = _apiKeyService.ollamaUrl;
+    _updateKey();
+    _updateToken();
+    setState(() {});
   }
 
-  Future<void> _checkForUpdates() async {
-    setState(() => _isCheckingUpdate = true);
+  void _updateKey() {
+    _apiKey.text = switch (_apiKeyService.currentProvider) {
+      AIProvider.anthropic => _apiKeyService.anthropicApiKey ?? '',
+      AIProvider.openai => _apiKeyService.openaiApiKey ?? '',
+      AIProvider.gemini => _apiKeyService.geminiApiKey ?? '',
+      AIProvider.ollama => '',
+    };
+  }
 
+  void _updateToken() {
+    _setupToken.text = switch (_apiKeyService.currentProvider) {
+      AIProvider.anthropic => _apiKeyService.anthropicSetupToken ?? '',
+      AIProvider.openai => _apiKeyService.openaiSetupToken ?? '',
+      AIProvider.gemini => _apiKeyService.geminiSetupToken ?? '',
+      AIProvider.ollama => '',
+    };
+  }
+
+  Future<void> _checkUpdates() async {
+    setState(() => _checkingUpdate = true);
     try {
-      final updateInfo = await _updateService.checkForUpdates();
-
+      final info = await _updateService.checkForUpdates();
       if (!mounted) return;
-
-      if (updateInfo == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('無法檢查更新，請稍後再試')),
-        );
+      if (info == null) {
+        showAppToast(context, 'Could not check for updates',
+            kind: StatusKind.warning);
         return;
       }
-
-      if (updateInfo.hasUpdate) {
-        // Show update dialog
-        final shouldUpdate = await showDialog<bool>(
+      if (info.hasUpdate) {
+        final ok = await showDialog<bool>(
           context: context,
-          barrierDismissible: !updateInfo.forceUpdate,
-          builder: (context) => AlertDialog(
-            backgroundColor: const Color(0xFF2A2A3E),
-            title: Row(
-              children: [
-                Icon(Icons.system_update, color: Colors.blue.shade400),
-                const SizedBox(width: 8),
-                Text(
-                  updateInfo.forceUpdate ? '必須更新' : '有新版本可用',
-                  style: const TextStyle(color: Colors.white),
+          barrierDismissible: !info.forceUpdate,
+          builder: (ctx) {
+            final t = AppTheme.of(ctx);
+            return AppDialog(
+              title: info.forceUpdate ? 'Update required' : 'Update available',
+              subtitle: 'v${info.latestVersion} · ${info.fileSize} · ${info.releaseDate}',
+              child: Container(
+                padding: const EdgeInsets.all(AppTheme.space3),
+                decoration: BoxDecoration(
+                  color: t.surfaceSunken,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  border: Border.all(color: t.border),
                 ),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '版本 ${updateInfo.latestVersion}',
-                  style: TextStyle(color: Colors.grey.shade300, fontSize: 14),
+                child: SelectableText(
+                  info.releaseNotes,
+                  style: t.mono(size: 11, color: t.textSecondary),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  '大小: ${updateInfo.fileSize}',
-                  style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
-                ),
-                Text(
-                  '發布日期: ${updateInfo.releaseDate}',
-                  style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  '更新內容:',
-                  style: TextStyle(color: Colors.grey.shade300, fontSize: 13),
-                ),
-                const SizedBox(height: 4),
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E1E2E),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    updateInfo.releaseNotes,
-                    style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              if (!updateInfo.forceUpdate)
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: Text('稍後', style: TextStyle(color: Colors.grey.shade400)),
-                ),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(context, true),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.blue.shade700,
-                ),
-                child: const Text('立即更新'),
               ),
-            ],
-          ),
+              actions: [
+                if (!info.forceUpdate)
+                  AppButton.ghost(
+                      label: 'Later',
+                      onPressed: () => Navigator.pop(ctx, false)),
+                AppButton.primary(
+                    label: 'Install now',
+                    onPressed: () => Navigator.pop(ctx, true)),
+              ],
+            );
+          },
         );
-
-        if (shouldUpdate == true) {
-          // Start download
-          setState(() {
-            _isDownloading = true;
-            _downloadProgress = 0.0;
-          });
-
-          await _updateService.downloadAndInstall(
-            updateInfo.downloadUrl,
-            onProgress: (progress) {
-              if (mounted) {
-                setState(() => _downloadProgress = progress);
-              }
-            },
-          );
+        if (ok == true) {
+          await _updateService.downloadAndInstall(info.downloadUrl);
         }
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('目前已是最新版本')),
-        );
+        if (mounted) {
+          showAppToast(context, 'You\'re on the latest version',
+              kind: StatusKind.success);
+        }
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('檢查更新失敗: $e')),
-        );
+        showAppToast(context, 'Update check failed: $e',
+            kind: StatusKind.danger);
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _isCheckingUpdate = false;
-          _isDownloading = false;
-        });
-      }
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
     return Scaffold(
-      backgroundColor: const Color(0xFF1E1E2E),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Text(t('settings'), style: GoogleFonts.notoSansTc(color: Colors.white)),
-        iconTheme: const IconThemeData(color: Colors.white),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // User Info Section
-          _buildSection(
-            t('account'),
-            [
-              _buildInfoTile(t('email'), widget.user.email),
-              _buildInfoTile(t('username'), widget.user.username),
-              _buildInfoTile(t('license'), widget.user.license.statusText),
-              if (widget.user.isTrial)
-                _buildInfoTile(t('remaining_days'), '${widget.user.remainingDays} ${t('days')}'),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-
-          // Terminal Settings
-          _buildSection(
-            t('terminal'),
-            [
-              _buildSliderTile(
-                t('font_size'),
-                _fontSize,
-                10.0,
-                24.0,
-                (value) {
-                  setState(() => _fontSize = value);
-                  _saveSettings();
-                },
-              ),
-              _buildDropdownTile(
-                t('font_family'),
-                _fontFamily,
-                ['Fira Code', 'JetBrains Mono', 'Consolas', 'Courier New'],
-                (value) {
-                  setState(() => _fontFamily = value!);
-                  _saveSettings();
-                },
-              ),
-              _buildSwitchTile(
-                t('copy_on_select'),
-                t('auto_copy_description'),
-                _copyOnSelect,
-                (value) {
-                  setState(() => _copyOnSelect = value);
-                  _saveSettings();
-                },
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-
-          // Shell Settings
-          _buildSection(
-            t('shell'),
-            [
-              _buildDropdownTile(
-                t('default_shell'),
-                _shellPath,
-                ['powershell.exe', 'cmd.exe', 'wsl.exe', 'bash.exe'],
-                (value) {
-                  setState(() => _shellPath = value!);
-                  _saveSettings();
-                },
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-
-          // Active Session Section (單一登入管理)
-          _buildSection(
-            '目前登入裝置',
-            [
-              if (_isLoadingSession)
-                const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (_activeSession == null)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    '尚無活躍的登入裝置',
-                    style: TextStyle(color: Colors.grey.shade500),
-                  ),
-                )
-              else
-                _buildActiveSessionTile(_activeSession!),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-
-          // Login History Section
-          _buildSection(
-            '登入紀錄',
-            [
-              if (_isLoadingHistory)
-                const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (_loginHistory.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    '尚無登入紀錄',
-                    style: TextStyle(color: Colors.grey.shade500),
-                  ),
-                )
-              else
-                ..._loginHistory.map((record) => _buildLoginHistoryTile(record)),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-
-          // Logout Button
-          Center(
-            child: ElevatedButton.icon(
-              onPressed: _logout,
-              icon: const Icon(Icons.logout),
-              label: Text(t('logout')),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red.shade700,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
-              ),
-            ),
-          ),
-
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSection(String title, List<Widget> children) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: GoogleFonts.notoSansTc(
-            color: Colors.white,
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF2A2A3E),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Column(children: children),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildInfoTile(String label, String value) {
-    return ListTile(
-      title: Text(label, style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
-      trailing: Text(value, style: const TextStyle(color: Colors.white, fontSize: 13)),
-    );
-  }
-
-  Widget _buildSliderTile(String label, double value, double min, double max, ValueChanged<double> onChanged) {
-    return ListTile(
-      title: Text(label, style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
-      trailing: SizedBox(
-        width: 200,
+      backgroundColor: t.background,
+      body: SafeArea(
         child: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              child: Slider(
-                value: value,
-                min: min,
-                max: max,
-                activeColor: Colors.blue.shade400,
-                onChanged: onChanged,
-              ),
+            _NavRail(
+              section: _section,
+              onSelect: (s) => setState(() => _section = s),
             ),
-            Text(
-              value.toStringAsFixed(0),
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-            ),
+            AppDivider(vertical: true),
+            Expanded(child: _buildContent()),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildDropdownTile(String label, String value, List<String> items, ValueChanged<String?> onChanged) {
-    return ListTile(
-      title: Text(label, style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
-      trailing: DropdownButton<String>(
-        value: value,
-        dropdownColor: const Color(0xFF3A3A4E),
-        style: const TextStyle(color: Colors.white, fontSize: 13),
-        underline: const SizedBox(),
-        items: items.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-        onChanged: onChanged,
+  Widget _buildContent() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppTheme.space6),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            switch (_section) {
+              _Section.ai => _aiSection(),
+              _Section.terminal => _terminalSection(),
+              _Section.shell => _shellSection(),
+              _Section.about => _aboutSection(),
+            }
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildSwitchTile(String title, String subtitle, bool value, ValueChanged<bool> onChanged) {
-    return SwitchListTile(
-      title: Text(title, style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
-      subtitle: Text(subtitle, style: TextStyle(color: Colors.grey.shade600, fontSize: 11)),
-      value: value,
-      activeColor: Colors.blue.shade400,
-      onChanged: onChanged,
+  // ─── AI ────────────────────────────────────────────────────────────
+  Widget _aiSection() {
+    final t = AppTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(
+          eyebrow: 'Integrations',
+          title: 'AI provider',
+          subtitle:
+              'Choose where Tiprow\'s inline AI sends completion requests. Keys stay on this machine.',
+        ),
+        const SizedBox(height: AppTheme.space5),
+
+        // Provider picker (segmented)
+        Text('Provider', style: t.label()),
+        const SizedBox(height: 8),
+        _Segmented<AIProvider>(
+          value: _apiKeyService.currentProvider,
+          options: AIProvider.values.map((p) {
+            return (p, ApiKeyService.providerDisplayName(p));
+          }).toList(),
+          onChanged: (p) async {
+            await _apiKeyService.setProvider(p);
+            _updateKey();
+            _updateToken();
+            setState(() {});
+          },
+        ),
+
+        const SizedBox(height: AppTheme.space5),
+
+        if (_apiKeyService.currentProvider != AIProvider.ollama) ...[
+          Text('Authentication', style: t.label()),
+          const SizedBox(height: 8),
+          _Segmented<AuthMethod>(
+            value: _apiKeyService.authMethod,
+            options: const [
+              (AuthMethod.apiKey, 'API key'),
+              (AuthMethod.setupToken, 'Setup token'),
+            ],
+            onChanged: (m) async {
+              await _apiKeyService.setAuthMethod(m);
+              _updateKey();
+              _updateToken();
+              setState(() {});
+            },
+          ),
+          const SizedBox(height: AppTheme.space4),
+          if (_apiKeyService.authMethod == AuthMethod.apiKey)
+            AppTextField(
+              label: 'API key',
+              hint: _apiKeyHint(),
+              controller: _apiKey,
+              obscure: _obscureApiKey,
+              mono: true,
+              prefixIcon: Icons.key_outlined,
+              suffix: Row(mainAxisSize: MainAxisSize.min, children: [
+                _MiniIcon(
+                  icon: _obscureApiKey
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  onTap: () =>
+                      setState(() => _obscureApiKey = !_obscureApiKey),
+                ),
+                _MiniIcon(
+                  icon: Icons.save_outlined,
+                  onTap: () async {
+                    await _apiKeyService.setApiKey(
+                      _apiKeyService.currentProvider,
+                      _apiKey.text.trim(),
+                    );
+                    showAppToast(context, 'API key saved',
+                        kind: StatusKind.success);
+                  },
+                ),
+                const SizedBox(width: 4),
+              ]),
+            )
+          else
+            AppTextField(
+              label: 'Setup token',
+              hint: 'sk-ant-oat-...',
+              helper: 'Run `claude setup-token` to obtain this.',
+              controller: _setupToken,
+              obscure: _obscureSetupToken,
+              mono: true,
+              prefixIcon: Icons.vpn_lock_outlined,
+              suffix: Row(mainAxisSize: MainAxisSize.min, children: [
+                _MiniIcon(
+                  icon: _obscureSetupToken
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  onTap: () => setState(
+                      () => _obscureSetupToken = !_obscureSetupToken),
+                ),
+                if (_apiKeyService.currentProvider == AIProvider.anthropic)
+                  _MiniIcon(
+                    icon: Icons.auto_awesome,
+                    tooltip: 'Fetch from Claude Code',
+                    onTap: () async {
+                      final token =
+                          await ApiKeyService.getClaudeCodeSetupToken();
+                      if (token != null) {
+                        _setupToken.text = token;
+                        await _apiKeyService.setSetupToken(
+                            AIProvider.anthropic, token);
+                        if (mounted) {
+                          showAppToast(
+                              context, 'Fetched from Claude Code',
+                              kind: StatusKind.success);
+                        }
+                      } else {
+                        if (mounted) {
+                          showAppToast(context,
+                              'Could not fetch — is Claude Code installed?',
+                              kind: StatusKind.warning);
+                        }
+                      }
+                    },
+                  ),
+                _MiniIcon(
+                  icon: Icons.save_outlined,
+                  onTap: () async {
+                    await _apiKeyService.setSetupToken(
+                      _apiKeyService.currentProvider,
+                      _setupToken.text.trim(),
+                    );
+                    showAppToast(context, 'Setup token saved',
+                        kind: StatusKind.success);
+                  },
+                ),
+                const SizedBox(width: 4),
+              ]),
+            ),
+        ],
+
+        if (_apiKeyService.currentProvider == AIProvider.ollama) ...[
+          AppTextField(
+            label: 'Ollama endpoint',
+            hint: 'http://localhost:11434',
+            controller: _ollamaUrl,
+            mono: true,
+            prefixIcon: Icons.dns_outlined,
+            suffix: _MiniIcon(
+              icon: Icons.save_outlined,
+              onTap: () async {
+                await _apiKeyService.setOllamaUrl(_ollamaUrl.text.trim());
+                showAppToast(context, 'Endpoint saved',
+                    kind: StatusKind.success);
+              },
+            ),
+          ),
+        ],
+
+        const SizedBox(height: AppTheme.space4),
+
+        // Model selector
+        Text('Model', style: t.label()),
+        const SizedBox(height: 8),
+        _Dropdown<String>(
+          value: _apiKeyService.getAvailableModels().contains(_apiKeyService.modelName)
+              ? _apiKeyService.modelName
+              : _apiKeyService.getAvailableModels().first,
+          items: _apiKeyService.getAvailableModels().map((m) {
+            return (m, m);
+          }).toList(),
+          onChanged: (v) async {
+            await _apiKeyService.setModelName(v);
+            setState(() {});
+          },
+        ),
+
+        const SizedBox(height: AppTheme.space4),
+        StatusPill(
+          label: _apiKeyService.hasApiKey ? 'AI READY' : 'NOT CONFIGURED',
+          kind: _apiKeyService.hasApiKey
+              ? StatusKind.success
+              : StatusKind.warning,
+          icon: _apiKeyService.hasApiKey
+              ? Icons.check_circle_outline
+              : Icons.warning_amber_outlined,
+        ),
+      ],
     );
   }
 
-  Widget _buildActiveSessionTile(Map<String, dynamic> session) {
-    final deviceName = session['device_name'] ?? 'Unknown Device';
-    final ip = session['ip_address'] ?? 'Unknown';
-    final city = session['city'] ?? 'Unknown';
-    final country = session['country'] ?? 'Unknown';
-    final lastActive = session['last_active'] != null
-        ? DateTime.parse(session['last_active']).toLocal()
-        : null;
+  String _apiKeyHint() => switch (_apiKeyService.currentProvider) {
+        AIProvider.anthropic => 'sk-ant-api03-...',
+        AIProvider.openai => 'sk-...',
+        AIProvider.gemini => 'AIza...',
+        AIProvider.ollama => '',
+      };
 
-    // 判斷裝置圖示
-    IconData icon = Icons.computer;
-    if (deviceName.toLowerCase().contains('windows')) {
-      icon = Icons.laptop_windows;
-    } else if (deviceName.toLowerCase().contains('mac')) {
-      icon = Icons.laptop_mac;
-    } else if (deviceName.toLowerCase().contains('linux')) {
-      icon = Icons.laptop_chromebook;
-    }
+  // ─── Terminal ────────────────────────────────────────────────────────
+  Widget _terminalSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(
+          eyebrow: 'Appearance',
+          title: 'Terminal',
+          subtitle: 'Typography and interaction defaults applied to every session.',
+        ),
+        const SizedBox(height: AppTheme.space5),
+        _SettingsCard(children: [
+          _SliderRow(
+            label: 'Font size',
+            value: _fontSize,
+            min: 10,
+            max: 24,
+            suffix: '${_fontSize.toStringAsFixed(0)}px',
+            onChanged: (v) {
+              setState(() => _fontSize = v);
+              _save();
+            },
+          ),
+          _RowDivider(),
+          _DropdownRow(
+            label: 'Font family',
+            value: _fontFamily,
+            items: const ['Fira Code', 'JetBrains Mono', 'Consolas', 'Courier New'],
+            onChanged: (v) {
+              setState(() => _fontFamily = v!);
+              _save();
+            },
+          ),
+          _RowDivider(),
+          _SwitchRow(
+            label: 'Copy on select',
+            description: 'Automatically copy selected text to clipboard.',
+            value: _copyOnSelect,
+            onChanged: (v) {
+              setState(() => _copyOnSelect = v);
+              _save();
+            },
+          ),
+        ]),
+      ],
+    );
+  }
 
-    return Container(
-      padding: const EdgeInsets.all(16),
+  // ─── Shell ───────────────────────────────────────────────────────────
+  Widget _shellSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(
+          eyebrow: 'Runtime',
+          title: 'Shell',
+          subtitle: 'Default executable launched for new local terminal tabs.',
+        ),
+        const SizedBox(height: AppTheme.space5),
+        _SettingsCard(children: [
+          _DropdownRow(
+            label: 'Default shell',
+            value: _shellPath,
+            items: const ['powershell.exe', 'cmd.exe', 'wsl.exe', 'bash.exe'],
+            onChanged: (v) {
+              setState(() => _shellPath = v!);
+              _save();
+            },
+          ),
+        ]),
+      ],
+    );
+  }
+
+  // ─── About ───────────────────────────────────────────────────────────
+  Widget _aboutSection() {
+    final t = AppTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(
+          eyebrow: 'About',
+          title: 'Tiprow Personal',
+          subtitle: 'Developer terminal for humans.',
+        ),
+        const SizedBox(height: AppTheme.space5),
+        _SettingsCard(children: [
+          AppListRow(
+            label: 'Edition',
+            icon: Icons.stars_outlined,
+            trailing: StatusPill(
+                label: 'PERSONAL', kind: StatusKind.accent),
+          ),
+          _RowDivider(),
+          AppListRow(
+            label: 'Signed in as',
+            icon: Icons.person_outline,
+            trailing: Text(widget.user.email,
+                style: t.mono(size: 11, color: t.textSecondary)),
+          ),
+          _RowDivider(),
+          AppListRow(
+            label: 'Check for updates',
+            description: 'Pulls release metadata from the Tiprow update server.',
+            icon: Icons.system_update_outlined,
+            trailing: _checkingUpdate
+                ? SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 1.4, color: t.accent),
+                  )
+                : AppButton(
+                    label: 'Check now',
+                    size: AppButtonSize.sm,
+                    onPressed: _checkUpdates,
+                  ),
+          ),
+        ]),
+      ],
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Nav rail + primitives
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _NavRail extends StatelessWidget {
+  final _Section section;
+  final ValueChanged<_Section> onSelect;
+  const _NavRail({required this.section, required this.onSelect});
+
+  static const _items = [
+    (_Section.ai, Icons.auto_awesome_outlined, 'AI'),
+    (_Section.terminal, Icons.terminal_outlined, 'Terminal'),
+    (_Section.shell, Icons.code_outlined, 'Shell'),
+    (_Section.about, Icons.info_outline, 'About'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return SizedBox(
+      width: 220,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Container(
-              width: 50,
-              height: 50,
-              decoration: BoxDecoration(
-                color: Colors.green.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: Colors.green.shade400, size: 24),
-            ),
-            title: Row(
-              children: [
-                Text(
-                  deviceName,
-                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    '目前裝置',
-                    style: TextStyle(color: Colors.green.shade400, fontSize: 10),
-                  ),
-                ),
-              ],
-            ),
-            subtitle: Column(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                AppTheme.space5, AppTheme.space5, AppTheme.space5, AppTheme.space4),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text('SETTINGS', style: t.eyebrow()),
                 const SizedBox(height: 4),
-                Text(
-                  '$city, $country',
-                  style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
-                ),
-                Text(
-                  'IP: $ip',
-                  style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
-                ),
-                if (lastActive != null)
-                  Text(
-                    '最後活動: ${_formatLoginTime(lastActive)}',
-                    style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                Text('Preferences',
+                    style: t.display(size: 18, weight: FontWeight.w600)),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: AppTheme.space3),
+              children: [
+                for (final (s, icon, label) in _items)
+                  _NavRailItem(
+                    icon: icon,
+                    label: label,
+                    active: section == s,
+                    onTap: () => onSelect(s),
                   ),
               ],
             ),
-            isThreeLine: true,
           ),
-          const SizedBox(height: 12),
-          Row(
+        ],
+      ),
+    );
+  }
+}
+
+class _NavRailItem extends StatefulWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  const _NavRailItem({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+  @override
+  State<_NavRailItem> createState() => _NavRailItemState();
+}
+
+class _NavRailItemState extends State<_NavRailItem> {
+  bool _hover = false;
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: AppTheme.motionFast,
+          margin: const EdgeInsets.symmetric(vertical: 1),
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppTheme.space3, vertical: 9),
+          decoration: BoxDecoration(
+            color: widget.active
+                ? t.accentSubtle
+                : (_hover ? t.surface : Colors.transparent),
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+          ),
+          child: Row(children: [
+            Icon(widget.icon,
+                size: 14,
+                color: widget.active ? t.accent : t.textSecondary),
+            const SizedBox(width: 10),
+            Text(widget.label,
+                style: t.body(
+                  size: 12.5,
+                  color: widget.active ? t.textPrimary : t.textSecondary,
+                  weight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                )),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsCard extends StatelessWidget {
+  final List<Widget> children;
+  const _SettingsCard({required this.children});
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+        border: Border.all(color: t.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+  }
+}
+
+class _RowDivider extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Container(height: 1, color: t.borderSubtle);
+  }
+}
+
+class _SliderRow extends StatelessWidget {
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final String suffix;
+  final ValueChanged<double> onChanged;
+  const _SliderRow({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.suffix,
+    required this.onChanged,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppTheme.space4, vertical: AppTheme.space3),
+      child: Row(children: [
+        Expanded(
+          flex: 2,
+          child: Text(label, style: t.body(size: 13)),
+        ),
+        Expanded(
+          flex: 3,
+          child: Row(
             children: [
               Expanded(
-                child: Text(
-                  '此帳號僅允許單一裝置登入。如果您在其他裝置登入，此裝置將自動登出。',
-                  style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    activeTrackColor: t.accent,
+                    inactiveTrackColor: t.border,
+                    thumbColor: t.accent,
+                    trackHeight: 2,
+                    overlayShape: SliderComponentShape.noOverlay,
+                    thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 7, elevation: 0),
+                  ),
+                  child: Slider(
+                      value: value, min: min, max: max, onChanged: onChanged),
                 ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                width: 38,
+                child: Text(suffix,
+                    style: t.mono(size: 11, color: t.textSecondary)),
               ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLoginHistoryTile(Map<String, dynamic> record) {
-    final ip = record['ip'] ?? 'Unknown';
-    final city = record['city'] ?? 'Unknown';
-    final country = record['country'] ?? 'Unknown';
-    final deviceType = record['deviceType'] ?? 'Unknown';
-    final os = record['os'] ?? 'Unknown';
-    final browser = record['browser'] ?? 'Unknown';
-    final loginAt = record['loginAt'] != null
-        ? DateTime.parse(record['loginAt']).toLocal()
-        : null;
-
-    // 選擇圖示
-    IconData icon;
-    if (deviceType == 'Mobile') {
-      icon = Icons.phone_android;
-    } else if (deviceType == 'Tablet') {
-      icon = Icons.tablet;
-    } else {
-      icon = Icons.computer;
-    }
-
-    return ListTile(
-      leading: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: Colors.blue.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(8),
         ),
-        child: Icon(icon, color: Colors.blue.shade400, size: 20),
-      ),
-      title: Text(
-        '$city, $country',
-        style: const TextStyle(color: Colors.white, fontSize: 13),
-      ),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '$os • $browser',
-            style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
-          ),
-          Text(
-            'IP: $ip',
-            style: TextStyle(color: Colors.grey.shade600, fontSize: 10),
-          ),
-        ],
-      ),
-      trailing: loginAt != null
-          ? Text(
-              _formatLoginTime(loginAt),
-              style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
-            )
-          : null,
-      isThreeLine: true,
+      ]),
     );
   }
+}
 
-  String _formatLoginTime(DateTime time) {
-    final now = DateTime.now();
-    final diff = now.difference(time);
+class _DropdownRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final List<String> items;
+  final ValueChanged<String?> onChanged;
+  const _DropdownRow({
+    required this.label,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppTheme.space4, vertical: AppTheme.space3),
+      child: Row(children: [
+        Expanded(child: Text(label, style: t.body(size: 13))),
+        _Dropdown<String>(
+          value: value,
+          items: items.map((e) => (e, e)).toList(),
+          onChanged: (v) => onChanged(v),
+          compact: true,
+        ),
+      ]),
+    );
+  }
+}
 
-    if (diff.inMinutes < 1) {
-      return '剛剛';
-    } else if (diff.inMinutes < 60) {
-      return '${diff.inMinutes} 分鐘前';
-    } else if (diff.inHours < 24) {
-      return '${diff.inHours} 小時前';
-    } else if (diff.inDays < 7) {
-      return '${diff.inDays} 天前';
-    } else {
-      return '${time.month}/${time.day} ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
-    }
+class _SwitchRow extends StatelessWidget {
+  final String label;
+  final String? description;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  const _SwitchRow({
+    required this.label,
+    this.description,
+    required this.value,
+    required this.onChanged,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppTheme.space4, vertical: AppTheme.space3),
+      child: Row(children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: t.body(size: 13)),
+              if (description != null) ...[
+                const SizedBox(height: 2),
+                Text(description!, style: t.caption()),
+              ],
+            ],
+          ),
+        ),
+        AppSwitch(value: value, onChanged: onChanged),
+      ]),
+    );
+  }
+}
+
+class _Segmented<T> extends StatelessWidget {
+  final T value;
+  final List<(T, String)> options;
+  final ValueChanged<T> onChanged;
+  const _Segmented({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: t.surfaceSunken,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: t.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: options.map((o) {
+          final active = o.$1 == value;
+          return GestureDetector(
+            onTap: () => onChanged(o.$1),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: AnimatedContainer(
+                duration: AppTheme.motionFast,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: active ? t.surface : Colors.transparent,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                  border: Border.all(
+                    color: active ? t.border : Colors.transparent,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  o.$2,
+                  style: t.body(
+                    size: 12,
+                    weight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? t.textPrimary : t.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+class _Dropdown<T> extends StatelessWidget {
+  final T value;
+  final List<(T, String)> items;
+  final ValueChanged<T> onChanged;
+  final bool compact;
+  const _Dropdown({
+    required this.value,
+    required this.items,
+    required this.onChanged,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Container(
+      height: compact ? 30 : 36,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: t.border),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          isDense: true,
+          icon: Icon(Icons.expand_more, size: 14, color: t.textSecondary),
+          dropdownColor: t.surfaceElevated,
+          borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+          style: t.mono(size: 12, color: t.textPrimary),
+          items: items.map((item) {
+            return DropdownMenuItem<T>(
+              value: item.$1,
+              child: Text(item.$2,
+                  style: t.mono(size: 12, color: t.textPrimary)),
+            );
+          }).toList(),
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniIcon extends StatefulWidget {
+  final IconData icon;
+  final VoidCallback onTap;
+  final String? tooltip;
+  const _MiniIcon({required this.icon, required this.onTap, this.tooltip});
+  @override
+  State<_MiniIcon> createState() => _MiniIconState();
+}
+
+class _MiniIconState extends State<_MiniIcon> {
+  bool _hover = false;
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    final btn = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          width: 24,
+          height: 24,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: _hover ? t.surfaceElevated : Colors.transparent,
+            borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+          ),
+          alignment: Alignment.center,
+          child: Icon(widget.icon,
+              size: 13, color: _hover ? t.textPrimary : t.textSecondary),
+        ),
+      ),
+    );
+    return widget.tooltip != null
+        ? Tooltip(message: widget.tooltip!, child: btn)
+        : btn;
   }
 }

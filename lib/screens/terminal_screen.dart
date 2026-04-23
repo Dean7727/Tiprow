@@ -21,29 +21,63 @@ import 'package:http/http.dart' as http;
 import 'package:archive/archive.dart';
 import 'package:webview_windows/webview_windows.dart' as webview;
 import '../models/user.dart';
-import '../config/api_config.dart';
-import '../services/auth_service.dart';
 import '../services/localization_service.dart';
 import '../services/ai_service.dart';
+import '../services/db_service.dart';
 import '../services/database_service.dart';
 import '../services/remote_service.dart';
-import '../services/sync_service.dart';
 import '../services/encryption_service.dart';
-import 'login_screen.dart';
+import '../services/api_key_service.dart';
+import '../widgets/ai/ai_dialog.dart' show AiDialogController;
 import 'settings_screen.dart';
 import 'vnc_viewer_screen.dart';
 import 'rdp_connection_screen.dart';
 
 class TerminalScreen extends StatefulWidget {
   final User user;
+  final bool embeddedMode;
+  final String? sshCommand; // 自動執行的 SSH 指令（舊方式，備用）
+  final Map<String, dynamic>? autoConnect; // 自動連線資料 {host, port, username, password, ssh_key_id}
 
-  const TerminalScreen({super.key, required this.user});
+  const TerminalScreen({super.key, required this.user, this.embeddedMode = false, this.sshCommand, this.autoConnect});
 
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
 }
 
 class _TerminalScreenState extends State<TerminalScreen> {
+  // 公開方法：從外部發送指令到當前終端。
+  //
+  // `execute: true` (預設) — 指令後附加 `\n`，立即執行。
+  // `execute: false`      — 僅把文字貼到提示字元，使用者自己按 Enter。
+  //
+  // 這個 API 取代先前的 `sendCommandStaged`（為相容保留）。
+  void sendCommand(String command, {bool execute = true}) {
+    final tab = _terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex] : null;
+    if (tab == null) return;
+    final payload = execute ? '$command\n' : command;
+    if (tab.sshSession != null) {
+      tab.sshSession!.write(utf8.encode(payload));
+    } else if (tab.pty != null) {
+      tab.pty!.write(utf8.encode(payload));
+    }
+  }
+
+  // 向後相容：舊呼叫點使用 staged（不附加 \n）的路徑。
+  // 新程式請使用 `sendCommand(cmd, execute: false)`。
+  void sendCommandStaged(String command) {
+    sendCommand(command, execute: false);
+  }
+
+  // 公開方法：讀取當前終端畫面的文字（給 AI 看）
+  String getScreenText() {
+    final tab = _terminalTabs.isNotEmpty ? _terminalTabs[_activeTerminalTabIndex] : null;
+    if (tab != null) {
+      return tab.terminal.buffer.getText();
+    }
+    return '';
+  }
+
   // Multi-terminal tabs
   List<TerminalTab> _terminalTabs = [];
   int _activeTerminalTabIndex = 0;
@@ -73,7 +107,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
   final FocusNode _defaultFocusNode = FocusNode();
   final FocusNode _mainKeyboardFocusNode = FocusNode();
 
-  final _authService = AuthService();
   final GlobalKey _screenshotKey = GlobalKey();
 
   // IME 輸入支援 (中文/日文)
@@ -110,7 +143,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   bool _intentionalShellStop = false;
 
   // Update check
-  static const String _currentVersion = '2.1.7';
+  static const String _currentVersion = '2.1.9';
   String? _latestVersion;
   String? _updateUrl;
   bool _hasUpdate = false;
@@ -801,11 +834,32 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// - remote: 遠端模式，終端機變成遠端桌面，AI 可協助遠端操作
   String _aiAgentMode = 'work';
 
-  /// AI Permission Levels: 'readonly', 'approval', 'full'
+  /// AI Permission Levels: 'readonly', 'approval'
   /// - readonly: 唯讀，AI 只能查看不能執行
-  /// - approval: 需確認，AI 執行前需要用戶確認
-  /// - full: 完整權限，AI 可直接執行
-  String _aiPermissionLevel = 'full';  // 預設自動執行模式，提升效率
+  /// - approval: 需確認，AI 執行前需要用戶確認 (Security Best Practice)
+  String _aiPermissionLevel = 'approval'; // Always require user consent
+
+  // AI Watchdog: Intercepts terminal output to detect errors in background
+  void _startAIWatchdog(Terminal terminal) {
+    terminal.onOutput = (data) {
+      final text = data.toString().toLowerCase();
+      // Detect common engineering errors
+      if (text.contains('error') || 
+          text.contains('failed') || 
+          text.contains('permission denied') ||
+          text.contains('fatal:') ||
+          text.contains('not found')) {
+        _handleDetectedError(data);
+      }
+    };
+  }
+
+  void _handleDetectedError(String errorSnippet) {
+    // Only log and suggest if not already processing
+    if (_aiProcessing) return;
+    debugPrint('[AI Watchdog] Potential error detected: $errorSnippet');
+    // Future: Trigger a non-intrusive lightbulb icon in the UI
+  }
 
   // AI Agent 任務執行設定
   int _aiMaxSteps = 50;  // 最大執行步數
@@ -875,6 +929,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   List<GitToken> _gitTokens = [];
   List<GitRepo> _gitRepos = [];
   String? _deviceEncryptionKey;  // 每個裝置獨有的加密金鑰（首次啟動時生成）
+  String? _gitCredentialFilePath;  // 臨時 credential 文件路徑
 
   // 常用 Linux 指令列表
   static const List<Map<String, String>> _linuxCommands = [
@@ -2154,20 +2209,211 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _loadBookmarks();  // 載入網頁書籤
     _checkTrialReminder();
     _checkForUpdates();
-    // 重要：先初始化 AI 和 SyncService token，再載入連線
+    // 重要：先初始化 AI，再載入連線
     _initAI().then((_) {
       _loadConnections();
     });
-    _startShellForTab(_terminalTabs[0]);
+
+    // 自動連線 SSH（從連線管理進來時）— 直接進入 SSH 流程，
+    // 不先啟動本地 shell 再 kill（避免 PTY 重生與 SSH 輸出交錯）。
+    if (widget.autoConnect != null) {
+      _isConnecting = true; // 抑制 initState 期間的 PTY 重生
+      _runAutoConnect(widget.autoConnect!, initialDelayMs: 50);
+    } else {
+      _startShellForTab(_terminalTabs[0]);
+    }
 
     // 添加全域鍵盤監聯器
     HardwareKeyboard.instance.addHandler(_globalKeyHandler);
 
-    // 確保終端機獲得焦點
+    // 確保終端機獲得焦點 — 但若 AI 對話框正在顯示，就讓它保有焦點。
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (AiDialogController.isOpen) return;
       _terminalFocusNode.requestFocus();
     });
 
+  }
+
+  /// 比對兩組 autoConnect 設定是否指向同一台主機/帳號/金鑰。
+  /// 用來判斷是否為「切換到另一台機器」，避免在無變化時重新連線。
+  bool _autoConnectEquals(Map<String, dynamic>? a, Map<String, dynamic>? b) {
+    if (a == null || b == null) return a == b;
+    return a['host'] == b['host'] &&
+        a['port'] == b['port'] &&
+        a['username'] == b['username'] &&
+        a['password'] == b['password'] &&
+        a['extra_config'] == b['extra_config'];
+  }
+
+  /// 父層切換了 autoConnect（例如使用者點選側邊欄另一台機器）時，
+  /// GlobalKey 會保留同一個 State，所以 initState 不會再跑。
+  /// 這裡負責斷開舊 session 並為新主機啟動新 session。
+  @override
+  void didUpdateWidget(TerminalScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_autoConnectEquals(widget.autoConnect, oldWidget.autoConnect)) {
+      if (widget.autoConnect != null) {
+        // 切換到新的 SSH 主機 — 先斷開當前 tab 的既有 session（避免洩漏）
+        _disconnectCurrentTabSSH();
+        _runAutoConnect(widget.autoConnect!, initialDelayMs: 150);
+      }
+    }
+  }
+
+  /// 執行自動連線流程。從 initState 或 didUpdateWidget 呼叫。
+  /// 解析 autoConnect map、抽出 ssh_key_id/auth_mode，呼叫 _connectSSH。
+  /// 任何階段的錯誤都會寫進終端（_connectSSH 內部已做 try/catch 並顯示訊息）。
+  void _runAutoConnect(Map<String, dynamic> conn, {int initialDelayMs = 0}) {
+    final openSftp = conn['open_sftp'] == true;
+    Future.delayed(Duration(milliseconds: initialDelayMs), () async {
+      if (!mounted) return;
+      final h = conn['host']?.toString() ?? '';
+      final p = conn['port'] is int
+          ? conn['port'] as int
+          : int.tryParse(conn['port']?.toString() ?? '') ?? 22;
+      final u = conn['username']?.toString() ?? '';
+      final pw = conn['password']?.toString() ?? '';
+      // 解析 extra_config 取得 auth_mode / ssh_key_id / ssh_key_name
+      String? authMode;
+      int? sshKeyId;
+      String? sshKeyName;
+      final extraConfig = conn['extra_config']?.toString() ?? '';
+      if (extraConfig.isNotEmpty) {
+        try {
+          final extra = jsonDecode(extraConfig);
+          authMode = extra['auth_mode']?.toString();
+          sshKeyId = extra['ssh_key_id'] is int
+              ? extra['ssh_key_id'] as int
+              : int.tryParse(extra['ssh_key_id']?.toString() ?? '');
+          sshKeyName = extra['ssh_key_name']?.toString();
+        } catch (e) {
+          debugPrint('[AutoConnect] extra_config parse failed: $e');
+        }
+      }
+      debugPrint(
+          '[AutoConnect] host=$h port=$p user=$u pwLen=${pw.length} authMode=$authMode sshKeyId=$sshKeyId sshKeyName=$sshKeyName');
+      if (h.isEmpty || u.isEmpty) {
+        if (_terminalTabs.isNotEmpty) {
+          final tab = _terminalTabs[_activeTerminalTabIndex];
+          tab.terminal.write('\r\n\x1b[31m[自動連線失敗: 關鍵資訊缺失]\x1b[0m\r\n');
+          tab.terminal.write('\x1b[33m · 主機 (host): "$h"\x1b[0m\r\n');
+          tab.terminal.write('\x1b[33m · 使用者 (user): "$u"\x1b[0m\r\n');
+          tab.terminal.write('\x1b[33m · 類型 (type): "${conn['type']}"\x1b[0m\r\n');
+          tab.terminal.write('\x1b[90m請前往「連線管理」確認該連線的主機與使用者名稱已填寫。\x1b[0m\r\n');
+        }
+        return;
+      }
+      try {
+        await _connectSSH(h, p, u, pw,
+            sshKeyId: sshKeyId, authMode: authMode, sshKeyName: sshKeyName);
+      } catch (e, st) {
+        debugPrint('[AutoConnect] _connectSSH threw: $e\n$st');
+        if (_terminalTabs.isNotEmpty) {
+          _terminalTabs[_activeTerminalTabIndex]
+              .terminal
+              .write('\r\n[連線錯誤: $e]\r\n');
+        }
+      }
+      // 連線成功後自動開啟 SFTP
+      if (openSftp && mounted) {
+        Future.delayed(const Duration(milliseconds: 500), () {
+          if (mounted) _showFileTransfer();
+        });
+      }
+    });
+  }
+
+  // ==================== Remote-host reachability helpers ====================
+  //
+  // Background: dartssh2's `SSHSocket.connect(host, port)` delegates to
+  // Dart's `Socket.connect`, which on Windows can pick an AAAA (IPv6)
+  // address returned by DNS even when the target only serves IPv4.
+  // When that happens the TCP handshake hangs (or returns "No route to
+  // host") and the call site sees a 15 s timeout. Localhost usually
+  // "just works" because sshd binds to both `::1` and `127.0.0.1`, so
+  // only remote targets exhibit the bug.
+  //
+  // `_connectSshSocketResilient` pre-resolves the hostname, tries IPv4
+  // addresses first with a short per-attempt timeout, then falls back
+  // to IPv6, and finally to the original string (covering numeric IPs
+  // and cases where `InternetAddress.lookup` returns nothing). The
+  // overall budget stays inside the caller's timeout.
+  bool _isNumericIp(String host) {
+    return InternetAddress.tryParse(host) != null;
+  }
+
+  Future<SSHSocket> _connectSshSocketResilient(
+    String host,
+    int port, {
+    Duration perAttempt = const Duration(seconds: 6),
+    Duration total = const Duration(seconds: 15),
+  }) async {
+    // Numeric IP — skip DNS entirely, dartssh2 handles it directly.
+    if (_isNumericIp(host)) {
+      return await SSHSocket.connect(host, port, timeout: total);
+    }
+
+    // Special-case localhost: on Windows some setups break the AAAA path
+    // entirely. Try the canonical IPv4 loopback first, then ::1, then the
+    // literal string. This mirrors what OpenSSH on Windows does.
+    final lower = host.toLowerCase();
+    if (lower == 'localhost' || lower == 'localhost.localdomain') {
+      for (final candidate in const ['127.0.0.1', '::1']) {
+        try {
+          return await SSHSocket.connect(candidate, port, timeout: perAttempt);
+        } catch (_) {
+          // try next
+        }
+      }
+      // Final fallback — let the OS resolve whatever it knows.
+      return await SSHSocket.connect(host, port, timeout: perAttempt);
+    }
+
+    // Resolve with a short DNS-only timeout so a misbehaving resolver
+    // cannot eat the whole budget. Any lookup error falls through to the
+    // plain-connect fallback rather than throwing — mirrors Tiprow.
+    List<InternetAddress> addrs = const [];
+    try {
+      addrs = await InternetAddress.lookup(host, type: InternetAddressType.any)
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Ignore: fall through to the plain-connect attempt below.
+    }
+
+    // Try resolved addresses IPv4-first (most SSH servers are v4-only).
+    final ordered = <InternetAddress>[
+      ...addrs.where((a) => a.type == InternetAddressType.IPv4),
+      ...addrs.where((a) => a.type == InternetAddressType.IPv6),
+    ];
+
+    final stopwatch = Stopwatch()..start();
+    Object? lastError;
+    for (final addr in ordered) {
+      final remaining = total - stopwatch.elapsed;
+      if (remaining <= Duration.zero) break;
+      final attemptTimeout = remaining < perAttempt ? remaining : perAttempt;
+      try {
+        return await SSHSocket.connect(addr.address, port,
+            timeout: attemptTimeout);
+      } catch (e) {
+        lastError = e;
+        // Try next candidate.
+      }
+    }
+
+    // Last-resort fallback: let dartssh2 / the OS try the original hostname.
+    // This matches Tiprow's simple behaviour and rescues edge cases where
+    // our lookup returned bad addresses (e.g. NAT64, stale AAAA cache).
+    final remaining = total - stopwatch.elapsed;
+    if (remaining > Duration.zero) {
+      try {
+        return await SSHSocket.connect(host, port, timeout: remaining);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw SocketException(
+        'Cannot reach $host:$port${lastError != null ? " ($lastError)" : ""}');
   }
 
   /// 終端鍵盤事件處理器 - 攔截快捷鍵避免被終端處理
@@ -2176,6 +2422,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// Windows/Linux: Ctrl+Shift+C/V 複製貼上, Ctrl+C 傳送 SIGINT
   KeyEventResult _handleTerminalKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    // Fix for Bug A — when the AI dialog is visible, do not forward any
+    // key event to the xterm.dart TerminalView handler. Returning
+    // `skipRemainingHandlers` tells Flutter to stop propagation so the
+    // PTY never sees the char, while the outer FocusScope still delivers
+    // it to the dialog's TextField.
+    if (AiDialogController.isOpen) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
 
     final isAlt = HardwareKeyboard.instance.isAltPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
@@ -2269,6 +2524,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// Mac: 使用 Cmd 組合鍵 (標準 macOS 快捷鍵) 及 Option(Alt) 組合鍵
   bool _globalKeyHandler(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
+
+    // AI dialog focus trap — while the in-app AI dialog is visible it
+    // owns the keyboard. We MUST NOT run terminal shortcuts (they often
+    // mutate the active session, steal focus back, or send output to the
+    // PTY). Returning false hands the event to Flutter's normal focus
+    // traversal, which delivers it to the dialog's FocusScope.
+    // See docs/AI_DIALOG_SPEC_V2.md §1.
+    if (AiDialogController.isOpen) return false;
 
     final isAlt = HardwareKeyboard.instance.isAltPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
@@ -2869,13 +3132,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _initAI() async {
-    // Get auth token and pass it to AI service
-    final token = await _authService.getToken();
-    if (token != null) {
-      _aiService.setAuthToken(token);
-      _remoteService.setAuthToken(token);
-      SyncService().setAuthToken(token); // 確保 SyncService 也有 token
-    }
+    // 個人版：不需要 auth token
     await _aiService.initialize();
     // 獲取用戶可用的 AI 模型列表
     final models = await _aiService.getAvailableModels();
@@ -3002,132 +3259,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _loadSettingsFromBackend() async {
-    try {
-      final token = await _authService.getToken();
-      if (token == null) {
-        print('[Settings] No auth token, skipping backend load');
-        return;
-      }
-
-      print('[Settings] Loading settings from backend...');
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/sync/settings'),
-        headers: ApiConfig.authHeaders(token),
-      ).timeout(const Duration(seconds: 5));
-
-      print('[Settings] Backend load response: ${response.statusCode}');
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['settings'] != null) {
-          final settings = data['settings'];
-          final prefs = await SharedPreferences.getInstance();
-
-          setState(() {
-            // 基本設定
-            if (settings['theme'] != null) {
-              _currentTheme = settings['theme'];
-              prefs.setString('theme', _currentTheme);
-            }
-            if (settings['font_family'] != null) {
-              _currentFont = settings['font_family'];
-              prefs.setString('font', _currentFont);
-            }
-            if (settings['font_size'] != null) {
-              _fontSize = (settings['font_size'] as num).toDouble();
-              prefs.setDouble('font_size', _fontSize);
-            }
-            if (settings['copy_on_select'] != null) {
-              _copyOnSelect = settings['copy_on_select'] == true || settings['copy_on_select'] == 1;
-              prefs.setBool('copy_on_select', _copyOnSelect);
-            }
-            if (settings['language'] != null) {
-              final lang = settings['language'];
-              if (lang == 'zh') {
-                LocalizationService.setLanguage(AppLanguage.zh);
-              } else if (lang == 'ja') {
-                LocalizationService.setLanguage(AppLanguage.ja);
-              } else {
-                LocalizationService.setLanguage(AppLanguage.en);
-              }
-            }
-
-            // 視窗大小設定
-            if (settings['ai_panel_width'] != null) {
-              _aiPanelWidth = (settings['ai_panel_width'] as num).toDouble().clamp(_minAiPanelWidth, _maxAiPanelWidth);
-            }
-            if (settings['ai_panel_height'] != null) {
-              _aiPanelHeight = (settings['ai_panel_height'] as num).toDouble().clamp(_minAiPanelHeight, _maxAiPanelHeight);
-            }
-            if (settings['git_helper_width'] != null) {
-              _gitHelperWidth = (settings['git_helper_width'] as num).toDouble().clamp(_minGitHelperWidth, _maxGitHelperWidth);
-            }
-            if (settings['git_helper_height'] != null) {
-              _gitHelperHeight = (settings['git_helper_height'] as num).toDouble().clamp(_minGitHelperHeight, _maxGitHelperHeight);
-            }
-
-            // 自訂主題設定
-            if (settings['use_custom_theme'] != null) {
-              _useCustomTheme = settings['use_custom_theme'] == true || settings['use_custom_theme'] == 1;
-            }
-            if (settings['custom_background'] != null) {
-              _customBackground = Color(settings['custom_background'] as int);
-            }
-            if (settings['custom_foreground'] != null) {
-              _customForeground = Color(settings['custom_foreground'] as int);
-            }
-            if (settings['custom_sidebar'] != null) {
-              _customSidebar = Color(settings['custom_sidebar'] as int);
-            }
-            if (settings['custom_toolbar'] != null) {
-              _customToolbar = Color(settings['custom_toolbar'] as int);
-            }
-            if (settings['custom_menu_bar'] != null) {
-              _customMenuBar = Color(settings['custom_menu_bar'] as int);
-            }
-            if (settings['custom_dialog'] != null) {
-              _customDialog = Color(settings['custom_dialog'] as int);
-            }
-            if (settings['custom_input'] != null) {
-              _customInput = Color(settings['custom_input'] as int);
-            }
-            if (settings['custom_border'] != null) {
-              _customBorder = Color(settings['custom_border'] as int);
-            }
-            if (settings['custom_accent'] != null) {
-              _customAccent = Color(settings['custom_accent'] as int);
-            }
-            if (settings['custom_ai_panel'] != null) {
-              _customAIPanel = Color(settings['custom_ai_panel'] as int);
-            }
-
-            // 背景圖片設定
-            if (settings['custom_background_image'] != null) {
-              _customBackgroundImage = settings['custom_background_image'];
-            }
-            if (settings['custom_sidebar_image'] != null) {
-              _customSidebarImage = settings['custom_sidebar_image'];
-            }
-            if (settings['custom_toolbar_image'] != null) {
-              _customToolbarImage = settings['custom_toolbar_image'];
-            }
-            if (settings['custom_dialog_image'] != null) {
-              _customDialogImage = settings['custom_dialog_image'];
-            }
-            if (settings['custom_ai_panel_image'] != null) {
-              _customAIPanelImage = settings['custom_ai_panel_image'];
-            }
-            if (settings['custom_background_opacity'] != null) {
-              _customBackgroundOpacity = (settings['custom_background_opacity'] as num).toDouble();
-            }
-          });
-
-          print('[Settings] Loaded from backend: theme=$_currentTheme, aiPanelWidth=$_aiPanelWidth, gitHelperWidth=$_gitHelperWidth, useCustomTheme=$_useCustomTheme');
-        }
-      }
-    } catch (e) {
-      print('[Settings] Error loading from backend: $e');
-    }
+    // 個人版：不需要從後端載入設定
+    return;
   }
 
   /// 更新並持久化 Token 用量
@@ -3156,19 +3289,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _loadConnections() async {
-    final syncService = SyncService();
     final prefs = await SharedPreferences.getInstance();
 
-    debugPrint('[Load] ========== 開始載入連線 (用戶: ${widget.user.email}, ID: ${widget.user.id}) ==========');
-
-    // 確保 SyncService 有 auth token
-    final token = await _authService.getToken();
-    if (token != null) {
-      syncService.setAuthToken(token);
-      debugPrint('[Load] Auth token 已設定: ${token.substring(0, 20)}...');
-    } else {
-      debugPrint('[Load] 警告：無 auth token，將使用本地資料');
-    }
+    debugPrint('[Load] ========== 開始載入連線 (個人版) ==========');
 
     // 初始化加密服務
     final encryption = EncryptionService();
@@ -3177,175 +3300,48 @@ class _TerminalScreenState extends State<TerminalScreen> {
       debugPrint('[Load] 加密服務已初始化');
     }
 
-    // 重要：先清除本地數據，防止看到其他用戶的資料
-    await prefs.remove('connection_groups');
-    await prefs.remove('ssh_keys');
-    debugPrint('[Load] 已清除本地快取，準備從 server 載入');
-
     // 載入已刪除的連線記錄
     await _loadDeletedConnectionKeys();
 
-    // 嘗試從 server 載入連線
+    // 個人版：從本地載入連線
     try {
-      // 再次確認auth token已設定
-      final tokenCheck = await _authService.getToken();
-      if (tokenCheck != null) {
-        syncService.setAuthToken(tokenCheck);
-        debugPrint('[Load] 呼叫getConnections前再次設定auth token');
-      } else {
-        debugPrint('[Load] 警告：getConnections前token仍為null！');
-      }
-
-      // 先修復 SSH 金鑰 ID（將名稱轉換為 ID）
-      debugPrint('[Load] 正在修復 SSH 金鑰 ID...');
-      final fixResult = await syncService.fixSSHKeyIds();
-      if (fixResult != null && fixResult['fixed_count'] != null && fixResult['fixed_count'] > 0) {
-        debugPrint('[Load] 已修復 ${fixResult['fixed_count']} 個連線的 SSH 金鑰 ID');
-      }
-
-      debugPrint('[Load] 正在呼叫 syncService.getConnections()...');
-      final serverConnections = await syncService.getConnections();
-      debugPrint('[Load] Server 返回 ${serverConnections.length} 個連線');
-
-      // 如果沒有連線，自動執行診斷
-      if (serverConnections.isEmpty) {
-        debugPrint('[Load] 連線為空，執行診斷...');
-        final diagnose = await syncService.diagnoseConnections();
-        if (diagnose != null) {
-          final currentUser = diagnose['current_user'];
-          final allUsers = diagnose['all_users_with_connections'] as List? ?? [];
-          debugPrint('[Diagnose] 當前用戶: ID=${currentUser['id']}, Email=${currentUser['email']}, 連線數=${currentUser['connection_count']}');
-          debugPrint('[Diagnose] 所有有連線的用戶: $allUsers');
-
-          // 如果有其他用戶有連線，詢問是否遷移
-          if (allUsers.isNotEmpty && currentUser['connection_count'] == 0) {
-            final otherUserWithConns = allUsers.firstWhere(
-              (u) => u['user_id'] != currentUser['id'] && u['connection_count'] > 0,
-              orElse: () => null,
-            );
-            if (otherUserWithConns != null && mounted) {
-              debugPrint('[Diagnose] 發現 user_id=${otherUserWithConns['user_id']} 有 ${otherUserWithConns['connection_count']} 個連線，可能需要遷移');
-              // 顯示遷移對話框
-              _showMigrationDialog(otherUserWithConns['user_id'], otherUserWithConns['email'], otherUserWithConns['connection_count']);
-            }
-          }
-        }
-      }
-
-      // 顯示載入結果 Toast
-      if (mounted) {
-        _showOverlayToast('載入 ${serverConnections.length} 個連線', serverConnections.isNotEmpty ? Icons.check_circle : Icons.warning);
-      }
-
-      // 印出每個連線的詳細資訊
-      for (int i = 0; i < serverConnections.length; i++) {
-        final conn = serverConnections[i];
-        debugPrint('[Load] 連線[$i]: name=${conn['name']}, host=${conn['host']}, group=${conn['group_name']}, type=${conn['type']}, ssh_key_id=${conn['ssh_key_id']}');
-      }
-
-      if (serverConnections.isNotEmpty) {
-        // 將 server 資料轉換為本地格式
-        final groupMap = <String, List<Connection>>{};
-        final seen = <String>{};
-
-        for (final conn in serverConnections) {
-          final connName = conn['name'] ?? '';
-          if (seen.contains(connName)) continue;
-          seen.add(connName);
-
-          // 智能推斷連線類型
-          String connType = conn['type'] ?? 'SSH';
-          String groupName = conn['group_name'] ?? t('servers');
-
-          groupMap.putIfAbsent(groupName, () => []);
-          groupMap[groupName]!.add(Connection(
-            name: connName,
-            host: conn['host'] ?? '',
-            port: conn['port'] ?? 22,
-            username: conn['username'] ?? '',
-            password: conn['password'],
-            sshKeyId: conn['ssh_key_id']?.toString(),
-            type: connType,
-            serverId: conn['id'],
-          ));
-        }
-
-        // 從伺服器載入群組設定（圖示、顏色）
-        final serverGroups = await syncService.getGroups();
-        final groupSettings = <String, Map<String, dynamic>>{};
-        for (final g in serverGroups) {
-          groupSettings[g['name'] ?? ''] = g;
-        }
-        debugPrint('[Load] 從伺服器載入 ${serverGroups.length} 個群組設定');
-
-        // 創建群組
+      final groupsJson = prefs.getString('connection_groups');
+      if (groupsJson != null) {
+        final List<dynamic> groupsList = jsonDecode(groupsJson);
         final List<ConnectionGroup> groups = [];
-        for (final entry in groupMap.entries) {
-          IconData icon = Icons.dns;
-          Color color = const Color(0xFF2196F3);
-
-          // 優先使用伺服器的群組設定
-          if (groupSettings.containsKey(entry.key)) {
-            final settings = groupSettings[entry.key]!;
-            final iconCode = settings['icon_code'];
-            final colorValue = settings['color_value'];
-            if (iconCode != null) {
-              icon = IconData(iconCode is int ? iconCode : int.tryParse(iconCode.toString()) ?? 0xe1b1, fontFamily: 'MaterialIcons');
-            }
-            if (colorValue != null) {
-              color = Color(colorValue is int ? colorValue : int.tryParse(colorValue.toString()) ?? 0xFF2196F3);
-            }
-          } else {
-            // 備用：根據名稱推斷
-            final name = entry.key.toLowerCase();
-            if (name.contains('database') || name.contains('資料庫')) {
-              icon = Icons.storage;
-              color = const Color(0xFF9C27B0);
-            } else if (name.contains('cloud') || name.contains('雲端')) {
-              icon = Icons.cloud;
-              color = const Color(0xFF00BCD4);
-            } else if (name.contains('local') || name.contains('本機')) {
-              icon = Icons.computer;
-              color = const Color(0xFF4CAF50);
-            }
-          }
+        for (final g in groupsList) {
+          final connections = (g['connections'] as List? ?? []).map((c) => Connection(
+            name: c['name'] ?? '',
+            host: c['host'] ?? '',
+            port: c['port'] ?? 22,
+            username: c['username'] ?? '',
+            password: c['password'],
+            sshKeyId: c['sshKeyId']?.toString(),
+            type: c['type'] ?? 'SSH',
+            serverId: c['serverId'],
+          )).toList();
 
           groups.add(ConnectionGroup(
-            name: entry.key,
-            icon: icon,
-            color: color,
-            connections: entry.value,
+            name: g['name'] ?? '',
+            icon: IconData(g['iconCode'] ?? 0xe1b1, fontFamily: 'MaterialIcons'),
+            color: Color(g['colorValue'] ?? 0xFF2196F3),
+            connections: connections,
           ));
         }
 
-        debugPrint('[Load] 從連線創建了 ${groups.length} 個群組:');
-        for (final g in groups) {
-          debugPrint('[Load]   群組: ${g.name}, 連線數: ${g.connections.length}');
-        }
-
-        if (groups.isEmpty) {
-          debugPrint('[Load] 群組為空，使用預設群組');
-          await _setDefaultGroups();
-        } else {
-          debugPrint('[Load] 設定 ${groups.length} 個群組到 _connectionGroups');
+        if (groups.isNotEmpty) {
           setState(() {
             _connectionGroups = groups;
           });
+          debugPrint('[Load] 從本地載入 ${groups.length} 個群組');
+          return;
         }
-
-        // 保存到本地快取
-        await _saveConnectionsToLocal();
-        debugPrint('[Load] 從 server 載入完成，共 ${serverConnections.length} 個連線');
-        return;
-      } else {
-        debugPrint('[Load] serverConnections 為空，將使用預設群組');
       }
-    } catch (e, stackTrace) {
-      debugPrint('[Load] Server 載入失敗: $e');
-      debugPrint('[Load] Stack trace: $stackTrace');
+    } catch (e) {
+      debugPrint('[Load] 本地載入失敗: $e');
     }
 
-    // Server 載入失敗或無數據，使用預設群組
+    // 本地無數據，使用預設群組
     await _setDefaultGroups();
     debugPrint('[Load] 使用預設群組');
   }
@@ -3401,92 +3397,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
       ];
     });
 
-    // 同步預設群組到伺服器
-    final token = await _authService.getToken();
-    if (token != null) {
-      final syncService = SyncService();
-      syncService.setAuthToken(token);
-      final groupsData = _connectionGroups.map((g) => {
-        'name': g.name,
-        'icon_code': g.icon.codePoint,
-        'color_value': g.color.value,
-      }).toList();
-      await syncService.saveGroups(groupsData);
-      debugPrint('[Default] 預設群組已同步到伺服器: ${_connectionGroups.length} 個');
-    }
+    // 個人版：不需要同步到伺服器
   }
 
   Future<void> _saveConnections() async {
     print('[_saveConnections] Called with ${_connectionGroups.length} groups');
 
-    // 保存到本地
+    // 個人版：只保存到本地
     await _saveConnectionsToLocal();
-
-    // 確保 SyncService 有 auth token
-    final token = await _authService.getToken();
-    if (token == null) {
-      print('[_saveConnections] No auth token, skipping server sync');
-      return;
-    }
-
-    // 同步到 server
-    final syncService = SyncService();
-    syncService.setAuthToken(token);
-    bool needsLocalUpdate = false;
-
-    // 1. 同步群組到 server
-    final groupsData = _connectionGroups.map((g) => {
-      'name': g.name,
-      'icon_code': g.icon.codePoint,
-      'color_value': g.color?.value ?? 0xFF4CAF50,
-    }).toList();
-
-    print('[_saveConnections] Syncing ${groupsData.length} groups to server: ${_connectionGroups.map((g) => g.name).toList()}');
-    final groupSyncResult = await syncService.saveGroups(groupsData);
-    print('[_saveConnections] Group sync result: $groupSyncResult');
-
-    // 2. 同步連線到 server (新增與更新)
-    for (final group in _connectionGroups) {
-      for (int i = 0; i < group.connections.length; i++) {
-        final conn = group.connections[i];
-        // 同步所有連線（新增或更新）
-        final sshKeyIdInt = conn.sshKeyId != null && conn.sshKeyId!.isNotEmpty ? int.tryParse(conn.sshKeyId!) : null;
-        print('[SaveConn] Saving: ${conn.name}, sshKeyId=${conn.sshKeyId}, sshKeyIdInt=$sshKeyIdInt, serverId=${conn.serverId}');
-        final result = await syncService.saveConnection(
-          groupName: group.name,
-          name: conn.name,
-          host: conn.host,
-          port: conn.port,
-          username: conn.username,
-          password: conn.password,
-          authMethod: conn.sshKeyId != null && conn.sshKeyId!.isNotEmpty ? 'key' : 'password',
-          sshKeyId: sshKeyIdInt,
-          type: conn.type,
-          serverId: conn.serverId,  // 如果有 serverId 就更新，沒有就新增
-        );
-        print('[SaveConn] Result: $result');
-
-        // 更新本地的 serverId（如果是新增的連線）
-        if (result != null && result['id'] != null && conn.serverId == null) {
-          group.connections[i] = Connection(
-            name: conn.name,
-            host: conn.host,
-            port: conn.port,
-            username: conn.username,
-            password: conn.password,
-            sshKeyId: conn.sshKeyId,
-            type: conn.type,
-            serverId: result['id'],
-          );
-          needsLocalUpdate = true;
-        }
-      }
-    }
-
-    // 如果有更新 serverId，再次保存到本地
-    if (needsLocalUpdate) {
-      await _saveConnectionsToLocal();
-    }
   }
 
   Future<void> _checkTrialReminder() async {
@@ -3502,39 +3420,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  /// 檢查是否有新版本 (使用自己的後端 API)
+  /// 檢查是否有新版本 (個人版：不檢查更新)
   Future<void> _checkForUpdates() async {
-    try {
-      // 取得平台
-      String platform = 'windows';
-      if (Platform.isMacOS) platform = 'macos';
-      if (Platform.isLinux) platform = 'linux';
-
-      // 使用後端 API 檢查更新
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/update/check?version=$_currentVersion&platform=$platform'),
-        headers: {'Accept': 'application/json'},
-      ).timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-
-        if (data['success'] == true && data['has_update'] == true) {
-          setState(() {
-            _hasUpdate = true;
-            _latestVersion = data['latest_version'];
-            _updateUrl = data['download_url'];
-          });
-
-          // 如果是強制更新，顯示提醒
-          if (data['force_update'] == true) {
-            debugPrint('[Update] Force update required!');
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('[Update] Check failed: $e');
-    }
+    // 個人版：不使用後端 API 檢查更新
+    debugPrint('[Update] Personal edition - skipping update check');
   }
 
   /// 比較版本號
@@ -3583,7 +3472,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         tab.pty = Pty.start(
           shell,
           arguments: args,
-          environment: Platform.environment,
+          environment: _getGitEnvironment(),
           columns: tab.terminal.viewWidth,
           rows: tab.terminal.viewHeight,
         );
@@ -3602,8 +3491,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
           tab.pty?.resize(height, width);
         };
 
+        // 自動執行 SSH 指令（從連線小卡進來時）
+        if (widget.sshCommand != null) {
+          Future.delayed(const Duration(milliseconds: 1500), () {
+            if (tab.pty != null && mounted) {
+              debugPrint('[Terminal] Auto-executing SSH for tab: ${widget.sshCommand}');
+              tab.pty!.write(const Utf8Encoder().convert('${widget.sshCommand}\n'));
+            }
+          });
+        }
+
         tab.pty!.exitCode.then((code) {
           tab.pty = null;
+          // 故意停止（為了 SSH）— 不輸出訊息也不重啟
+          if (_intentionalShellStop || _isConnecting) {
+            _intentionalShellStop = false;
+            return;
+          }
           // 如果 tab 有 SSH 連線，不自動重啟 shell
           if (tab.isConnected || tab.sshSession != null) {
             return;
@@ -3613,7 +3517,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           tab.terminal.write('[自動重啟 Shell...]\r\n');
           Future.delayed(const Duration(milliseconds: 500), () {
             // 再次檢查，避免在延遲期間建立了 SSH 連線
-            if (!tab.isConnected && tab.sshSession == null) {
+            if (!tab.isConnected && tab.sshSession == null && !_isConnecting) {
               _startShellForTab(tab);
             }
           });
@@ -3660,6 +3564,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       tab.shellProcess!.exitCode.then((code) {
         tab.shellProcess = null;
+        if (_intentionalShellStop || _isConnecting) {
+          _intentionalShellStop = false;
+          return;
+        }
         // 如果 tab 有 SSH 連線，不自動重啟 shell
         if (tab.isConnected || tab.sshSession != null) {
           return;
@@ -3669,7 +3577,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         tab.terminal.write('[自動重啟 Shell...]\r\n');
         Future.delayed(const Duration(milliseconds: 500), () {
           // 再次檢查，避免在延遲期間建立了 SSH 連線
-          if (!tab.isConnected && tab.sshSession == null) {
+          if (!tab.isConnected && tab.sshSession == null && !_isConnecting) {
             _startShellForTab(tab);
           }
         });
@@ -3683,8 +3591,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     try {
       final shell = Platform.environment['SHELL'] ?? '/bin/bash';
 
-      // 設定正確的終端環境變數
-      final environment = Map<String, String>.from(Platform.environment);
+      // 設定正確的終端環境變數（含 Git credential helper）
+      final environment = _getGitEnvironment();
       environment['TERM'] = 'xterm-256color';
       environment['LANG'] = 'en_US.UTF-8';
       environment['LC_ALL'] = 'en_US.UTF-8';
@@ -3711,8 +3619,22 @@ class _TerminalScreenState extends State<TerminalScreen> {
         tab.pty?.resize(height, width);
       };
 
+      // 自動執行 SSH 指令（從連線小卡進來時）
+      if (widget.sshCommand != null) {
+        Future.delayed(const Duration(milliseconds: 1500), () {
+          if (tab.pty != null && mounted) {
+            debugPrint('[Terminal] Auto-executing SSH for tab (unix): ${widget.sshCommand}');
+            tab.pty!.write(const Utf8Encoder().convert('${widget.sshCommand}\n'));
+          }
+        });
+      }
+
       tab.pty!.exitCode.then((code) {
         tab.pty = null;
+        if (_intentionalShellStop || _isConnecting) {
+          _intentionalShellStop = false;
+          return;
+        }
         // 如果 tab 有 SSH 連線，不自動重啟 shell
         if (tab.isConnected || tab.sshSession != null) {
           return;
@@ -3722,7 +3644,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         tab.terminal.write('[自動重啟 Shell...]\r\n');
         Future.delayed(const Duration(milliseconds: 500), () {
           // 再次檢查，避免在延遲期間建立了 SSH 連線
-          if (!tab.isConnected && tab.sshSession == null) {
+          if (!tab.isConnected && tab.sshSession == null && !_isConnecting) {
             _startShellForTab(tab);
           }
         });
@@ -3743,7 +3665,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _pty = Pty.start(
           shell,
           arguments: args,
-          environment: Platform.environment,
+          environment: _getGitEnvironment(),
           columns: _terminal.viewWidth,
           rows: _terminal.viewHeight,
         );
@@ -3766,6 +3688,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _terminal.onResize = (width, height, pixelWidth, pixelHeight) {
           _pty?.resize(height, width);
         };
+
+        // 自動執行 SSH 指令（從連線小卡進來時）
+        if (widget.sshCommand != null) {
+          Future.delayed(const Duration(milliseconds: 1500), () {
+            if (_pty != null && mounted) {
+              debugPrint('[Terminal] Auto-executing SSH: ${widget.sshCommand}');
+              _pty!.write(const Utf8Encoder().convert('${widget.sshCommand}\n'));
+            }
+          });
+        }
 
         _pty!.exitCode.then((code) {
           // 如果是故意停止的（為了 SSH 連線），不顯示訊息也不重啟
@@ -3866,8 +3798,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     try {
       final shell = Platform.environment['SHELL'] ?? '/bin/bash';
 
-      // 設定正確的終端環境變數
-      final environment = Map<String, String>.from(Platform.environment);
+      // 設定正確的終端環境變數（含 Git credential helper）
+      final environment = _getGitEnvironment();
       environment['TERM'] = 'xterm-256color';
       environment['LANG'] = 'en_US.UTF-8';
       environment['LC_ALL'] = 'en_US.UTF-8';
@@ -3955,13 +3887,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _logout() async {
-    await _authService.logout();
     _pty?.kill();
     _shellProcess?.kill();
     if (mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (context) => const LoginScreen()),
-      );
+      // 個人版沒有登出，直接關閉應用
+      exit(0);
     }
   }
 
@@ -3977,8 +3907,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _winImeFocusNode.dispose();
     _pty?.kill();
     _shellProcess?.kill();
+    // 關閉所有分頁的 SSH session / client 與 PTY
+    // （切換機器會以 ValueKey 式 GlobalKey 重建 TerminalScreen，
+    //  進入這裡等於上一個 session 的 teardown，不關會洩漏 socket）
+    for (final tab in _terminalTabs) {
+      try { tab.sshSession?.close(); } catch (_) {}
+      try { tab.sshClient?.close(); } catch (_) {}
+      try { tab.pty?.kill(); } catch (_) {}
+      try { tab.shellProcess?.kill(); } catch (_) {}
+      tab.sshSession = null;
+      tab.sshClient = null;
+      tab.pty = null;
+      tab.shellProcess = null;
+    }
     // 釋放 WebView
     _webviewController?.dispose();
+    // 清理臨時 Git credential 文件
+    _cleanupGitCredentialFile();
     super.dispose();
   }
 
@@ -3995,15 +3940,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
         children: [
           Column(
             children: [
-              // Menu Bar
-              _buildMenuBar(),
+              // Menu Bar (嵌入模式隱藏)
+              if (!widget.embeddedMode) _buildMenuBar(),
 
-              // Toolbar
-              _buildToolbar(),
+              // Toolbar (嵌入模式隱藏)
+              if (!widget.embeddedMode) _buildToolbar(),
 
               // Main Content with AI Panel at top level
               Expanded(
-                child: _buildMainContentWithAI(),
+                child: widget.embeddedMode
+                    ? _buildMainContentWithAI(hideSidebar: true)
+                    : _buildMainContentWithAI(),
               ),
             ],
           ),
@@ -4179,7 +4126,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (isCtrl && key == LogicalKeyboardKey.keyC) {
       final selection = _terminalController.selection;
       if (selection != null) {
-        final selectedText = _terminal.buffer.getText(selection);
+        final selectedText = _getSelectedText(selection);
         if (selectedText.isNotEmpty) {
           Clipboard.setData(ClipboardData(text: selectedText));
           _showCopyNotification();
@@ -4908,18 +4855,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               await _saveDeletedConnectionKeys();
               debugPrint('[Delete] 已記錄刪除: $connKey, 目前已刪除列表: $_deletedConnectionKeys');
 
-              // 從伺服器刪除
-              debugPrint('[Delete] 刪除連線: ${conn.name}, serverId: ${conn.serverId}');
-              if (conn.serverId != null) {
-                final syncService = SyncService();
-                final success = await syncService.deleteConnection(conn.serverId!);
-                debugPrint('[Delete] 伺服器刪除結果: $success');
-                if (!success) {
-                  debugPrint('[Delete] 伺服器刪除失敗，但本地已標記為刪除');
-                }
-              } else {
-                debugPrint('[Delete] 警告: serverId 是 null，無法從伺服器刪除');
-              }
+              // 個人版：不需要從伺服器刪除
               setState(() {
                 group.connections.remove(conn);
               });
@@ -4982,7 +4918,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     Future.delayed(const Duration(milliseconds: 50), () {
       final selection = _terminalController.selection;
       if (selection != null) {
-        final selectedText = _terminal.buffer.getText(selection);
+        final selectedText = _getSelectedText(selection);
         if (selectedText.isNotEmpty) {
           Clipboard.setData(ClipboardData(text: selectedText));
           _showCopyNotification();
@@ -5334,8 +5270,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
           mainView,
           // 浮動 AI 視窗
           Positioned(
-            right: 20,
-            bottom: 20,
+            left: _floatingWindowX,
+            top: _floatingWindowY,
             width: _aiPanelWidth,
             height: _aiPanelHeight + 100,
             child: Container(
@@ -5356,16 +5292,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 child: Column(
                   children: [
                     // 標題列 (可拖動調整位置)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: customAIPanelImage != null ? themeAIPanel.withOpacity(0.7) : themeAIPanel,
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(12),
-                          topRight: Radius.circular(12),
+                    GestureDetector(
+                      onPanUpdate: (details) {
+                        setState(() {
+                          _floatingWindowX += details.delta.dx;
+                          _floatingWindowY += details.delta.dy;
+                          _floatingWindowX = _floatingWindowX.clamp(0, MediaQuery.of(context).size.width - _aiPanelWidth);
+                          _floatingWindowY = _floatingWindowY.clamp(0, MediaQuery.of(context).size.height - 200);
+                        });
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: customAIPanelImage != null ? themeAIPanel.withOpacity(0.7) : themeAIPanel,
+                          borderRadius: const BorderRadius.only(
+                            topLeft: Radius.circular(12),
+                            topRight: Radius.circular(12),
+                          ),
                         ),
-                      ),
-                      child: Row(
+                        child: Row(
                         children: [
                           Icon(Icons.smart_toy, size: 16, color: Colors.blue.shade400),
                           const SizedBox(width: 8),
@@ -5422,6 +5367,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         ],
                       ),
                     ),
+                    ),
                     Expanded(child: _buildTabAIView()),
                   ],
                 ),
@@ -5456,7 +5402,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
           child: _buildTabAIView(),
         ),
       );
-      final divider = const SizedBox(height: 4);
+      final divider = Container(
+        height: 2,
+        margin: const EdgeInsets.symmetric(vertical: 2),
+        color: themeBorder,
+      );
 
       return Column(
         children: _aiPanelPosition == 'top'
@@ -5475,7 +5425,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
           child: _buildTabAIView(),
         ),
       );
-      final divider = const SizedBox(width: 4);
+      final divider = Container(
+        width: 2,
+        margin: const EdgeInsets.symmetric(horizontal: 2),
+        color: themeBorder,
+      );
 
       return Row(
         children: _aiPanelPosition == 'left'
@@ -6275,12 +6229,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _aiService.cancelRequest();
 
     setState(() {
+      // 同時重置全局和 tab 級別的狀態
+      _aiProcessing = false;
       currentTab.aiProcessing = false;
       currentTab.currentAgentStep = '已停止';
       currentTab.pendingCommand = null;
       currentTab.currentAgentTask = null;
+      _currentAgentTask = null;
       // 清除 agent 歷史以防止卡住
       currentTab.agentHistory.clear();
+      _agentHistory.clear();
       // 加入停止訊息到對話框
       currentTab.aiMessages.add(AIMessage(
         isUser: false,
@@ -6344,8 +6302,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
     // 記錄用戶請求
     await _saveAILog(type: 'request', content: text);
 
-    // 執行 Agent 循環
-    await _runAgentLoopTerminal(tab, text);
+    // 執行 Agent 循環 (包裹在 try-catch 中確保狀態正確重置)
+    try {
+      await _runAgentLoopTerminal(tab, text);
+    } catch (e, stackTrace) {
+      debugPrint('[AI Error] _runAgentLoopTerminal failed: $e');
+      debugPrint('[AI Error] Stack trace: $stackTrace');
+      // 確保在異常時重置處理狀態
+      if (mounted) {
+        setState(() {
+          tab.aiProcessing = false;
+          tab.currentAgentStep = '發生錯誤: $e';
+          tab.pendingCommand = null;
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: '⚠ 處理過程發生錯誤，已自動停止',
+            agentTool: 'error',
+          ));
+        });
+        _scrollAIToBottom(tab);
+      }
+    }
   }
 
   // Agent 循環 - 直接輸出到終端
@@ -6359,6 +6336,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     debugPrint('[AI Agent] Settings: maxSteps=$maxSteps, maxConsecutiveThink=$maxConsecutiveThink, persistentMode=$persistentMode');
 
+    try {
     while (stepCount < maxSteps && tab.aiProcessing) {
       stepCount++;
 
@@ -6633,6 +6611,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
       tab.aiProcessing = false;
       tab.currentAgentStep = '';
     });
+    } catch (e, stackTrace) {
+      debugPrint('[AI Agent] Error in agent loop: $e');
+      debugPrint('[AI Agent] Stack trace: $stackTrace');
+      // 確保在任何異常情況下都重置處理狀態
+      if (mounted) {
+        setState(() {
+          tab.aiProcessing = false;
+          tab.currentAgentStep = '發生錯誤';
+          tab.pendingCommand = null;
+          tab.currentAgentTask = null;
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: '⚠ Agent 處理過程發生錯誤: $e',
+            agentTool: 'error',
+          ));
+        });
+        _scrollAIToBottom(tab);
+      }
+    }
   }
 
   // 確認執行待確認的 Agent 指令
@@ -6666,48 +6663,67 @@ class _TerminalScreenState extends State<TerminalScreen> {
     });
     _scrollAIToBottom(tab);
 
-    // 執行指令
-    String output = await _executeAndCaptureOutput(tab, command);
+    try {
+      // 執行指令
+      String output = await _executeAndCaptureOutput(tab, command);
 
-    // 更新最後一條訊息顯示執行結果
-    setState(() {
-      if (tab.aiMessages.isNotEmpty) {
-        final lastMsg = tab.aiMessages.last;
-        if (lastMsg.command == command && lastMsg.isExecuting) {
-          tab.aiMessages[tab.aiMessages.length - 1] = lastMsg.copyWith(
-            isExecuting: false,
-            commandOutput: output.length > 500 ? '${output.substring(0, 500)}...' : output,
-          );
+      // 更新最後一條訊息顯示執行結果
+      setState(() {
+        if (tab.aiMessages.isNotEmpty) {
+          final lastMsg = tab.aiMessages.last;
+          if (lastMsg.command == command && lastMsg.isExecuting) {
+            tab.aiMessages[tab.aiMessages.length - 1] = lastMsg.copyWith(
+              isExecuting: false,
+              commandOutput: output.length > 500 ? '${output.substring(0, 500)}...' : output,
+            );
+          }
         }
+      });
+      _scrollAIToBottom(tab);
+
+      // 記錄到 tab 的 agent history
+      tab.agentHistory.add({
+        'type': 'command',
+        'command': command,
+      });
+      tab.agentHistory.add({
+        'type': 'result',
+        'output': output,
+      });
+
+      // 也記錄到全域 _agentHistory
+      _agentHistory.add({
+        'type': 'command',
+        'command': command,
+      });
+      _agentHistory.add({
+        'type': 'result',
+        'output': output,
+      });
+
+      // 短暫延遲讓 UI 更新
+      await Future.delayed(const Duration(milliseconds: 300));
+
+      // 繼續 Agent 循環
+      await _runAgentLoopTerminal(tab, task);
+    } catch (e, stackTrace) {
+      debugPrint('[AI Agent] Error in confirmAgentCommand: $e');
+      debugPrint('[AI Agent] Stack trace: $stackTrace');
+      if (mounted) {
+        setState(() {
+          tab.aiProcessing = false;
+          _aiProcessing = false;
+          tab.currentAgentStep = '發生錯誤';
+          tab.pendingCommand = null;
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: '⚠ 執行過程發生錯誤: $e',
+            agentTool: 'error',
+          ));
+        });
+        _scrollAIToBottom(tab);
       }
-    });
-    _scrollAIToBottom(tab);
-
-    // 記錄到 tab 的 agent history
-    tab.agentHistory.add({
-      'type': 'command',
-      'command': command,
-    });
-    tab.agentHistory.add({
-      'type': 'result',
-      'output': output,
-    });
-
-    // 也記錄到全域 _agentHistory
-    _agentHistory.add({
-      'type': 'command',
-      'command': command,
-    });
-    _agentHistory.add({
-      'type': 'result',
-      'output': output,
-    });
-
-    // 短暫延遲讓 UI 更新
-    await Future.delayed(const Duration(milliseconds: 300));
-
-    // 繼續 Agent 循環
-    await _runAgentLoopTerminal(tab, task);
+    }
   }
 
   // 取消待確認的 Agent 指令 (approval 模式用)
@@ -6867,28 +6883,43 @@ class _TerminalScreenState extends State<TerminalScreen> {
         ? themeMenuBar.withOpacity(0.9)
         : themeMenuBar;
     return Container(
-      height: 32,
+      height: 36,
       decoration: BoxDecoration(
         color: menuBarColor,
-        border: isHighlighted ? Border.all(color: Colors.white, width: 3) : null,
+        border: isHighlighted
+            ? Border.all(color: Colors.white, width: 3)
+            : const Border(bottom: BorderSide(color: Color(0xFF3A3A4A), width: 0.5)),
       ),
       child: Row(
         children: [
-          // Toggle Sidebar
-          IconButton(
-            icon: Icon(
-              _sidebarExpanded ? Icons.menu_open : Icons.menu,
-              size: 18,
+          const SizedBox(width: 4),
+          // Toggle Sidebar (Fluent style)
+          Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+            child: InkWell(
+              onTap: () => setState(() => _sidebarExpanded = !_sidebarExpanded),
+              borderRadius: BorderRadius.circular(6),
+              hoverColor: Colors.white.withOpacity(0.06),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  _sidebarExpanded ? Icons.menu_open_rounded : Icons.menu_rounded,
+                  size: 18,
+                  color: Colors.grey.shade400,
+                ),
+              ),
             ),
-            color: Colors.grey.shade400,
-            onPressed: () => setState(() => _sidebarExpanded = !_sidebarExpanded),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 32),
           ),
+          const SizedBox(width: 4),
 
           // Logo
-          Icon(Icons.terminal, color: Colors.white, size: 18),
-          const SizedBox(width: 8),
+          Icon(Icons.terminal_rounded, color: Colors.blue.shade400, size: 16),
+          const SizedBox(width: 6),
+          Text('Tiprow', style: GoogleFonts.firaCode(
+            color: Colors.grey.shade300, fontSize: 11, fontWeight: FontWeight.bold,
+          )),
+          const SizedBox(width: 12),
 
           // File Menu (檔案)
           _buildMenuButton(t('file'), [
@@ -8244,66 +8275,55 @@ class _TerminalScreenState extends State<TerminalScreen> {
       onSecondaryTapDown: (details) {
         _showTabContextMenu(context, details.globalPosition, tab, index);
       },
-      child: Container(
-        padding: const EdgeInsets.only(left: 12, right: 4, top: 6, bottom: 6),
-        decoration: BoxDecoration(
-          color: isActive ? themeCardBackground : Colors.transparent,
-          border: Border(
-            bottom: BorderSide(
-              color: isActive ? tab.tabColor : Colors.transparent,
-              width: 2,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            padding: const EdgeInsets.only(left: 10, right: 4, top: 4, bottom: 4),
+            decoration: BoxDecoration(
+              color: isActive ? Colors.white.withOpacity(0.08) : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
             ),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Tab color indicator
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                color: tab.tabColor,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 6),
-            // 圖示：AI 模式 / 連線 / 終端
-            Icon(
-              tab.showAIMode
-                  ? Icons.auto_awesome
-                  : (tab.isConnected ? Icons.cloud_done : Icons.terminal),
-              size: 14,
-              color: tab.showAIMode
-                  ? Colors.purple.shade400
-                  : (isActive ? tab.tabColor : themeTextSecondary),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              tab.showAIMode ? 'AI' : (tab.connectedHost ?? tab.name),
-              style: TextStyle(
-                color: tab.showAIMode
-                    ? Colors.purple.shade300
-                    : (isActive ? themeTextPrimary : themeTextSecondary),
-                fontSize: 12,
-              ),
-            ),
-            const SizedBox(width: 8),
-            // Close button (只有當分頁數 > 1 時顯示)
-            if (_terminalTabs.length > 1)
-              InkWell(
-                onTap: () => _closeTerminalTab(index),
-                borderRadius: BorderRadius.circular(4),
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Icon(
-                    Icons.close,
-                    size: 14,
-                    color: isActive ? themeTextSecondary : themeTextMuted,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 圖示
+                Icon(
+                  tab.showAIMode
+                      ? Icons.auto_awesome_rounded
+                      : (tab.isConnected ? Icons.cloud_done_rounded : Icons.terminal_rounded),
+                  size: 14,
+                  color: tab.showAIMode
+                      ? Colors.purple.shade400
+                      : (isActive ? tab.tabColor : themeTextSecondary),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  tab.showAIMode ? 'AI' : (tab.connectedHost ?? tab.name),
+                  style: TextStyle(
+                    color: isActive ? themeTextPrimary : themeTextSecondary,
+                    fontSize: 12,
+                    fontWeight: isActive ? FontWeight.w500 : FontWeight.normal,
                   ),
                 ),
-              ),
-          ],
+                const SizedBox(width: 6),
+                // Close button
+                if (_terminalTabs.length > 1)
+                  InkWell(
+                    onTap: () => _closeTerminalTab(index),
+                    borderRadius: BorderRadius.circular(6),
+                    hoverColor: Colors.white.withOpacity(0.1),
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: Icon(Icons.close_rounded, size: 13,
+                        color: isActive ? themeTextSecondary : themeTextMuted),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -8505,16 +8525,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
   double _floatingWindowY = 20;
 
   // 主內容區域 (AI 面板在最高層級，但側邊欄永遠在最左)
-  Widget _buildMainContentWithAI() {
+  Widget _buildMainContentWithAI({bool hideSidebar = false}) {
     final showAI = _terminalTabs.isNotEmpty && _terminalTabs[_activeTerminalTabIndex].showAIMode;
 
     // Terminal 內容區 (分頁 + 終端) - 不使用 Expanded 包裝，因為可能會放入 Stack
     Widget terminalView = Column(
       children: [
-        // Tab Bar (有背景圖時變透明)
+        // Tab Bar (Fluent 風格)
         Container(
-          height: 36,
-          color: customBackgroundImage != null ? themeBackground.withOpacity(0.7) : themeBackground,
+          height: 38,
+          decoration: BoxDecoration(
+            color: customBackgroundImage != null ? themeBackground.withOpacity(0.7) : themeBackground,
+            border: Border(bottom: BorderSide(color: themeBorder.withOpacity(0.3), width: 0.5)),
+          ),
           child: Row(
             children: [
               Expanded(
@@ -8522,16 +8545,23 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      const SizedBox(width: 4),
                       for (int index = 0; index < _terminalTabs.length; index++)
                         _buildTerminalTabItem(_terminalTabs[index], index, index == _activeTerminalTabIndex && _currentTabIndex == 0),
-                      Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 4),
-                        child: InkWell(
-                          onTap: _addTab,
-                          borderRadius: BorderRadius.circular(4),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                            child: Icon(Icons.add, size: 16, color: themeTextSecondary),
+                      // 新增分頁按鈕 (Fluent 風格)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: Material(
+                          color: Colors.transparent,
+                          borderRadius: BorderRadius.circular(6),
+                          child: InkWell(
+                            onTap: _addTab,
+                            borderRadius: BorderRadius.circular(6),
+                            hoverColor: Colors.white.withOpacity(0.06),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              child: Icon(Icons.add_rounded, size: 16, color: themeTextSecondary),
+                            ),
                           ),
                         ),
                       ),
@@ -8739,7 +8769,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
       mainContent = Column(children: [terminalContent, hDivider, aiPanel]);
     }
 
-    // 最終佈局：側邊欄永遠在最左 + 主內容區
+    // 最終佈局：側邊欄 + 主內容區（嵌入模式隱藏側邊欄）
+    if (hideSidebar) {
+      return mainContent;
+    }
     return Row(
       children: [
         _buildSidebar(),
@@ -10502,7 +10535,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           // 對話區域 - CLI 風格
           Expanded(
             child: currentTab.aiMessages.isEmpty
-                ? Container(
+                ? SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -11090,24 +11123,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
                           const SizedBox(width: 10),
                           Container(
                             decoration: BoxDecoration(
-                              gradient: LinearGradient(
+                              color: currentTab.aiProcessing ? Colors.red.shade700 : null,
+                              gradient: currentTab.aiProcessing ? null : LinearGradient(
                                 colors: [themeAccent, themePrimary],
                               ),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: IconButton(
-                              icon: _aiProcessing
-                                  ? const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
+                              icon: currentTab.aiProcessing
+                                  ? const Icon(Icons.stop_rounded, size: 20)
                                   : const Icon(Icons.send_rounded, size: 20),
                               color: Colors.white,
-                              onPressed: _aiProcessing ? null : () => _sendTabAIMessage(currentTab),
+                              tooltip: currentTab.aiProcessing ? '停止' : '發送',
+                              onPressed: currentTab.aiProcessing
+                                  ? _stopAIProcessing
+                                  : () => _sendTabAIMessage(currentTab),
                               padding: const EdgeInsets.all(10),
                               constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                             ),
@@ -11483,17 +11513,42 @@ class _TerminalScreenState extends State<TerminalScreen> {
     setState(() {
       tab.aiMessages.add(AIMessage(isUser: true, content: text));
       _aiProcessing = true;
+      tab.aiProcessing = true;  // 同時設定 tab 級別的狀態
       _agentHistory = [];
+      tab.agentHistory = [];    // 同時清空 tab 級別的歷史
       _currentAgentTask = text;
+      tab.currentAgentTask = text;
+      tab.currentAgentStep = '處理中...';
     });
     tab.aiInputController.clear();
     _scrollAIToBottom(tab);
 
+    // 重置取消標誌
+    _aiService.resetCancel();
+
     // 記錄用戶請求到模型日誌
     await _saveAILog(type: 'request', content: text);
 
-    // 開始 Agent 循環
-    await _runAgentLoop(tab, text);
+    // 開始 Agent 循環 (包裹在 try-catch 中確保狀態正確重置)
+    try {
+      await _runAgentLoopTerminal(tab, text);  // 使用 _runAgentLoopTerminal 而非 _runAgentLoop
+    } catch (e, stackTrace) {
+      debugPrint('[Agent] Error in agent loop: $e');
+      debugPrint('[Agent] Stack trace: $stackTrace');
+      if (mounted) {
+        setState(() {
+          _aiProcessing = false;
+          tab.aiProcessing = false;
+          _currentAgentTask = null;
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: '⚠ 處理過程發生錯誤，已自動停止',
+            agentTool: 'error',
+          ));
+        });
+        _scrollAIToBottom(tab);
+      }
+    }
   }
 
   // Agent 循環執行
@@ -11512,11 +11567,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
           : terminalContent;
 
       print('[Agent] Step $stepCount - Calling agent...');
-      final result = await _aiService.runAgent(
-        task: task,
-        history: _agentHistory,
-        context: context,
-      );
+
+      late final AgentResponse result;
+      try {
+        result = await _aiService.runAgent(
+          task: task,
+          history: _agentHistory,
+          context: context,
+        );
+      } catch (e) {
+        print('[Agent] Error calling agent: $e');
+        setState(() {
+          _aiProcessing = false;
+          tab.aiMessages.add(AIMessage(
+            isUser: false,
+            content: '發生錯誤: $e',
+            agentTool: 'error',
+          ));
+        });
+        _scrollAIToBottom(tab);
+        return;
+      }
 
       // 檢查用戶是否已按下停止
       if (!_aiProcessing) {
@@ -12176,28 +12247,46 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
 
     // 根據平台和指令類型調整等待時間
-    int baseWaitTime = Platform.isWindows ? 1500 : 800;  // Windows 需要更長時間
+    // 增加基礎等待時間以確保系統有足夠時間回應
+    int baseWaitTime = Platform.isWindows ? 2000 : 1200;  // Windows 需要更長時間
 
     // 根據指令類型調整
     if (command.contains('grep') || command.contains('find') || command.contains('cat') ||
         command.contains('Get-') || command.contains('Select-')) {
-      baseWaitTime += 500;
+      baseWaitTime += 800;
     } else if (command.contains('pip') || command.contains('npm') || command.contains('apt') ||
-               command.contains('choco') || command.contains('winget')) {
-      baseWaitTime = 5000;
+               command.contains('choco') || command.contains('winget') || command.contains('git')) {
+      baseWaitTime = 8000;  // 安裝類指令需要更長時間
     } else if (command.contains('systemctl') || command.contains('service') ||
                command.contains('Start-') || command.contains('Stop-')) {
-      baseWaitTime = 2500;
+      baseWaitTime = 3500;
+    } else if (command.contains('docker') || command.contains('kubectl')) {
+      baseWaitTime = 5000;  // 容器類指令
     }
 
     // 智能等待：檢測輸出是否穩定
+    // 將基礎等待拆分成小段，以便可以隨時被停止
     String lastOutput = '';
     int stableCount = 0;
-    const maxWaitLoops = 20;  // 最多等待 20 * 200ms = 4 秒
+    const maxWaitLoops = 30;  // 最多等待 30 * 300ms = 9 秒
 
-    await Future.delayed(Duration(milliseconds: baseWaitTime));
+    // 基礎等待（拆分為 200ms 小段，以便用戶可以隨時停止）
+    final baseWaitSteps = (baseWaitTime / 200).ceil();
+    for (int i = 0; i < baseWaitSteps; i++) {
+      if (!tab.aiProcessing || _aiService.isCancelled) {
+        debugPrint('[AI Execute] 用戶已停止，中斷等待');
+        return '(已停止)';
+      }
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
 
     for (int i = 0; i < maxWaitLoops; i++) {
+      // 每次迴圈都檢查是否已被停止
+      if (!tab.aiProcessing || _aiService.isCancelled) {
+        debugPrint('[AI Execute] 用戶已停止，中斷等待');
+        return '(已停止)';
+      }
+
       final currentContent = tab.terminal.buffer.getText();
       final currentOutput = currentContent.length > beforeLength
           ? currentContent.substring(beforeLength)
@@ -12205,8 +12294,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       if (currentOutput == lastOutput && currentOutput.isNotEmpty) {
         stableCount++;
-        if (stableCount >= 2) {
-          // 輸出穩定了，可以繼續
+        if (stableCount >= 3) {
+          // 輸出穩定了 (連續3次相同)，可以繼續
+          debugPrint('[AI Execute] 輸出穩定，繼續執行');
           break;
         }
       } else {
@@ -12214,7 +12304,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         lastOutput = currentOutput;
       }
 
-      await Future.delayed(const Duration(milliseconds: 200));
+      await Future.delayed(const Duration(milliseconds: 300));
     }
 
     // 捕獲最終輸出
@@ -12303,7 +12393,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 如果有選取文字，則複製；否則發送 SIGINT
         final selection = _terminalController.selection;
         if (selection != null) {
-          final selectedText = _terminal.buffer.getText(selection);
+          final selectedText = _getSelectedText(selection);
           if (selectedText.isNotEmpty) {
             Clipboard.setData(ClipboardData(text: selectedText));
             _showCopyNotification();
@@ -12475,7 +12565,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (event.isControlPressed && key == LogicalKeyboardKey.keyC) {
       final selection = _terminalController.selection;
       if (selection != null) {
-        final selectedText = _terminal.buffer.getText(selection);
+        final selectedText = _getSelectedText(selection);
         if (selectedText.isNotEmpty) {
           Clipboard.setData(ClipboardData(text: selectedText));
           _showCopyNotification();
@@ -13091,70 +13181,95 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
 
     if (!_sidebarExpanded) {
+      // Fluent UI 風格：收合的圖示導航列
       return Container(
         width: 48,
         decoration: sidebarDecoration(),
         child: Column(
           children: [
-            const SizedBox(height: 8),
-            IconButton(
-              icon: const Icon(Icons.add, size: 20),
-              color: Colors.blue.shade400,
-              onPressed: _addConnection,
-              tooltip: t('add_connection'),
+            const SizedBox(height: 12),
+            // 新增連線按鈕
+            _buildFluentNavIcon(Icons.add_rounded, t('add_connection'), false, _addConnection, accentColor: Colors.blue.shade400),
+            const SizedBox(height: 4),
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              height: 1,
+              color: Colors.grey.shade800.withOpacity(0.5),
             ),
-            const Divider(color: Colors.grey, height: 24),
+            const SizedBox(height: 4),
+            // 類別圖示
             ...['servers', 'databases', 'cloud', 'local'].map((cat) {
-              return IconButton(
-                icon: Icon(_getCategoryIcon(cat), size: 20),
-                color: _selectedCategory == cat
-                    ? Colors.blue.shade400
-                    : Colors.grey.shade500,
-                onPressed: () => setState(() => _selectedCategory = cat),
-                tooltip: t(cat),
+              return _buildFluentNavIcon(
+                _getCategoryIcon(cat), t(cat),
+                _selectedCategory == cat,
+                () => setState(() => _selectedCategory = cat),
               );
             }),
+            const Spacer(),
+            // 設定按鈕
+            _buildFluentNavIcon(Icons.settings_outlined, t('settings'), false, () {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsScreen(user: widget.user)));
+            }),
+            const SizedBox(height: 8),
           ],
         ),
       );
     }
 
+    // Fluent UI 風格：展開的導航面板
     return Container(
-      width: 180,
+      width: 200,
       decoration: sidebarDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Header
-          Container(
-            padding: const EdgeInsets.all(12),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
             child: Row(
               children: [
-                Icon(
-                  Icons.dns,
-                  size: 16,
-                  color: Colors.blue.shade400,
-                ),
-                const SizedBox(width: 8),
                 Text(
                   t('connections'),
                   style: GoogleFonts.notoSansTc(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
+                    color: Colors.grey.shade300,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                    letterSpacing: 0.5,
                   ),
                 ),
                 const Spacer(),
-                IconButton(
-                  icon: Icon(Icons.add, size: 18),
-                  color: Colors.blue.shade400,
-                  onPressed: _addConnection,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  tooltip: t('add_connection'),
+                Material(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                  child: InkWell(
+                    onTap: _addConnection,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.add_rounded, size: 18, color: Colors.grey.shade400),
+                    ),
+                  ),
                 ),
               ],
             ),
+          ),
+
+          // 類別選擇 (Fluent Pill Style)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            child: Column(
+              children: ['servers', 'databases', 'cloud', 'local'].map((cat) {
+                return _buildFluentNavItem(_getCategoryIcon(cat), t(cat), _selectedCategory == cat, () {
+                  setState(() => _selectedCategory = cat);
+                });
+              }).toList(),
+            ),
+          ),
+
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            height: 1,
+            color: Colors.grey.shade800.withOpacity(0.5),
           ),
 
           // 連線列表
@@ -13167,6 +13282,121 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
           ),
 
+          // 底部設定
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: _buildFluentNavItem(Icons.settings_outlined, t('settings'), false, () {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsScreen(user: widget.user)));
+            }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Fluent UI 風格的收合導航圖示
+  Widget _buildFluentNavIcon(IconData icon, String tooltip, bool isSelected, VoidCallback onTap, {Color? accentColor}) {
+    return Tooltip(
+      message: tooltip,
+      preferBelow: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+        child: Stack(
+          children: [
+            // 選取指示器（左側圓角藥丸）
+            if (isSelected)
+              Positioned(
+                left: 0,
+                top: 8,
+                bottom: 8,
+                child: Container(
+                  width: 3,
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade400,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(8),
+                hoverColor: Colors.white.withOpacity(0.06),
+                splashColor: Colors.white.withOpacity(0.08),
+                child: Container(
+                  width: 40,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: isSelected ? Colors.white.withOpacity(0.08) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 20,
+                    color: accentColor ?? (isSelected ? Colors.blue.shade400 : Colors.grey.shade500),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Fluent UI 風格的展開導航項目
+  Widget _buildFluentNavItem(IconData icon, String label, bool isSelected, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1),
+      child: Stack(
+        children: [
+          if (isSelected)
+            Positioned(
+              left: 0,
+              top: 6,
+              bottom: 6,
+              child: Container(
+                width: 3,
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade400,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+          Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(8),
+              hoverColor: Colors.white.withOpacity(0.06),
+              splashColor: Colors.white.withOpacity(0.08),
+              child: Container(
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: isSelected ? Colors.white.withOpacity(0.08) : Colors.transparent,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 18, color: isSelected ? Colors.blue.shade400 : Colors.grey.shade500),
+                    const SizedBox(width: 12),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: isSelected ? Colors.white : Colors.grey.shade400,
+                        fontSize: 13,
+                        fontWeight: isSelected ? FontWeight.w500 : FontWeight.normal,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -14059,29 +14289,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   useWebAccount: useWebAccount,
                 );
 
-                // 如果需要儲存連線
+                // 個人版：不需要同步到伺服器
                 if (saveConnection && !isEdit) {
-                  // 檢查是否已登入
-                  final token = await _authService.getToken();
-                  print('[Remote] Saving connection, token exists: ${token != null}');
-                  if (token == null) {
-                    _showOverlayToast('請先登入以儲存連線', Icons.warning);
-                  } else {
-                    // 確保 remote service 有最新的 token
-                    _remoteService.setAuthToken(token);
-
-                    print('[Remote] Creating connection: ${newConn.name}');
-                    final created = await _remoteService.createConnection(newConn);
-                    print('[Remote] Create result: ${created != null ? 'success' : 'failed'}');
-
-                    if (created != null) {
-                      await _loadRemoteConnections();
-                      _showOverlayToast(t('remote_added'), Icons.check);
-                    } else {
-                      // 儲存失敗但仍可繼續連線
-                      _showOverlayToast('儲存失敗，請檢查網路連線', Icons.warning);
-                    }
-                  }
+                  // 個人版：連線會在本地保存
+                  _showOverlayToast(t('remote_added'), Icons.check);
                 }
 
                 // 編輯模式：更新連線
@@ -14962,58 +15173,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _saveSettingsToBackend() async {
-    try {
-      final token = await _authService.getToken();
-      if (token == null) {
-        print('[Settings] No auth token, skipping backend save');
-        return;
-      }
-
-      final language = LocalizationService.currentLanguage.name;
-      final settingsData = {
-        'theme': _currentTheme,
-        'font_family': _currentFont,
-        'font_size': _fontSize,
-        'copy_on_select': _copyOnSelect,
-        'language': language,
-        // 視窗大小設定
-        'ai_panel_width': _aiPanelWidth,
-        'ai_panel_height': _aiPanelHeight,
-        'git_helper_width': _gitHelperWidth,
-        'git_helper_height': _gitHelperHeight,
-        // 自訂主題設定
-        'use_custom_theme': _useCustomTheme,
-        'custom_background': _customBackground?.value,
-        'custom_foreground': _customForeground?.value,
-        'custom_sidebar': _customSidebar?.value,
-        'custom_toolbar': _customToolbar?.value,
-        'custom_menu_bar': _customMenuBar?.value,
-        'custom_dialog': _customDialog?.value,
-        'custom_input': _customInput?.value,
-        'custom_border': _customBorder?.value,
-        'custom_accent': _customAccent?.value,
-        'custom_ai_panel': _customAIPanel?.value,
-        // 背景圖片設定
-        'custom_background_image': _customBackgroundImage,
-        'custom_sidebar_image': _customSidebarImage,
-        'custom_toolbar_image': _customToolbarImage,
-        'custom_dialog_image': _customDialogImage,
-        'custom_ai_panel_image': _customAIPanelImage,
-        'custom_background_opacity': _customBackgroundOpacity,
-      };
-
-      print('[Settings] Saving to backend: ${settingsData.keys.join(', ')}');
-
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/sync/settings'),
-        headers: ApiConfig.authHeaders(token),
-        body: jsonEncode(settingsData),
-      ).timeout(const Duration(seconds: 5));
-
-      print('[Settings] Backend response: ${response.statusCode}');
-    } catch (e) {
-      print('[Settings] Error saving to backend: $e');
-    }
+    // 個人版：不需要同步設定到後端
   }
 
   /// 檢查是否有活動連線（包括當前分頁的 SSH 連線、全域 SSH、PTY 或 shell）
@@ -15121,7 +15281,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void _copyToClipboard() {
     final selection = _terminalController.selection;
     if (selection != null) {
-      final text = _terminal.buffer.getText(selection);
+      final text = _getSelectedText(selection);
       if (text.isNotEmpty) {
         Clipboard.setData(ClipboardData(text: text));
         _showCopyNotification();
@@ -15131,6 +15291,28 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   void _showCopyNotification() {
     _showOverlayToast(t('copied'), Icons.content_copy);
+  }
+
+  /// 獲取選中的文字，支援 main buffer 和 alternate buffer
+  /// 解決 npx claude 等程式使用 alternate screen 時無法複製的問題
+  String _getSelectedText(BufferRange selection) {
+    // 嘗試從當前 buffer 獲取文字
+    String text = _terminal.buffer.getText(selection);
+
+    // 如果文字為空，可能是因為在 alternate buffer 中
+    if (text.isEmpty) {
+      try {
+        if (_terminal.isUsingAltBuffer) {
+          text = _terminal.altBuffer.getText(selection);
+        } else {
+          text = _terminal.mainBuffer.getText(selection);
+        }
+      } catch (e) {
+        debugPrint('[GetSelectedText] Failed to get text from buffer: $e');
+      }
+    }
+
+    return text;
   }
 
   void _pasteFromClipboard() async {
@@ -16293,57 +16475,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
         print('[Git] Parsed ${_gitRepos.length} repos');
       }
 
-      // 嘗試從後端載入 (如果有登入)
-      final token = await _authService.getToken();
-      if (token != null) {
-        try {
-          // 載入 Git Tokens
-          final tokensResponse = await http.get(
-            Uri.parse('${ApiConfig.baseUrl}/sync/git-tokens'),
-            headers: ApiConfig.authHeaders(token),
-          ).timeout(const Duration(seconds: 10));
-
-          if (tokensResponse.statusCode == 200) {
-            final tokensData = jsonDecode(tokensResponse.body);
-            if (tokensData['success'] == true && tokensData['tokens'] != null) {
-              final serverTokens = (tokensData['tokens'] as List)
-                  .map((t) => GitToken.fromJson(t))
-                  .toList();
-              // 如果後端有資料且本地沒有，用後端的
-              if (serverTokens.isNotEmpty && _gitTokens.isEmpty) {
-                _gitTokens = serverTokens;
-                await prefs.setString('git_tokens', jsonEncode(_gitTokens.map((t) => t.toJson()).toList()));
-                print('[Git] Loaded ${_gitTokens.length} tokens from server');
-              }
-            }
-          }
-
-          // 載入 Git Repos
-          final reposResponse = await http.get(
-            Uri.parse('${ApiConfig.baseUrl}/sync/git-repos'),
-            headers: ApiConfig.authHeaders(token),
-          ).timeout(const Duration(seconds: 10));
-
-          if (reposResponse.statusCode == 200) {
-            final reposData = jsonDecode(reposResponse.body);
-            if (reposData['success'] == true && reposData['repos'] != null) {
-              final serverRepos = (reposData['repos'] as List)
-                  .map((r) => GitRepo.fromJson(r))
-                  .toList();
-              // 如果後端有資料且本地沒有，用後端的
-              if (serverRepos.isNotEmpty && _gitRepos.isEmpty) {
-                _gitRepos = serverRepos;
-                await prefs.setString('git_repos', jsonEncode(_gitRepos.map((r) => r.toJson()).toList()));
-                print('[Git] Loaded ${_gitRepos.length} repos from server');
-              }
-            }
-          }
-        } catch (e) {
-          print('[Git] Error loading from server: $e');
-        }
-      }
+      // 個人版：不從後端載入
 
       print('[Git] Loaded ${_gitTokens.length} tokens, ${_gitRepos.length} repos');
+
+      // 更新臨時 credential 文件，讓終端 git 命令自動使用憑證
+      await _updateGitCredentialFile();
     } catch (e) {
       print('[Git] Error loading credentials: $e');
     }
@@ -16365,39 +16502,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
       print('[Git] Saved ${_gitTokens.length} tokens, ${_gitRepos.length} repos locally');
 
-      // 同步到後端 (如果有登入)
-      final token = await _authService.getToken();
-      print('[Git] Auth token for sync: ${token != null ? "present" : "null"}');
-
-      if (token != null) {
-        try {
-          // 同步 Git Tokens
-          print('[Git] Syncing tokens to server...');
-          final tokensResponse = await http.post(
-            Uri.parse('${ApiConfig.baseUrl}/sync/git-tokens'),
-            headers: ApiConfig.authHeaders(token),
-            body: jsonEncode({
-              'tokens': _gitTokens.map((t) => t.toJson()).toList(),
-            }),
-          ).timeout(const Duration(seconds: 10));
-          print('[Git] Tokens sync response: ${tokensResponse.statusCode} - ${tokensResponse.body}');
-
-          // 同步 Git Repos
-          print('[Git] Syncing repos to server...');
-          final reposResponse = await http.post(
-            Uri.parse('${ApiConfig.baseUrl}/sync/git-repos'),
-            headers: ApiConfig.authHeaders(token),
-            body: jsonEncode({
-              'repos': _gitRepos.map((r) => r.toJson()).toList(),
-            }),
-          ).timeout(const Duration(seconds: 10));
-          print('[Git] Repos sync response: ${reposResponse.statusCode} - ${reposResponse.body}');
-
-          print('[Git] Synced to server');
-        } catch (e) {
-          print('[Git] Error syncing to server: $e');
-        }
-      }
+      // 個人版：不同步到後端
+      // 更新臨時 credential 文件
+      await _updateGitCredentialFile();
     } catch (e) {
       print('[Git] Error saving credentials: $e');
     }
@@ -16517,6 +16624,114 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final newCommand = "GIT_TERMINAL_PROMPT=0 git -c credential.helper='$credentialHelper' $gitAction $httpsUrl$remainingArgs";
     print('[Git] Injected credentials securely for ${matchedRepo.name}');
     return newCommand;
+  }
+
+  /// 更新臨時 Git credential 文件
+  /// 讓終端中的 git 命令自動使用已配置的憑證，無需手動輸入帳號/token
+  Future<void> _updateGitCredentialFile() async {
+    try {
+      // 取得應用程式目錄
+      final appDir = await getApplicationSupportDirectory();
+      final credFile = File('${appDir.path}${Platform.pathSeparator}.git-credentials-tiprow');
+      _gitCredentialFilePath = credFile.path;
+
+      final lines = <String>[];
+
+      for (final repo in _gitRepos) {
+        // 找到對應的 token
+        final token = _gitTokens.firstWhere(
+          (t) => t.id == repo.tokenId,
+          orElse: () => GitToken(id: '', name: '', platform: '', token: ''),
+        );
+        if (token.id.isEmpty || token.token.isEmpty) continue;
+
+        // 解密 token
+        final decryptedToken = _decryptGitTokenSync(token.token);
+        if (decryptedToken.isEmpty) continue;
+
+        // 解析 repo URL 取得 host 和 path
+        String? host;
+        String? path;
+
+        if (repo.url.startsWith('https://') || repo.url.startsWith('http://')) {
+          final uri = Uri.tryParse(repo.url);
+          if (uri != null) {
+            host = uri.host;
+            path = uri.path;
+          }
+        } else if (repo.url.startsWith('git@')) {
+          final sshPattern = RegExp(r'git@([^:]+):(.+)');
+          final match = sshPattern.firstMatch(repo.url);
+          if (match != null) {
+            host = match.group(1);
+            path = '/${match.group(2)}';
+          }
+        }
+
+        if (host == null) continue;
+
+        // 確定用戶名
+        final username = token.platform == 'gitlab' ? 'oauth2' : (repo.username ?? 'git');
+
+        // URL encode token 和 username 中的特殊字符
+        final encodedToken = Uri.encodeComponent(decryptedToken);
+        final encodedUsername = Uri.encodeComponent(username);
+
+        // 格式: https://username:token@host/path
+        final normalizedPath = path?.replaceAll(RegExp(r'\.git$'), '') ?? '';
+        lines.add('https://$encodedUsername:$encodedToken@$host$normalizedPath.git');
+        // 也添加不帶 .git 後綴的版本
+        lines.add('https://$encodedUsername:$encodedToken@$host$normalizedPath');
+      }
+
+      if (lines.isNotEmpty) {
+        await credFile.writeAsString(lines.join('\n') + '\n');
+        print('[Git] Updated credential file with ${lines.length ~/ 2} repos');
+      } else {
+        // 如果沒有憑證，刪除文件
+        if (await credFile.exists()) {
+          await credFile.delete();
+          print('[Git] Removed empty credential file');
+        }
+      }
+    } catch (e) {
+      print('[Git] Error updating credential file: $e');
+    }
+  }
+
+  /// 取得包含 Git credential helper 的環境變數
+  /// 用於 PTY 啟動時注入，讓 git 命令自動使用已配置的憑證
+  Map<String, String> _getGitEnvironment() {
+    final env = Map<String, String>.from(Platform.environment);
+
+    if (_gitCredentialFilePath != null && File(_gitCredentialFilePath!).existsSync()) {
+      // 使用 git credential-store 指向我們的臨時文件
+      // 設定為 fill 模式：先查我們的文件，找不到再用系統預設
+      final credPath = _gitCredentialFilePath!.replaceAll('\\', '/');  // Git 使用 forward slash
+      env['GIT_CONFIG_COUNT'] = '2';
+      env['GIT_CONFIG_KEY_0'] = 'credential.helper';
+      env['GIT_CONFIG_VALUE_0'] = 'store --file="$credPath"';
+      env['GIT_CONFIG_KEY_1'] = 'credential.helper';
+      env['GIT_CONFIG_VALUE_1'] = '';  // 清除其他 helper，避免重複提示
+      print('[Git] Injected credential helper env: store --file=$credPath');
+    }
+
+    return env;
+  }
+
+  /// 清理臨時 credential 文件
+  Future<void> _cleanupGitCredentialFile() async {
+    if (_gitCredentialFilePath != null) {
+      try {
+        final file = File(_gitCredentialFilePath!);
+        if (await file.exists()) {
+          await file.delete();
+          print('[Git] Cleaned up credential file');
+        }
+      } catch (e) {
+        print('[Git] Error cleaning up credential file: $e');
+      }
+    }
   }
 
   /// Git 助手 - 浮動視窗狀態
@@ -17945,439 +18160,159 @@ class _TerminalScreenState extends State<TerminalScreen> {
             });
           }
 
-          return AlertDialog(
-            backgroundColor: const Color(0xFF2A2A3E),
-            title: Row(
-              children: [
-                Icon(Icons.swap_horiz, color: Colors.white),
-                const SizedBox(width: 12),
-                Text(t('file_transfer'), style: const TextStyle(color: Colors.white)),
-              ],
-            ),
-            content: SizedBox(
-              width: 700,
-              height: 500,
-              child: Row(
-                children: [
-                  // 左側：上傳區域
-                  Expanded(
-                    flex: 2,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E1E2E),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.grey.shade700),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          children: [
-                            // 標題
-                            Row(
-                              children: [
-                                Icon(Icons.cloud_upload, color: Colors.blue.shade300, size: 20),
-                                const SizedBox(width: 8),
-                                Text('上傳檔案', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            // 上傳目標路徑輸入框
-                            Row(
-                              children: [
-                                Text('上傳目標路徑:', style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
-                                if (isLoadingPath) ...[
-                                  const SizedBox(width: 8),
-                                  SizedBox(
-                                    width: 12,
-                                    height: 12,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.blue.shade300,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text('讀取中...', style: TextStyle(color: Colors.blue.shade300, fontSize: 11)),
-                                ],
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: pathController,
-                                    enabled: !isLoadingPath,
-                                    style: TextStyle(
-                                      color: isLoadingPath ? Colors.grey : Colors.white,
-                                      fontSize: 12,
-                                      fontFamily: 'monospace',
-                                    ),
-                                    decoration: InputDecoration(
-                                      hintText: '/path/to/upload',
-                                      hintStyle: TextStyle(color: Colors.grey.shade600),
-                                      filled: true,
-                                      fillColor: const Color(0xFF2A2A3E),
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(4),
-                                        borderSide: BorderSide(color: Colors.grey.shade600),
-                                      ),
-                                      enabledBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(4),
-                                        borderSide: BorderSide(color: Colors.grey.shade600),
-                                      ),
-                                      focusedBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(4),
-                                        borderSide: BorderSide(color: Colors.blue.shade400),
-                                      ),
-                                    ),
-                                    onSubmitted: (value) {
-                                      if (value.isNotEmpty && !isLoadingPath) {
-                                        currentPath = value;
-                                        loadRemoteDirectory(value, setDialogState);
-                                      }
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                IconButton(
-                                  onPressed: () {
-                                    final newPath = pathController.text.trim();
-                                    if (newPath.isNotEmpty) {
-                                      currentPath = newPath;
-                                      loadRemoteDirectory(newPath, setDialogState);
-                                    }
-                                  },
-                                  icon: Icon(Icons.check, color: Colors.green.shade400, size: 20),
-                                  tooltip: '前往此路徑',
-                                  style: IconButton.styleFrom(
-                                    backgroundColor: Colors.green.shade900.withOpacity(0.3),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            // 提示文字
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: Colors.orange.shade900.withOpacity(0.2),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: Colors.orange.shade700.withOpacity(0.5)),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.info_outline, color: Colors.orange.shade400, size: 14),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      '輸入終端機的當前目錄 (用 pwd 查看)',
-                                      style: TextStyle(color: Colors.orange.shade300, fontSize: 11),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const Spacer(),
-                            // 上傳按鈕
-                            Icon(Icons.cloud_upload, size: 40, color: Colors.blue.shade400.withOpacity(0.5)),
-                            const SizedBox(height: 12),
-                            ElevatedButton.icon(
-                              onPressed: () async {
-                                final uploadPath = pathController.text.trim();
-                                if (uploadPath.isEmpty) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('請輸入上傳目標路徑'), backgroundColor: Colors.red),
-                                  );
-                                  return;
-                                }
-                                await _uploadFileViaSFTP(sshClient, uploadPath, setDialogState);
-                                // 上傳完成後重新載入目錄
-                                loadRemoteDirectory(uploadPath, setDialogState);
-                              },
-                              icon: const Icon(Icons.upload_file, color: Colors.white, size: 18),
-                              label: Text('選擇檔案上傳', style: TextStyle(color: Colors.white)),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.blue.shade600,
-                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                              ),
-                            ),
-                            const Spacer(),
-                          ],
+          return Dialog(
+            backgroundColor: themeBackground,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            child: SizedBox(
+              width: 640,
+              height: 460,
+              child: Column(children: [
+                // Header
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: themeSurface,
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+                  ),
+                  child: Row(children: [
+                    Icon(Icons.folder_rounded, size: 16, color: Colors.cyan),
+                    const SizedBox(width: 8),
+                    Text('SFTP 檔案傳輸', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: themeTextPrimary)),
+                    const SizedBox(width: 12),
+                    // 路徑
+                    Expanded(child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(color: themeBackground, borderRadius: BorderRadius.circular(6)),
+                      child: Row(children: [
+                        InkWell(
+                          onTap: currentPath == '/' ? null : () {
+                            final parent = currentPath.substring(0, currentPath.lastIndexOf('/'));
+                            loadRemoteDirectory(parent.isEmpty ? '/' : parent, setDialogState);
+                          },
+                          child: Icon(Icons.arrow_upward_rounded, size: 14, color: themeTextSecondary),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(child: TextField(
+                          controller: pathController,
+                          style: TextStyle(color: themeTextPrimary, fontSize: 11, fontFamily: 'Fira Code'),
+                          decoration: InputDecoration(isDense: true, contentPadding: EdgeInsets.zero, border: InputBorder.none,
+                            hintText: '/', hintStyle: TextStyle(color: themeTextSecondary, fontSize: 11)),
+                          onSubmitted: (p) { if (p.isNotEmpty) loadRemoteDirectory(p, setDialogState); },
+                        )),
+                        InkWell(onTap: () => loadRemoteDirectory(currentPath, setDialogState),
+                          child: Icon(Icons.refresh_rounded, size: 14, color: themeTextSecondary)),
+                      ]),
+                    )),
+                    const SizedBox(width: 8),
+                    // 上傳按鈕
+                    Material(
+                      color: Colors.blue.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(6),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () async {
+                          final uploadPath = pathController.text.trim();
+                          if (uploadPath.isEmpty) return;
+                          await _uploadFileViaSFTP(sshClient, uploadPath, setDialogState);
+                          loadRemoteDirectory(uploadPath, setDialogState);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.upload_rounded, size: 14, color: Colors.blue),
+                            const SizedBox(width: 4),
+                            Text('上傳', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.blue)),
+                          ]),
                         ),
                       ),
                     ),
+                    const SizedBox(width: 6),
+                    InkWell(onTap: () { sftpClient?.close(); Navigator.pop(context); },
+                      child: Icon(Icons.close_rounded, size: 16, color: themeTextSecondary)),
+                  ]),
+                ),
+                // 快速路徑
+                Container(
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: themeDivider))),
+                  child: ListView(scrollDirection: Axis.horizontal, children: [
+                    for (final qp in ['/home', '/opt', '/var/www', '/var/log', '/tmp', '/etc'])
+                      Padding(padding: const EdgeInsets.only(right: 2), child: InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () => loadRemoteDirectory(qp, setDialogState),
+                        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                          child: Text(qp, style: TextStyle(fontSize: 10, color: themeTextSecondary))),
+                      )),
+                  ]),
+                ),
+                // 檔案列表
+                Expanded(
+                  child: isLoading
+                    ? Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.cyan)))
+                    : errorMessage != null
+                      ? Center(child: Text(errorMessage!, style: TextStyle(color: Colors.red.shade300, fontSize: 12)))
+                      : remoteFiles.isEmpty
+                        ? Center(child: Text('空目錄', style: TextStyle(color: themeTextSecondary, fontSize: 12)))
+                        : ListView.builder(
+                            itemCount: remoteFiles.length,
+                            itemBuilder: (context, index) {
+                              final file = remoteFiles[index];
+                              final isDir = file['isDir'] as bool;
+                              final name = file['name'] as String;
+                              final path = file['path'] as String;
+                              final size = file['size'] as int;
+                              final isSelected = selectedFile == path;
+                              return InkWell(
+                                onTap: () { if (isDir) loadRemoteDirectory(path, setDialogState); else setDialogState(() => selectedFile = path); },
+                                onDoubleTap: () { if (!isDir) { sftpClient?.close(); sftpClient = null; Navigator.pop(context); _downloadFileViaSFTP(sshClient, path, setDialogState); } },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                  color: isSelected ? Colors.cyan.withOpacity(0.12) : Colors.transparent,
+                                  child: Row(children: [
+                                    Icon(isDir ? Icons.folder_rounded : _getFileIcon(name), size: 16,
+                                      color: isDir ? Colors.amber.shade300 : themeTextSecondary),
+                                    const SizedBox(width: 10),
+                                    Expanded(child: Text(name, style: TextStyle(fontSize: 12, color: themeTextPrimary), overflow: TextOverflow.ellipsis)),
+                                    if (!isDir) Text(_formatFileSize(size), style: TextStyle(fontSize: 10, color: themeTextSecondary)),
+                                  ]),
+                                ),
+                              );
+                            },
+                          ),
+                ),
+                // 底部
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: themeSurface,
+                    borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
                   ),
-                  const SizedBox(width: 12),
-                  // 右側：遠端檔案瀏覽器 (下載)
-                  Expanded(
-                    flex: 3,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E1E2E),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.grey.shade700),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // 標題列
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: Colors.green.shade700.withOpacity(0.3),
-                              borderRadius: const BorderRadius.vertical(top: Radius.circular(7)),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(Icons.cloud_download, color: Colors.green.shade300, size: 20),
-                                const SizedBox(width: 8),
-                                Text('遠端檔案瀏覽器', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                              ],
-                            ),
-                          ),
-                          // 路徑導航列
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                            decoration: BoxDecoration(
-                              border: Border(bottom: BorderSide(color: Colors.grey.shade700)),
-                            ),
-                            child: Row(
-                              children: [
-                                // 上一層按鈕
-                                IconButton(
-                                  onPressed: currentPath == '/' ? null : () {
-                                    final parent = currentPath.substring(0, currentPath.lastIndexOf('/'));
-                                    loadRemoteDirectory(parent.isEmpty ? '/' : parent, setDialogState);
-                                  },
-                                  icon: Icon(Icons.arrow_upward, color: currentPath == '/' ? Colors.grey.shade600 : Colors.white, size: 18),
-                                  tooltip: '上一層',
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                ),
-                                // 首頁按鈕
-                                IconButton(
-                                  onPressed: () => loadRemoteDirectory('/', setDialogState),
-                                  icon: Icon(Icons.home, color: Colors.white, size: 18),
-                                  tooltip: '根目錄',
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                ),
-                                // 重新整理
-                                IconButton(
-                                  onPressed: () => loadRemoteDirectory(currentPath, setDialogState),
-                                  icon: Icon(Icons.refresh, color: Colors.white, size: 18),
-                                  tooltip: '重新整理',
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                ),
-                                const SizedBox(width: 8),
-                                // 當前路徑（可編輯）
-                                Expanded(
-                                  child: TextField(
-                                    controller: pathController,
-                                    style: TextStyle(color: Colors.grey.shade300, fontSize: 12, fontFamily: 'monospace'),
-                                    decoration: InputDecoration(
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                      filled: true,
-                                      fillColor: const Color(0xFF2A2A3E),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(4),
-                                        borderSide: BorderSide.none,
-                                      ),
-                                      hintText: '輸入路徑...',
-                                      hintStyle: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-                                    ),
-                                    onSubmitted: (path) {
-                                      if (path.isNotEmpty) {
-                                        loadRemoteDirectory(path, setDialogState);
-                                      }
-                                    },
-                                  ),
-                                ),
-                                // 前往按鈕
-                                IconButton(
-                                  onPressed: () {
-                                    final path = pathController.text.trim();
-                                    if (path.isNotEmpty) {
-                                      loadRemoteDirectory(path, setDialogState);
-                                    }
-                                  },
-                                  icon: Icon(Icons.arrow_forward, color: Colors.white, size: 18),
-                                  tooltip: '前往',
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                ),
-                              ],
-                            ),
-                          ),
-                          // 快速路徑
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.2),
-                            ),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  _buildQuickPathButton('/home', Icons.person, setDialogState, loadRemoteDirectory),
-                                  _buildQuickPathButton('/opt', Icons.folder, setDialogState, loadRemoteDirectory),
-                                  _buildQuickPathButton('/var/www', Icons.web, setDialogState, loadRemoteDirectory),
-                                  _buildQuickPathButton('/var/log', Icons.article, setDialogState, loadRemoteDirectory),
-                                  _buildQuickPathButton('/tmp', Icons.folder_open, setDialogState, loadRemoteDirectory),
-                                  _buildQuickPathButton('/etc', Icons.settings, setDialogState, loadRemoteDirectory),
-                                ],
-                              ),
-                            ),
-                          ),
-                          // 檔案列表
-                          Expanded(
-                            child: isLoading
-                                ? Center(child: CircularProgressIndicator(color: Colors.green.shade300))
-                                : errorMessage != null
-                                    ? Center(
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Icon(Icons.error_outline, color: Colors.red.shade300, size: 40),
-                                            const SizedBox(height: 8),
-                                            Text(errorMessage!, style: TextStyle(color: Colors.red.shade300, fontSize: 12)),
-                                            const SizedBox(height: 8),
-                                            TextButton(
-                                              onPressed: () => loadRemoteDirectory(currentPath, setDialogState),
-                                              child: Text('重試', style: TextStyle(color: Colors.blue.shade300)),
-                                            ),
-                                          ],
-                                        ),
-                                      )
-                                    : remoteFiles.isEmpty
-                                        ? Center(
-                                            child: Text('此目錄是空的', style: TextStyle(color: Colors.grey.shade500)),
-                                          )
-                                        : ListView.builder(
-                                            itemCount: remoteFiles.length,
-                                            itemBuilder: (context, index) {
-                                              final file = remoteFiles[index];
-                                              final isDir = file['isDir'] as bool;
-                                              final name = file['name'] as String;
-                                              final path = file['path'] as String;
-                                              final size = file['size'] as int;
-                                              final isSelected = selectedFile == path;
-
-                                              return InkWell(
-                                                onTap: () {
-                                                  if (isDir) {
-                                                    loadRemoteDirectory(path, setDialogState);
-                                                  } else {
-                                                    setDialogState(() => selectedFile = path);
-                                                  }
-                                                },
-                                                onDoubleTap: () {
-                                                  if (isDir) {
-                                                    loadRemoteDirectory(path, setDialogState);
-                                                  } else {
-                                                    // 雙擊下載
-                                                    sftpClient?.close();
-                                                    sftpClient = null;
-                                                    Navigator.pop(context);
-                                                    _downloadFileViaSFTP(sshClient, path, setDialogState);
-                                                  }
-                                                },
-                                                child: Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                                  color: isSelected ? Colors.green.withOpacity(0.3) : Colors.transparent,
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(
-                                                        isDir ? Icons.folder : _getFileIcon(name),
-                                                        color: isDir ? Colors.amber : Colors.grey.shade400,
-                                                        size: 20,
-                                                      ),
-                                                      const SizedBox(width: 12),
-                                                      Expanded(
-                                                        child: Text(
-                                                          name,
-                                                          style: TextStyle(
-                                                            color: Colors.white,
-                                                            fontSize: 13,
-                                                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                                          ),
-                                                          overflow: TextOverflow.ellipsis,
-                                                        ),
-                                                      ),
-                                                      if (!isDir)
-                                                        Text(
-                                                          _formatFileSize(size),
-                                                          style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
-                                                        ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              );
-                                            },
-                                          ),
-                          ),
-                          // 底部操作列
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              border: Border(top: BorderSide(color: Colors.grey.shade700)),
-                            ),
-                            child: Row(
-                              children: [
-                                if (selectedFile != null) ...[
-                                  Expanded(
-                                    child: Text(
-                                      selectedFile!.split('/').last,
-                                      style: TextStyle(color: Colors.grey.shade300, fontSize: 12),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                ] else ...[
-                                  Expanded(
-                                    child: Text(
-                                      '選擇檔案或雙擊下載',
-                                      style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
-                                    ),
-                                  ),
-                                ],
-                                ElevatedButton.icon(
-                                  onPressed: selectedFile == null ? null : () {
-                                    final path = selectedFile!;
-                                    sftpClient?.close();
-                                    sftpClient = null;
-                                    Navigator.pop(context);
-                                    _downloadFileViaSFTP(sshClient, path, setDialogState);
-                                  },
-                                  icon: const Icon(Icons.download, color: Colors.white, size: 16),
-                                  label: Text('下載', style: TextStyle(color: Colors.white, fontSize: 12)),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: selectedFile == null ? Colors.grey.shade700 : Colors.green.shade600,
-                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+                  child: Row(children: [
+                    Text(selectedFile?.split('/').last ?? '選擇檔案或雙擊下載', style: TextStyle(fontSize: 11, color: themeTextSecondary), overflow: TextOverflow.ellipsis),
+                    const Spacer(),
+                    Material(
+                      color: selectedFile == null ? Colors.grey.withOpacity(0.1) : Colors.green.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(6),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: selectedFile == null ? null : () {
+                          final p = selectedFile!; sftpClient?.close(); sftpClient = null; Navigator.pop(context); _downloadFileViaSFTP(sshClient, p, setDialogState);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.download_rounded, size: 14, color: selectedFile == null ? Colors.grey : Colors.green),
+                            const SizedBox(width: 4),
+                            Text('下載', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: selectedFile == null ? Colors.grey : Colors.green)),
+                          ]),
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
+                  ]),
+                ),
+              ]),
             ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  sftpClient?.close();
-                  Navigator.pop(context);
-                },
-                child: Text(t('close'), style: TextStyle(color: Colors.white)),
-              ),
-            ],
           );
         },
       ),
@@ -19552,17 +19487,18 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<List<Map<String, dynamic>>> _loadSSHKeysList() async {
-    final syncService = SyncService();
-
-    // 只從 server 載入，不合併本地數據（防止看到其他用戶的資料）
+    // 個人版：從本地載入 SSH 金鑰
     try {
-      final serverKeys = await syncService.getSSHKeys();
-      print('[TerminalScreen] Loaded ${serverKeys.length} SSH keys from server for user: ${widget.user.email}');
-      return serverKeys;
+      final prefs = await SharedPreferences.getInstance();
+      final keysJson = prefs.getString('ssh_keys');
+      if (keysJson != null) {
+        final List<dynamic> decoded = jsonDecode(keysJson);
+        return decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+      }
     } catch (e) {
-      print('[TerminalScreen] Error loading SSH keys from server: $e');
-      return [];
+      print('[TerminalScreen] Error loading SSH keys: $e');
     }
+    return [];
   }
 
   void _showGenerateSSHKeyDialog() {
@@ -19786,42 +19722,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     await prefs.setString('ssh_keys', jsonEncode(keys));
     print('[SSH] Saved to local: ${keyData['name']}');
 
-    // 2. 上傳到 server
-    try {
-      final syncService = SyncService();
-
-      // 讀取私鑰內容（如果只有路徑的話）
-      String privateKeyContent = keyData['privateKey'] ?? '';
-      if (privateKeyContent.isEmpty && keyData['privateKeyPath'] != null) {
-        try {
-          final keyFile = File(keyData['privateKeyPath']);
-          if (await keyFile.exists()) {
-            privateKeyContent = await keyFile.readAsString();
-          }
-        } catch (e) {
-          print('[SSH] Error reading private key file: $e');
-        }
-      }
-
-      final success = await syncService.saveSSHKey(
-        name: keyData['name'] ?? '',
-        keyType: keyData['type'] ?? 'ed25519',
-        publicKey: keyData['publicKey'] ?? '',
-        privateKey: privateKeyContent,
-        hasPassphrase: keyData['hasPassphrase'] ?? false,
-        passphrase: keyData['passphrase'],  // 傳送 passphrase
-      );
-
-      print('[SSH] hasPassphrase: ${keyData['hasPassphrase']}');
-
-      if (success) {
-        print('[SSH] Uploaded to server: ${keyData['name']}');
-      } else {
-        print('[SSH] Failed to upload to server: ${keyData['name']}');
-      }
-    } catch (e) {
-      print('[SSH] Error uploading to server: $e');
-    }
+    // 個人版：不上傳到 server
   }
 
   /// 根據金鑰 ID 或名稱載入 SSH 金鑰資料
@@ -19856,29 +19757,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       print('[SSH] Error loading from local: $e');
     }
 
-    // 2. 如果本地沒有，從伺服器載入金鑰
-    if (result == null) {
-      try {
-        final syncService = SyncService();
-        final serverKeys = await syncService.getSSHKeys();
-        print('[SSH] Server keys found: ${serverKeys.length}');
-
-        for (final key in serverKeys) {
-          final keyIdStr = key['id']?.toString() ?? '';
-          final keyName = key['name']?.toString() ?? '';
-
-          // 支援以 ID 或 name 匹配
-          if (keyIdStr == keyId || keyName == keyId) {
-            print('[SSH] Found matching server key: $keyName, serverPassphrase: ${key['passphrase'] != null}');
-            result = Map<String, dynamic>.from(key);
-            matchedKeyName = keyName;
-            break;
-          }
-        }
-      } catch (e) {
-        print('[SSH] Error loading key from server: $e');
-      }
-    }
+    // 個人版：不從伺服器載入金鑰
 
     if (result != null) {
       print('[SSH] Final key data - name: $matchedKeyName, hasPassphrase: ${result['passphrase'] != null}');
@@ -19955,13 +19834,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final prefs = await SharedPreferences.getInstance();
     final keysJson = prefs.getString('ssh_keys');
 
-    // 確保 SyncService 有 auth token
-    final token = await _authService.getToken();
-    final syncService = SyncService();
-    if (token != null) {
-      syncService.setAuthToken(token);
-    }
-
     if (keysJson != null) {
       final List<dynamic> decoded = jsonDecode(keysJson);
       final keys = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
@@ -19969,31 +19841,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       if (index >= 0 && index < keys.length) {
         final keyData = keys[index];
 
-        // 1. 從伺服器刪除
-        final serverId = keyData['serverId'] ?? keyData['id'];
-        if (serverId != null && token != null) {
-          try {
-            final serverKeyId = serverId is int ? serverId : int.tryParse(serverId.toString());
-            if (serverKeyId != null) {
-              final success = await syncService.deleteSSHKey(serverKeyId);
-              print('[SSH] Delete from server: $success (id: $serverKeyId)');
-            }
-          } catch (e) {
-            print('[SSH] Error deleting from server: $e');
-          }
-        } else if (token != null) {
-          // 如果沒有 serverId，用名稱來刪除
-          try {
-            final keyName = keyData['name'] as String?;
-            if (keyName != null) {
-              await _deleteSSHKeyByName(keyName);
-            }
-          } catch (e) {
-            print('[SSH] Error deleting by name: $e');
-          }
-        }
-
-        // 2. 刪除本地金鑰檔案
+        // 1. 刪除本地金鑰檔案
         final keyPath = keyData['privateKeyPath'] as String?;
         if (keyPath != null) {
           try {
@@ -20006,7 +19854,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           }
         }
 
-        // 3. 從本地儲存刪除
+        // 2. 從本地儲存刪除
         keys.removeAt(index);
         await prefs.setString('ssh_keys', jsonEncode(keys));
         print('[SSH] Deleted key at index $index');
@@ -20014,63 +19862,26 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  // 用名稱刪除伺服器上的 SSH 金鑰
+  // 個人版：不需要從伺服器刪除 SSH 金鑰
   Future<void> _deleteSSHKeyByName(String keyName) async {
-    try {
-      final authService = AuthService();
-      final token = await authService.getToken();
-      if (token == null) return;
-
-      final response = await http.delete(
-        Uri.parse('${ApiConfig.baseUrl}/sync/ssh-keys/by-name/$keyName'),
-        headers: ApiConfig.authHeaders(token),
-      ).timeout(const Duration(seconds: 10));
-
-      print('[SSH] Delete by name response: ${response.statusCode}');
-    } catch (e) {
-      print('[SSH] Error deleting by name: $e');
-    }
+    // 個人版：no-op
+    print('[SSH] Personal edition - skip server delete by name: $keyName');
   }
 
-  // 使用 key 資料刪除 SSH 金鑰（直接從 server 資料刪除，不依賴本地儲存）
+  // 個人版：刪除本地 SSH 金鑰
   Future<void> _deleteSSHKeyByData(Map<String, dynamic> keyData) async {
-    // 確保 SyncService 有 auth token
-    final token = await _authService.getToken();
-    final syncService = SyncService();
-    if (token != null) {
-      syncService.setAuthToken(token);
-    } else {
-      print('[SSH] No auth token for deletion!');
-      return;
-    }
-
-    // 1. 從伺服器刪除
-    final serverId = keyData['serverId'] ?? keyData['id'];
-    if (serverId != null) {
-      try {
-        final serverKeyId = serverId is int ? serverId : int.tryParse(serverId.toString());
-        if (serverKeyId != null) {
-          final success = await syncService.deleteSSHKey(serverKeyId);
-          print('[SSH] Delete from server by ID: $success (id: $serverKeyId)');
-          if (success) {
-            _showOverlayToast('SSH 金鑰已刪除', Icons.check_circle);
-            return;
-          }
-        }
-      } catch (e) {
-        print('[SSH] Error deleting from server by ID: $e');
+    // 從本地刪除
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keysJson = prefs.getString('ssh_keys');
+      if (keysJson != null) {
+        final List<dynamic> keys = jsonDecode(keysJson);
+        keys.removeWhere((k) => k['name'] == keyData['name']);
+        await prefs.setString('ssh_keys', jsonEncode(keys));
       }
-    }
-
-    // 如果沒有 serverId，用名稱來刪除
-    final keyName = keyData['name'] as String?;
-    if (keyName != null) {
-      try {
-        await _deleteSSHKeyByName(keyName);
-        _showOverlayToast('SSH 金鑰已刪除', Icons.check_circle);
-      } catch (e) {
-        print('[SSH] Error deleting by name: $e');
-      }
+      _showOverlayToast('SSH 金鑰已刪除', Icons.check_circle);
+    } catch (e) {
+      print('[SSH] Error deleting key: $e');
     }
   }
 
@@ -22427,50 +22238,30 @@ del "%~f0"
             content: '⚠️ Warning: ${result.message}',
           ));
         } else if (result.command != null) {
-          // 根據權限等級決定是否自動執行
+          // AI 回傳指令 → 直接送到 terminal 執行
           final command = result.command!;
           final isDangerous = _isCommandDangerous(command);
 
           if (_aiPermissionLevel == 'readonly') {
-            // 只讀模式：只顯示指令，不能執行
+            // 只讀模式：只在 AI 面板顯示指令，不執行
             _aiMessages.add(AIMessage(
               isUser: false,
               content: '建議的指令 (只讀模式):',
               command: command,
             ));
-          } else if (_aiPermissionLevel == 'full' && !isDangerous) {
-            // 完全代理模式：自動執行非危險指令
-            _aiMessages.add(AIMessage(
-              isUser: false,
-              content: '🤖 [Agent] 正在執行指令...',
-            ));
-            _executeAICommand(command);
           } else if (isDangerous) {
-            // 危險指令：永遠需要確認
+            // 危險指令：在 AI 面板顯示確認
             _aiMessages.add(AIMessage(
               isUser: false,
-              content: '⚠️ 危險指令，請確認後執行:',
+              content: '危險指令，點擊執行:',
               command: command,
             ));
-            // 不再寫入終端，只在 AI 面板顯示（避免與 SSH 輸出混在一起）
-          } else if (_aiPermissionLevel == 'approval') {
-            // 批准模式：在終端顯示預覽並在 AI 面板等待確認
-            _aiMessages.add(AIMessage(
-              isUser: false,
-              content: '指令預覽 (點擊執行或複製):',
-              command: command,
-            ));
-            // 不再寫入終端，只在 AI 面板顯示（避免與 SSH 輸出混在一起）
           } else {
-            // 完全模式但危險指令
-            _aiMessages.add(AIMessage(
-              isUser: false,
-              content: '我可以幫你執行這個指令:',
-              command: command,
-            ));
+            // 一般指令 → 直接送到 terminal 執行
+            _executeAICommand(command);
           }
         } else if (result.message != null) {
-          // 純解釋性回應（非指令）
+          // 純對話/說明 → 只顯示在 AI 面板
           _aiMessages.add(AIMessage(
             isUser: false,
             content: result.message!,
@@ -22516,13 +22307,15 @@ del "%~f0"
       print('[AICmd] ERROR: No terminal session available!');
     }
 
-    // 只在 AI 面板顯示執行狀態
-    setState(() {
-      _aiMessages.add(AIMessage(
-        isUser: false,
-        content: sent ? '\$ $command ✓' : '⚠️ 無法執行：沒有活動的終端連線',
-      ));
-    });
+    // 只在 AI 面板顯示簡短狀態（指令已送到 terminal）
+    if (!sent) {
+      setState(() {
+        _aiMessages.add(AIMessage(
+          isUser: false,
+          content: '無法執行：沒有活動的終端連線',
+        ));
+      });
+    }
 
     if (sent) {
       // 等待一下讓指令執行，然後記錄結果
@@ -22544,18 +22337,8 @@ del "%~f0"
   void _showAISettings() async {
     String selectedModel = _aiService.modelName;
 
-    // 優先從伺服器載入 Prompt，如果失敗則使用本地
+    // 個人版：從本地載入 Prompt
     String savedPrompt = '';
-    final token = await _authService.getToken();
-    if (token != null) {
-      final syncService = SyncService();
-      syncService.setAuthToken(token);
-      final serverSettings = await syncService.getAISettings();
-      if (serverSettings != null && serverSettings['system_prompt'] != null) {
-        savedPrompt = serverSettings['system_prompt'] ?? '';
-        print('[AI Settings] Loaded prompt from server: ${savedPrompt.length} chars');
-      }
-    }
 
     // 如果伺服器沒有 prompt，則從本地載入
     if (savedPrompt.isEmpty) {
@@ -23126,17 +22909,7 @@ del "%~f0"
               // 同步到 AI 服務
               _aiService.setCustomPrompt(promptController.text);
 
-              // 同步 AI 設定到伺服器
-              final token = await _authService.getToken();
-              if (token != null) {
-                final syncService = SyncService();
-                syncService.setAuthToken(token);
-                await syncService.saveAISettings(
-                  defaultModel: selectedModel,
-                  systemPrompt: promptController.text,
-                );
-                print('[AI Settings] Synced to server: model=$selectedModel, prompt length=${promptController.text.length}');
-              }
+              // 個人版：不同步到伺服器
 
               // 重新載入設定確保同步
               await _aiService.loadSettingsFromBackend();
@@ -23158,29 +22931,16 @@ del "%~f0"
 
   /// 顯示完整權限免責聲明對話框
   Future<bool> _showFullPermissionDisclaimer() async {
-    // 先檢查是否已經簽署過免責聲明
+    // 個人版：檢查本地是否已同意免責聲明
     try {
-      final token = await _authService.getToken();
-      if (token != null) {
-        final response = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/user/ai-permission'),
-          headers: ApiConfig.authHeaders(token),
-        ).timeout(const Duration(seconds: 10));
-
-        if (response.statusCode == 200) {
-          final data = jsonDecode(response.body);
-          if (data['success'] == true && data['permission'] != null) {
-            final hasAgreed = data['permission']['hasAgreedDisclaimer'] == true;
-            if (hasAgreed) {
-              // 已經簽署過，直接同意
-              print('[Disclaimer] User has already agreed to disclaimer');
-              return true;
-            }
-          }
-        }
+      final prefs = await SharedPreferences.getInstance();
+      final hasAgreed = prefs.getBool('ai_disclaimer_agreed') ?? false;
+      if (hasAgreed) {
+        print('[Disclaimer] User has already agreed to disclaimer (local)');
+        return true;
       }
     } catch (e) {
-      print('[Disclaimer] Error checking agreement status: $e');
+      print('[Disclaimer] Error checking local agreement status: $e');
     }
 
     // 尚未簽署，顯示免責聲明對話框
@@ -23405,45 +23165,15 @@ del "%~f0"
     );
   }
 
-  /// 發送免責聲明同意記錄到伺服器
+  /// 個人版：記錄免責聲明同意到本地
   Future<void> _sendDisclaimerAgreement() async {
     try {
-      final token = await _authService.getToken();
-      print('[Disclaimer] Token: ${token != null ? "SET" : "NULL"}');
-      if (token == null) {
-        print('[Disclaimer] No token, cannot send agreement');
-        return;
-      }
-
-      final url = '${ApiConfig.baseUrl}/user/ai-disclaimer-agreement';
-      final body = jsonEncode({
-        'agreed_at': DateTime.now().toUtc().toIso8601String(),
-        'permission_level': 'full',
-        'client_version': _currentVersion,
-      });
-
-      print('[Disclaimer] Sending to: $url');
-      print('[Disclaimer] Body: $body');
-
-      final response = await http.post(
-        Uri.parse(url),
-        headers: ApiConfig.authHeaders(token),
-        body: body,
-      ).timeout(const Duration(seconds: 10));
-
-      print('[Disclaimer] Response status: ${response.statusCode}');
-      print('[Disclaimer] Response body: ${response.body}');
-
-      if (response.statusCode == 200) {
-        print('[Disclaimer] Agreement sent to server successfully');
-        _showOverlayToast('免責聲明已記錄', Icons.check_circle);
-      } else {
-        print('[Disclaimer] Failed to send agreement: ${response.statusCode}');
-        _showOverlayToast('免責聲明記錄失敗', Icons.error);
-      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('ai_disclaimer_agreed', true);
+      print('[Disclaimer] Agreement saved locally');
+      _showOverlayToast('免責聲明已記錄', Icons.check_circle);
     } catch (e) {
-      print('[Disclaimer] Error sending agreement: $e');
-      _showOverlayToast('免責聲明記錄錯誤: $e', Icons.error);
+      print('[Disclaimer] Error saving agreement: $e');
     }
   }
 
@@ -24683,13 +24413,15 @@ negotiate security layer:i:1
 
       SSHSocket socket;
       try {
-        socket = await SSHSocket.connect(conn.host, conn.port).timeout(
-          const Duration(seconds: 15),
-          onTimeout: () {
-            throw TimeoutException('連線逾時 (15秒)');
-          },
-        );
+        // Resilient connect：IPv4 優先、逐一嘗試 lookup 結果，
+        // 避免 AAAA-only 解析導致遠端連線 hang。
+        socket = await _connectSshSocketResilient(conn.host, conn.port,
+            total: const Duration(seconds: 15));
         _terminal.write('[Socket 連線成功]\r\n');
+      } on SocketException catch (e) {
+        _terminal.write('\r\n[${e.message}]\r\n');
+        _isConnecting = false;
+        return;
       } catch (e) {
         _terminal.write('\r\n[連線失敗: $e]\r\n');
         _isConnecting = false;
@@ -24703,6 +24435,7 @@ negotiate security layer:i:1
 
       // 準備 SSH 金鑰認證 (如果有設定)
       List<SSHKeyPair> identities = [];
+      _terminal.write('[DEBUG] conn.sshKeyId = "${conn.sshKeyId ?? "null"}"]\r\n');
       if (conn.sshKeyId != null && conn.sshKeyId!.isNotEmpty) {
         try {
           final keyData = await _loadSSHKeyById(conn.sshKeyId!);
@@ -24840,13 +24573,33 @@ negotiate security layer:i:1
       _sshClient = SSHClient(
         socket,
         username: conn.username,
-        onPasswordRequest: () => conn.password ?? '',
+        onPasswordRequest: () {
+          if (conn.password != null && conn.password!.isNotEmpty) {
+            _terminal.write('[嘗試密碼認證...]\r\n');
+            return conn.password!;
+          }
+          return null;
+        },
+        onVerifyHostKey: (host, key) => true,
         identities: identities.isNotEmpty ? identities : null,
       );
 
       if (_connectionCancelled) {
         _sshClient?.close();
         _sshClient = null;
+        return;
+      }
+
+      // 等待 SSH 認證完成
+      try {
+        await _sshClient!.authenticated;
+        _terminal.write('[認證成功]\r\n');
+      } catch (e) {
+        _terminal.write('\r\n[認證失敗: $e]\r\n');
+        _sshClient?.close();
+        _sshClient = null;
+        _isConnecting = false;
+        _startShell();
         return;
       }
 
@@ -26406,20 +26159,8 @@ negotiate security layer:i:1
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              // 執行遷移
-              final syncService = SyncService();
-              final token = await _authService.getToken();
-              if (token != null) {
-                syncService.setAuthToken(token);
-              }
-              final result = await syncService.migrateConnections(sourceUserId);
-              if (result != null && result['success'] == true) {
-                _showOverlayToast('遷移成功: ${result['message']}', Icons.check_circle);
-                // 重新載入連線
-                await _loadConnections();
-              } else {
-                _showOverlayToast('遷移失敗', Icons.error, isSuccess: false);
-              }
+              // 個人版：不支援遷移
+              _showOverlayToast('個人版不支援遷移', Icons.info, isSuccess: false);
             },
             style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade600),
             child: Text('遷移資料', style: TextStyle(color: Colors.white)),
@@ -26749,9 +26490,11 @@ negotiate security layer:i:1
   void _copyFromTerminal() async {
     final selection = _terminalController.selection;
     if (selection != null) {
-      final text = _terminal.buffer.getText(selection);
-      await Clipboard.setData(ClipboardData(text: text));
-      _showToast(t('copied'));
+      final text = _getSelectedText(selection);
+      if (text.isNotEmpty) {
+        await Clipboard.setData(ClipboardData(text: text));
+        _showToast(t('copied'));
+      }
     }
   }
 
@@ -27070,36 +26813,14 @@ negotiate security layer:i:1
     );
   }
 
-  // 兌換授權金鑰
+  // 個人版：不需要兌換授權金鑰
   Future<Map<String, dynamic>> _redeemLicenseKey(String key) async {
-    final authService = AuthService();
-    final token = await authService.getToken();
-    if (token == null) {
-      return {'success': false, 'message': t('not_logged_in')};
-    }
-
-    try {
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/license/redeem'),
-        headers: ApiConfig.authHeaders(token),
-        body: jsonEncode({'key': key}),
-      ).timeout(const Duration(seconds: 10));
-
-      return jsonDecode(response.body);
-    } catch (e) {
-      return {'success': false, 'message': t('network_error')};
-    }
+    return {'success': false, 'message': '個人版不支援授權金鑰兌換'};
   }
 
-  // 重新驗證 session
+  // 個人版：不需要驗證 session
   Future<void> _refreshUserSession() async {
-    final authService = AuthService();
-    final result = await authService.verifySession();
-    if (result.success && result.user != null) {
-      setState(() {
-        // 更新用戶狀態（如果需要）
-      });
-    }
+    // no-op
   }
 
   Widget _buildShortcutHelp(String shortcut, String description) {
@@ -27135,24 +26856,46 @@ negotiate security layer:i:1
   }
 
   // SSH 快速連線 - 自動嘗試所有金鑰
-  Future<void> _connectSSH(String host, int port, String username, String password) async {
-    final tab = _terminalTabs[_currentTabIndex];
+  Future<void> _connectSSH(String host, int port, String username, String password, {int? sshKeyId, String? authMode, String? sshKeyName}) async {
+
+    final tab = _terminalTabs[_activeTerminalTabIndex];
     tab.terminal.write('\r\n連線中 $username@$host:$port...\r\n');
     tab.terminal.write('(Ctrl+C 取消)\r\n');
+    debugPrint('[SSH] _connectSSH start host=$host port=$port user="$username" '
+        'pwLen=${password.length} sshKeyId=$sshKeyId authMode=$authMode');
 
     _isConnecting = true;
     _connectionCancelled = false;
+
+    // 早期驗證：username 為空會讓 dartssh2 卡在 handshake
+    if (username.trim().isEmpty) {
+      tab.terminal.write('[認證失敗: 使用者名稱為空，請在連線設定填寫 username]\r\n');
+      debugPrint('[SSH] aborting: username is empty');
+      _isConnecting = false;
+      _startShellForTab(tab);
+      return;
+    }
 
     try {
       // 先停止本地 shell
       _stopLocalShell(intentional: true);
 
-      // 建立 SSH socket
+      // 建立 SSH socket — 走 resilient helper 以避免 DNS 回 AAAA 但
+      // 目標只聽 IPv4 時無限期 hang 的情況（遠端主機常見）。
       SSHSocket socket;
       try {
-        socket = await SSHSocket.connect(host, port);
+        socket = await _connectSshSocketResilient(host, port,
+            total: const Duration(seconds: 15));
+      } on SocketException catch (e) {
+        // 使用 helper 拋出的可讀訊息（Cannot reach {host}:{port}）。
+        tab.terminal.write('[${e.message}]\r\n');
+        debugPrint('[SSH] socket connect failed: $e');
+        _isConnecting = false;
+        _startShellForTab(tab);
+        return;
       } catch (e) {
         tab.terminal.write('[連線失敗: $e]\r\n');
+        debugPrint('[SSH] socket connect failed: $e');
         _isConnecting = false;
         _startShellForTab(tab);
         return;
@@ -27164,13 +26907,45 @@ negotiate security layer:i:1
         return;
       }
 
-      // 載入所有 SSH 金鑰
-      final allKeys = await _loadAllSSHKeys();
+      // 載入 SSH 金鑰
+      List<Map<String, dynamic>> allKeys = [];
+      if (authMode == 'sshkey' && sshKeyId != null) {
+        // 指定了特定金鑰，只載入該金鑰
+        final dbKeys = await DbService().getSSHKeys();
+        debugPrint('[SSH] DB has ${dbKeys.length} keys; looking for id=$sshKeyId');
+        final match = dbKeys.where((k) => k['id'] == sshKeyId).toList();
+        if (match.isNotEmpty) {
+          final row = match.first;
+          final pk = (row['private_key'] ?? '').toString();
+          debugPrint('[SSH] matched key id=$sshKeyId name="${row['name']}" '
+              'pemLen=${pk.length} pemHead="${pk.length > 40 ? pk.substring(0, 40) : pk}" '
+              'hasPassphrase=${(row['passphrase'] ?? '').toString().isNotEmpty} '
+              'keyType=${row['key_type']}');
+          allKeys.add({
+            'id': row['id'],
+            'name': row['name'] ?? '',
+            'privateKey': pk,
+            'publicKey': row['public_key'] ?? '',
+            'passphrase': row['passphrase'] ?? '',
+            'hasPassphrase': (row['passphrase'] ?? '').toString().isNotEmpty,
+            'key_type': row['key_type'] ?? 'rsa',
+          });
+        } else {
+          tab.terminal.write('[找不到指定金鑰 ID=$sshKeyId]\r\n');
+          debugPrint('[SSH] no DB row with id=$sshKeyId');
+        }
+      } else {
+        allKeys = await _loadAllSSHKeys();
+        debugPrint('[SSH] _loadAllSSHKeys returned ${allKeys.length} keys');
+      }
       tab.terminal.write('[找到 ${allKeys.length} 組金鑰，嘗試自動配對...]\r\n');
 
       // 準備所有金鑰的 identities
       List<SSHKeyPair> identities = [];
       List<String> loadedKeyNames = [];
+      // 若使用者指定金鑰但載入失敗，記錄最後一次錯誤以便顯示
+      String? lastKeyError;
+      String? lastKeyErrorName;
 
       for (final keyData in allKeys) {
         try {
@@ -27178,7 +26953,10 @@ negotiate security layer:i:1
           final privateKeyPath = keyData['privateKeyPath'] as String?;
           final privateKeyContent = keyData['privateKey'] as String?;
           final hasPassphrase = keyData['hasPassphrase'] as bool? ?? false;
-          final storedPassphrase = keyData['passphrase'] as String?;  // 取得儲存的 passphrase
+          String? storedPassphrase = keyData['passphrase'] as String?;  // 取得儲存的 passphrase
+          if (storedPassphrase != null && storedPassphrase.isEmpty) {
+            storedPassphrase = null;
+          }
 
           String? pemContent;
 
@@ -27187,34 +26965,100 @@ negotiate security layer:i:1
             final keyFile = File(privateKeyPath);
             if (await keyFile.exists()) {
               pemContent = await keyFile.readAsString();
+              debugPrint('[SSH] read PEM from disk path=$privateKeyPath len=${pemContent.length}');
+            } else {
+              debugPrint('[SSH] privateKeyPath does not exist: $privateKeyPath');
             }
           }
 
-          // 備用：使用伺服器同步的金鑰
+          // 備用：使用 DB / 伺服器同步的金鑰
           if (pemContent == null && privateKeyContent != null && privateKeyContent.isNotEmpty) {
             pemContent = privateKeyContent;
+            debugPrint('[SSH] using PEM from DB row len=${pemContent.length}');
           }
 
-          if (pemContent != null) {
-            try {
-              // 使用儲存的 passphrase 載入金鑰
-              final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
-              identities.addAll(keyPairs);
-              loadedKeyNames.add(keyName);
-            } catch (e) {
-              // 金鑰可能需要 passphrase 但沒有儲存，或格式不支援
-              if (e.toString().contains('passphrase') || e.toString().contains('encrypted')) {
-                if (hasPassphrase && storedPassphrase == null) {
-                  tab.terminal.write('[跳過 $keyName: 需重新輸入密碼]\r\n');
-                } else {
-                  tab.terminal.write('[跳過 $keyName: 密碼錯誤或金鑰損壞]\r\n');
+          if (pemContent == null || pemContent.isEmpty) {
+            tab.terminal.write('[跳過 $keyName: 找不到私鑰內容]\r\n');
+            lastKeyError = 'private key is empty';
+            lastKeyErrorName = keyName;
+            debugPrint('[SSH] skip $keyName: empty PEM');
+            continue;
+          }
+
+          // Sanity check PEM header — 協助診斷「DB 存的是路徑不是 PEM」
+          if (!pemContent.trimLeft().startsWith('-----BEGIN')) {
+            final head = pemContent.length > 40 ? pemContent.substring(0, 40) : pemContent;
+            tab.terminal.write('[跳過 $keyName: 私鑰格式異常，開頭="$head"]\r\n');
+            lastKeyError = 'PEM missing -----BEGIN header';
+            lastKeyErrorName = keyName;
+            debugPrint('[SSH] skip $keyName: PEM head="$head"');
+            continue;
+          }
+
+          // 嘗試以儲存的 passphrase 載入
+          bool loaded = false;
+          try {
+            final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
+            identities.addAll(keyPairs);
+            loadedKeyNames.add(keyName);
+            loaded = true;
+            debugPrint('[SSH] key "$keyName" loaded (pairs=${keyPairs.length})');
+          } catch (e) {
+            final msg = e.toString();
+            debugPrint('[SSH] key "$keyName" fromPem failed: $msg');
+            // 若是 passphrase 問題，彈出對話框讓使用者輸入
+            final isPassphraseError = e is SSHKeyDecryptError ||
+                msg.contains('passphrase') ||
+                msg.contains('encrypted') ||
+                msg.contains('Invalid passphrase') ||
+                msg.contains('Private key is encrypted');
+            if (isPassphraseError && mounted) {
+              tab.terminal.write('[金鑰 $keyName 需要密碼，請輸入...]\r\n');
+              final pass = await _showPassphraseDialog(keyName);
+              if (pass == null) {
+                tab.terminal.write('[已取消輸入密碼]\r\n');
+                lastKeyError = 'passphrase required (cancelled)';
+                lastKeyErrorName = keyName;
+              } else {
+                try {
+                  final keyPairs = SSHKeyPair.fromPem(pemContent, pass);
+                  identities.addAll(keyPairs);
+                  loadedKeyNames.add(keyName);
+                  loaded = true;
+                  debugPrint('[SSH] key "$keyName" loaded after passphrase prompt');
+                  // 若 DB 原本沒存過 passphrase，保存以便下次使用
+                  if (!hasPassphrase || storedPassphrase == null) {
+                    try {
+                      await _savePassphraseToKey(keyName, pass);
+                      // 也寫回 DB（getSSHKeys() 會在下次讀到）
+                      final rowId = keyData['id'];
+                      if (rowId is int) {
+                        // 重新加密存入 — 複用 insertSSHKey 的加密邏輯不直接可用，
+                        // 這裡借用 updateSSHKey 直接寫 raw，_decryptSensitive 會相容明文。
+                        await DbService().updateSSHKey(rowId, {'passphrase': pass});
+                      }
+                      tab.terminal.write('[已記住金鑰密碼]\r\n');
+                    } catch (saveErr) {
+                      debugPrint('[SSH] save passphrase failed: $saveErr');
+                    }
+                  }
+                } catch (e2) {
+                  tab.terminal.write('[跳過 $keyName: 密碼錯誤 ($e2)]\r\n');
+                  lastKeyError = 'wrong passphrase: $e2';
+                  lastKeyErrorName = keyName;
+                  debugPrint('[SSH] key "$keyName" second fromPem failed: $e2');
                 }
               }
-              // 其他錯誤靜默跳過
+            } else {
+              tab.terminal.write('[跳過 $keyName: 解析失敗 ($msg)]\r\n');
+              lastKeyError = msg;
+              lastKeyErrorName = keyName;
             }
           }
+          if (!loaded) continue;
         } catch (e) {
-          // 跳過載入失敗的金鑰
+          tab.terminal.write('[金鑰載入例外: $e]\r\n');
+          debugPrint('[SSH] outer key-load exception: $e');
         }
       }
 
@@ -27222,27 +27066,103 @@ negotiate security layer:i:1
         tab.terminal.write('[載入金鑰: ${loadedKeyNames.join(", ")}]\r\n');
       }
 
+      // 若使用者明確指定 sshkey 認證但沒有任何 identity 可用，提早中止
+      if (authMode == 'sshkey' && identities.isEmpty) {
+        tab.terminal.write('[認證失敗: 無可用金鑰]\r\n');
+        if (lastKeyErrorName != null) {
+          tab.terminal.write('  └─ 金鑰「$lastKeyErrorName」: ${lastKeyError ?? "載入失敗"}\r\n');
+        }
+        tab.terminal.write('  └─ 請確認該金鑰已於 SSH Keys 頁面建立或匯入\r\n');
+        socket.close();
+        _isConnecting = false;
+        _startShellForTab(tab);
+        return;
+      }
+
+      // Host-key TOFU: 先把已知 fingerprint 預載成同步可讀，
+      // 因為 dartssh2 的 onVerifyHostKey 是同步 callback。
+      String? knownHostKey;
+      final hostKeySettingKey = 'host_key:$host:$port';
+      try {
+        knownHostKey = await DbService().getSetting(hostKeySettingKey);
+      } catch (e) {
+        debugPrint('[SSH] read TOFU host_key failed: $e');
+      }
+      bool tofuMismatch = false;
+
       // 建立 SSH client，嘗試金鑰認證
       SSHClient client;
       try {
+        debugPrint('[SSH] creating SSHClient identities=${identities.length} '
+            'passwordAvailable=${password.isNotEmpty}');
         client = SSHClient(
           socket,
           username: username,
-          identities: identities,
+          identities: identities.isNotEmpty ? identities : null,
+          // Host-key TOFU — 第一次連線記錄 fingerprint，之後比對不一致就拒絕。
+          onVerifyHostKey: (type, fingerprint) {
+            final current = '$type:$fingerprint';
+            if (knownHostKey == null || knownHostKey.isEmpty) {
+              // 首次：記錄、接受（不阻塞 handshake）。
+              // ignore: discarded_futures
+              DbService()
+                  .setSetting(hostKeySettingKey, current)
+                  .catchError((e) =>
+                      debugPrint('[SSH] persist host_key failed: $e'));
+              return true;
+            }
+            if (knownHostKey == current) return true;
+            tofuMismatch = true;
+            return false;
+          },
           onPasswordRequest: () {
-            // 如果金鑰全部失敗，嘗試密碼認證
             if (password.isNotEmpty) {
               tab.terminal.write('[嘗試密碼認證...]\r\n');
+              debugPrint('[SSH] server requested password, providing stored password');
               return password;
             }
+            debugPrint('[SSH] server requested password, none available');
             return null;
           },
         );
 
-        await client.authenticated;
+        // 認證加 20 秒 timeout — 避免伺服器不回應時永遠卡住 UI
+        await client.authenticated.timeout(
+          const Duration(seconds: 20),
+          onTimeout: () {
+            throw TimeoutException('SSH 認證逾時 (20 秒)');
+          },
+        );
         tab.terminal.write('[認證成功!]\r\n');
+        debugPrint('[SSH] authenticated OK user=$username');
       } catch (e) {
-        tab.terminal.write('[認證失敗: $e]\r\n');
+        debugPrint('[SSH] authentication failed (${e.runtimeType}): $e');
+        // TOFU fingerprint 不符 — 優先顯示這個錯誤，避免被 generic 錯誤蓋過
+        if (tofuMismatch) {
+          tab.terminal.write(
+              '\x1b[31m[Host key mismatch: $host:$port 的 fingerprint 與上次不同，連線已中止]\x1b[0m\r\n');
+          tab.terminal.write(
+              '  └─ 若這是預期的變更（例如重裝機器），請到「設定」刪除 host_key:$host:$port\r\n');
+        }
+        // 依錯誤類別給出可操作訊息
+        else if (e is SSHAuthFailError) {
+          tab.terminal.write('\x1b[31m[認證失敗: 伺服器拒絕所有認證方式]\x1b[0m\r\n');
+          if (authMode == 'sshkey' && loadedKeyNames.isNotEmpty) {
+            tab.terminal.write('  └─ 金鑰「${loadedKeyNames.join(", ")}」的 public key 可能不在遠端 ~/.ssh/authorized_keys\r\n');
+            tab.terminal.write('  └─ 請在遠端執行：\r\n');
+            tab.terminal.write('       echo "<你的 public key>" >> ~/.ssh/authorized_keys\r\n');
+            tab.terminal.write('       chmod 600 ~/.ssh/authorized_keys\r\n');
+          } else if (password.isEmpty) {
+            tab.terminal.write('  └─ 未提供密碼且無可用金鑰\r\n');
+          } else {
+            tab.terminal.write('  └─ 使用者名稱或密碼錯誤\r\n');
+          }
+        } else if (e is SSHAuthAbortError) {
+          tab.terminal.write('\x1b[31m[認證中止: $e]\x1b[0m\r\n');
+          tab.terminal.write('  └─ 可能是網路問題或伺服器拒絕連線\r\n');
+        } else {
+          tab.terminal.write('\x1b[31m[認證失敗: $e]\x1b[0m\r\n');
+        }
         socket.close();
         _isConnecting = false;
         _startShellForTab(tab);
@@ -27258,6 +27178,7 @@ negotiate security layer:i:1
       // 建立 SSH session
       final session = await client.shell(
         pty: SSHPtyConfig(
+          type: 'xterm-256color',
           width: tab.terminal.viewWidth,
           height: tab.terminal.viewHeight,
         ),
@@ -27270,9 +27191,11 @@ negotiate security layer:i:1
       tab.connectedHost = '$username@$host';
       tab.name = '$username@${host.split('.').first}';
 
-      // 取得初始工作目錄
+      // 取得初始工作目錄（最多等 3 秒 — 超時就略過，不能讓初始化卡住 shell 綁定）
       try {
-        final pwdResult = await client.run('pwd');
+        final pwdResult = await client
+            .run('pwd')
+            .timeout(const Duration(seconds: 3));
         final initialPath = String.fromCharCodes(pwdResult).trim();
         if (initialPath.isNotEmpty && initialPath.startsWith('/')) {
           tab.currentRemotePath = initialPath;
@@ -27281,13 +27204,23 @@ negotiate security layer:i:1
         debugPrint('[SSH] 無法取得初始路徑: $e');
       }
 
-      // 監聽輸出
+      // 綁定終端輸入 → SSH session（讓使用者能打字）
+      tab.terminal.onOutput = (data) {
+        session.write(utf8.encode(data));
+      };
+
+      // 終端大小變更 → SSH session
+      tab.terminal.onResize = (width, height, pixelWidth, pixelHeight) {
+        session.resizeTerminal(width, height);
+      };
+
+      // 監聯輸出（UTF-8 解碼，支援中日文）
       session.stdout.listen((data) {
-        tab.terminal.write(String.fromCharCodes(data));
+        tab.terminal.write(utf8.decode(data, allowMalformed: true));
       });
 
       session.stderr.listen((data) {
-        tab.terminal.write(String.fromCharCodes(data));
+        tab.terminal.write(utf8.decode(data, allowMalformed: true));
       });
 
       session.done.then((_) {
@@ -27315,7 +27248,20 @@ negotiate security layer:i:1
     List<Map<String, dynamic>> allKeys = [];
 
     try {
-      // 從本地載入
+      // 從 DB 載入（Personal 版主要來源）
+      final dbKeys = await DbService().getSSHKeys();
+      for (final k in dbKeys) {
+        allKeys.add({
+          'name': k['name'] ?? '',
+          'privateKey': k['private_key'] ?? '',
+          'publicKey': k['public_key'] ?? '',
+          'passphrase': k['passphrase'] ?? '',
+          'hasPassphrase': (k['passphrase'] ?? '').toString().isNotEmpty,
+          'key_type': k['key_type'] ?? 'rsa',
+        });
+      }
+
+      // 也嘗試從 SharedPreferences 載入（相容舊版）
       final prefs = await SharedPreferences.getInstance();
       final keysJson = prefs.getString('ssh_keys');
       if (keysJson != null) {
@@ -27323,18 +27269,6 @@ negotiate security layer:i:1
         for (final key in keysList) {
           if (key is Map<String, dynamic>) {
             allKeys.add(key);
-          }
-        }
-      }
-
-      // 從伺服器載入 (如果有登入)
-      final serverKeys = await SyncService().getSSHKeys();
-      if (serverKeys.isNotEmpty) {
-        for (final serverKey in serverKeys) {
-          // 檢查是否已存在（by name）
-          final exists = allKeys.any((k) => k['name'] == serverKey['name']);
-          if (!exists) {
-            allKeys.add(serverKey);
           }
         }
       }
@@ -27368,63 +27302,12 @@ negotiate security layer:i:1
         }
       }
 
-      // 如果本地沒有，從伺服器取得金鑰資料並加入本地
-      if (!found) {
-        try {
-          final syncService = SyncService();
-          final serverKeys = await syncService.getSSHKeys();
-          for (final serverKey in serverKeys) {
-            if (serverKey['name'] == keyName) {
-              // 建立本地記錄
-              final localKey = Map<String, dynamic>.from(serverKey);
-              localKey['passphrase'] = passphrase;
-              localKey['hasPassphrase'] = true;
-              keys.add(localKey);
-              found = true;
-              print('[SSH] Created local key with passphrase for: $keyName');
-              break;
-            }
-          }
-        } catch (e) {
-          print('[SSH] Error getting server key: $e');
-        }
-      }
+      // 個人版：不從伺服器取得金鑰
 
       if (found) {
         // 儲存到本地
         await prefs.setString('ssh_keys', jsonEncode(keys));
         print('[SSH] Saved to local storage');
-
-        // 同步 passphrase 到伺服器
-        final syncService = SyncService();
-        for (final key in keys) {
-          if (key['name'] == keyName) {
-            String privateKeyContent = key['privateKey'] ?? '';
-            if (privateKeyContent.isEmpty && key['privateKeyPath'] != null) {
-              try {
-                final keyFile = File(key['privateKeyPath']);
-                if (await keyFile.exists()) {
-                  privateKeyContent = await keyFile.readAsString();
-                }
-              } catch (e) {
-                print('[SSH] Error reading private key: $e');
-              }
-            }
-
-            if (privateKeyContent.isNotEmpty) {
-              await syncService.saveSSHKey(
-                name: key['name'] ?? '',
-                keyType: key['type'] ?? 'ed25519',
-                publicKey: key['publicKey'] ?? '',
-                privateKey: privateKeyContent,
-                hasPassphrase: true,
-                passphrase: passphrase,
-              );
-              print('[SSH] Synced passphrase to server');
-            }
-            break;
-          }
-        }
       }
     } catch (e) {
       print('[SSH] Error saving passphrase: $e');

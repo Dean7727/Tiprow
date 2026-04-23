@@ -1,78 +1,176 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import '../config/api_config.dart';
+import 'api_key_service.dart';
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Typed errors — the AI dialog classifies raw HTTP / socket failures into
+// these named exceptions so the UI can render bespoke human messages +
+// the right CTA. See docs/AI_DIALOG_SPEC.md §5 for the taxonomy.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Base class for every AI-related failure surfaced to the UI.
+///
+/// The UI is expected to switch on the concrete subtype; the `message`
+/// field holds a short, debuggable reason (never user-facing text).
+abstract class AiError implements Exception {
+  final String provider;
+  final String message;
+  final int? statusCode;
+  const AiError(this.provider, this.message, {this.statusCode});
+
+  @override
+  String toString() => '$runtimeType($provider, $statusCode): $message';
+}
+
+/// 401 / 403 — invalid key, expired token, disabled org.
+class AiAuthError extends AiError {
+  const AiAuthError(super.provider, super.message, {super.statusCode});
+}
+
+/// 429 — provider is rate-limiting us.
+class AiRateLimitError extends AiError {
+  const AiRateLimitError(super.provider, super.message, {super.statusCode});
+}
+
+/// 402 / "insufficient_quota" / "billing" — account is out of credits.
+class AiQuotaError extends AiError {
+  const AiQuotaError(super.provider, super.message, {super.statusCode});
+}
+
+/// DNS / socket / TLS — can't even reach the server.
+class AiNetworkError extends AiError {
+  const AiNetworkError(super.provider, super.message);
+}
+
+/// Request took longer than our hard timeout.
+class AiTimeoutError extends AiError {
+  const AiTimeoutError(super.provider, super.message);
+}
+
+/// Any 5xx.
+class AiServerError extends AiError {
+  const AiServerError(super.provider, super.message, {super.statusCode});
+}
+
+/// Catch-all (malformed JSON, parse failure, etc).
+class AiUnknownError extends AiError {
+  const AiUnknownError(super.provider, super.message, {super.statusCode});
+}
+
+/// User hit Stop mid-stream. Not actually an error; thrown so streaming
+/// callers can distinguish "user aborted" from "network blew up".
+class AiCancelledError extends AiError {
+  const AiCancelledError(String provider) : super(provider, 'cancelled');
+}
+
+/// Classify a raw exception or (statusCode, body) into an AiError subtype.
+AiError classifyAiError({
+  required String provider,
+  int? statusCode,
+  String? body,
+  Object? rawError,
+}) {
+  // Raw exception path (no HTTP response received).
+  if (rawError != null) {
+    if (rawError is AiError) return rawError;
+    if (rawError is TimeoutException) {
+      return AiTimeoutError(provider, rawError.message ?? 'timeout');
+    }
+    if (rawError is SocketException ||
+        rawError is HandshakeException ||
+        rawError is HttpException) {
+      return AiNetworkError(provider, rawError.toString());
+    }
+    // http.ClientException often means "client was closed mid-flight"
+    // which for us means user cancelled.
+    if (rawError.runtimeType.toString() == 'ClientException') {
+      final msg = rawError.toString().toLowerCase();
+      if (msg.contains('closed') || msg.contains('cancelled')) {
+        return AiCancelledError(provider);
+      }
+      return AiNetworkError(provider, rawError.toString());
+    }
+  }
+
+  // HTTP response path.
+  if (statusCode != null) {
+    final lowerBody = (body ?? '').toLowerCase();
+    if (statusCode == 401 || statusCode == 403) {
+      return AiAuthError(provider, body ?? 'unauthorized',
+          statusCode: statusCode);
+    }
+    if (statusCode == 429) {
+      return AiRateLimitError(provider, body ?? 'rate limited',
+          statusCode: statusCode);
+    }
+    if (statusCode == 402 ||
+        lowerBody.contains('insufficient_quota') ||
+        lowerBody.contains('quota') && lowerBody.contains('exceed')) {
+      return AiQuotaError(provider, body ?? 'quota exceeded',
+          statusCode: statusCode);
+    }
+    if (statusCode >= 500 && statusCode < 600) {
+      return AiServerError(provider, body ?? 'server error',
+          statusCode: statusCode);
+    }
+    return AiUnknownError(provider, body ?? 'http $statusCode',
+        statusCode: statusCode);
+  }
+
+  return AiUnknownError(provider, rawError?.toString() ?? 'unknown');
+}
 
 class AIService {
-  String? _authToken;
+  final _apiKeyService = ApiKeyService();
+
   bool _isAvailable = false;
-  String _modelName = 'llama3.2';
-  bool _hasPermission = false;
-  bool _isAdmin = false;
-  String _tier = 'none';
-  String _licenseType = 'none';
-  bool _licenseValid = false;
-  bool _licenseExpired = false;
+  bool _hasPermission = true;
   String _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。協助使用者處理 shell 指令、SSH 連線和系統管理任務。請簡潔扼要地提供實用的解決方案。';
 
-  // 取消請求標誌
   bool _cancelRequested = false;
   http.Client? _httpClient;
-
-  // Token 限額（從後台同步）
-  Map<String, int> _dailyLimits = {'input': 0, 'output': 0};
-  Map<String, int> _dailyUsage = {'input': 0, 'output': 0};
-  Map<String, int> _remaining = {'input': 0, 'output': 0};
 
   // Singleton
   static final AIService _instance = AIService._internal();
   factory AIService() => _instance;
   AIService._internal();
 
-  String get modelName => _modelName;
-  bool get isAvailable => _isAvailable && _hasPermission;
+  String get modelName => _apiKeyService.modelName;
+  bool get isAvailable => _isAvailable;
   bool get hasPermission => _hasPermission;
-  bool get isAdmin => _isAdmin;
-  String get tier => _tier;
+  bool get isAdmin => true;
+  String get tier => 'personal';
   String get systemPrompt => _systemPrompt;
-  String get licenseType => _licenseType;
-  bool get licenseValid => _licenseValid;
-  bool get licenseExpired => _licenseExpired;
-  String get debugInfo => 'license_type=$_licenseType, valid=$_licenseValid, expired=$_licenseExpired, tier=$_tier, has_permission=$_hasPermission, available=$_isAvailable';
+  String get licenseType => 'personal';
+  bool get licenseValid => true;
+  bool get licenseExpired => false;
+  String get debugInfo =>
+      'provider=${_apiKeyService.currentProvider.name}, '
+      'auth=${_apiKeyService.authMethod.name}, '
+      'hasKey=${_apiKeyService.hasApiKey}, '
+      'model=${_apiKeyService.modelName}';
 
-  // Token 限額 getters
-  Map<String, int> get dailyLimits => _dailyLimits;
-  Map<String, int> get dailyUsage => _dailyUsage;
-  Map<String, int> get remaining => _remaining;
-  int get inputRemaining => _remaining['input'] ?? 0;
-  int get outputRemaining => _remaining['output'] ?? 0;
-  int get inputLimit => _dailyLimits['input'] ?? 0;
-  int get outputLimit => _dailyLimits['output'] ?? 0;
-  int get inputUsed => _dailyUsage['input'] ?? 0;
-  int get outputUsed => _dailyUsage['output'] ?? 0;
-  int get totalLimit => inputLimit + outputLimit;
-  int get totalUsed => inputUsed + outputUsed;
+  // 個人版無限制
+  Map<String, int> get dailyLimits => {'input': 999999999, 'output': 999999999};
+  Map<String, int> get dailyUsage => {'input': 0, 'output': 0};
+  Map<String, int> get remaining => {'input': 999999999, 'output': 999999999};
+  int get inputRemaining => 999999999;
+  int get outputRemaining => 999999999;
+  int get inputLimit => 999999999;
+  int get outputLimit => 999999999;
+  int get inputUsed => 0;
+  int get outputUsed => 0;
+  int get totalLimit => 999999999;
+  int get totalUsed => 0;
+  bool get isOverLimit => false;
+  bool get isNearLimit => false;
+  double get usedPercentage => 0;
 
-  /// 檢查是否已用完
-  bool get isOverLimit => inputUsed >= inputLimit || outputUsed >= outputLimit;
+  void setAuthToken(String token) {}
 
-  /// 檢查是否接近限制 (80%)
-  bool get isNearLimit {
-    if (totalLimit == 0) return false;
-    return (totalUsed / totalLimit * 100) >= 80;
-  }
-
-  /// 已使用百分比
-  double get usedPercentage {
-    if (totalLimit == 0) return 100;
-    return (totalUsed / totalLimit * 100).clamp(0, 100);
-  }
-
-  void setAuthToken(String token) {
-    _authToken = token;
-  }
-
-  /// 取消正在進行的請求
   void cancelRequest() {
     _cancelRequested = true;
     _httpClient?.close();
@@ -80,29 +178,30 @@ class AIService {
     print('[AIService] Request cancelled');
   }
 
-  /// 重置取消標誌
   void resetCancel() {
     _cancelRequested = false;
   }
 
-  /// 是否已請求取消
   bool get isCancelled => _cancelRequested;
 
-  /// 設定自訂系統提示詞
   void setCustomPrompt(String prompt) {
     if (prompt.isNotEmpty) {
       _systemPrompt = prompt;
     } else {
-      // 如果是空的，恢復預設
       _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。協助使用者處理 shell 指令、SSH 連線和系統管理任務。請簡潔扼要地提供實用的解決方案。';
     }
   }
 
-  Future<void> initialize() async {
-    await checkAvailability();
-    await loadSettingsFromBackend();
-    // 載入本地自訂 Prompt
+  Future<void> initializeLocal() async {
+    await _apiKeyService.initialize();
+    _isAvailable = _apiKeyService.hasApiKey;
+    _hasPermission = true;
     await _loadCustomPromptFromLocal();
+    print('[AIService] Local init: available=$_isAvailable, $debugInfo');
+  }
+
+  Future<void> initialize() async {
+    await initializeLocal();
   }
 
   Future<void> _loadCustomPromptFromLocal() async {
@@ -114,480 +213,707 @@ class AIService {
   }
 
   Future<bool> checkAvailability() async {
-    if (_authToken == null) {
-      _isAvailable = false;
-      _hasPermission = false;
-      print('[AIService] No auth token');
-      return false;
-    }
-
-    try {
-      print('[AIService] Checking availability...');
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/ai/status'),
-        headers: ApiConfig.authHeaders(_authToken!),
-      ).timeout(const Duration(seconds: 10));
-
-      print('[AIService] Response: ${response.statusCode}');
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        _isAvailable = data['available'] ?? false;
-        _hasPermission = data['has_permission'] ?? false;
-        _isAdmin = data['is_admin'] ?? false;
-        _tier = data['tier'] ?? 'none';
-        _licenseType = data['license_type'] ?? 'none';
-        _licenseValid = data['license_valid'] ?? false;
-        _licenseExpired = data['license_expired'] ?? false;
-
-        // 調試資訊
-        print('[AIService] $debugInfo');
-
-        // 如果後端沒有返回模型，保持當前設定
-        if (data['model'] != null) {
-          _modelName = data['model'];
-        }
-
-        // 解析 Token 限額（從後台同步）
-        if (data['daily_limits'] != null) {
-          _dailyLimits = {
-            'input': data['daily_limits']['input'] ?? 0,
-            'output': data['daily_limits']['output'] ?? 0,
-          };
-          print('[AIService] daily_limits: $_dailyLimits');
-        }
-        if (data['daily_usage'] != null) {
-          _dailyUsage = {
-            'input': data['daily_usage']['input'] ?? 0,
-            'output': data['daily_usage']['output'] ?? 0,
-          };
-        }
-        if (data['remaining'] != null) {
-          _remaining = {
-            'input': data['remaining']['input'] ?? 0,
-            'output': data['remaining']['output'] ?? 0,
-          };
-        }
-
-        return _isAvailable && _hasPermission;
-      } else {
-        print('[AIService] Error: HTTP ${response.statusCode} - ${response.body}');
-        _isAvailable = false;
-        _hasPermission = false;
-      }
-    } catch (e) {
-      print('[AIService] Exception: $e');
-      _isAvailable = false;
-      _hasPermission = false;
-    }
-    return false;
+    _isAvailable = _apiKeyService.hasApiKey;
+    _hasPermission = true;
+    return _isAvailable;
   }
 
-  /// 從後端載入用戶 AI 設定
-  Future<void> loadSettingsFromBackend() async {
-    if (_authToken == null) return;
-
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/ai/settings'),
-        headers: ApiConfig.authHeaders(_authToken!),
-      ).timeout(const Duration(seconds: 5));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['settings'] != null) {
-          final settings = data['settings'];
-          _modelName = settings['default_model'] ?? _modelName;
-          if (settings['system_prompt'] != null && settings['system_prompt'].isNotEmpty) {
-            _systemPrompt = settings['system_prompt'];
-          }
-          _hasPermission = data['has_permission'] ?? _hasPermission;
-          _tier = data['tier'] ?? _tier;
-
-          // 同時保存到本地
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('ai_model', _modelName);
-          await prefs.setString('ai_system_prompt', _systemPrompt);
-        }
-      }
-    } catch (e) {
-      // 如果後端載入失敗，嘗試從本地載入
-      final prefs = await SharedPreferences.getInstance();
-      _modelName = prefs.getString('ai_model') ?? _modelName;
-      _systemPrompt = prefs.getString('ai_system_prompt') ?? _systemPrompt;
-    }
-  }
-
-  /// 儲存用戶 AI 設定到後端
-  Future<bool> saveSettingsToBackend() async {
-    if (_authToken == null) return false;
-
-    try {
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/ai/settings'),
-        headers: ApiConfig.authHeaders(_authToken!),
-        body: jsonEncode({
-          'default_model': _modelName,
-          'system_prompt': _systemPrompt,
-        }),
-      ).timeout(const Duration(seconds: 5));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        return data['success'] == true;
-      }
-    } catch (e) {
-      // 忽略錯誤
-    }
-    return false;
-  }
+  Future<void> loadSettingsFromBackend() async {}
+  Future<bool> saveSettingsToBackend() async => true;
 
   Future<List<String>> getAvailableModels() async {
-    if (_authToken == null) return [_modelName];
-
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/ai/models'),
-        headers: ApiConfig.authHeaders(_authToken!),
-      ).timeout(const Duration(seconds: 5));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        return List<String>.from(data['models'] ?? [_modelName]);
-      }
-    } catch (e) {
-      // Ignore
+    if (_apiKeyService.currentProvider == AIProvider.ollama) {
+      final ollamaModels = await _apiKeyService.getOllamaModels();
+      if (ollamaModels.isNotEmpty) return ollamaModels;
     }
-    return [_modelName];
+    return _apiKeyService.getAvailableModels();
   }
 
-  /// 設定模型並儲存到後端和本地
   Future<void> setModel(String model) async {
-    _modelName = model;
-
-    // 儲存到本地
+    await _apiKeyService.setModelName(model);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('ai_model', model);
-
-    // 儲存到後端
-    await saveSettingsToBackend();
   }
 
-  /// 設定 System Prompt 並儲存到後端和本地
   Future<void> setSystemPrompt(String prompt) async {
     _systemPrompt = prompt;
-
-    // 儲存到本地
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('ai_system_prompt', prompt);
-
-    // 儲存到後端
-    await saveSettingsToBackend();
+    await prefs.setString('ai_custom_prompt', prompt);
   }
 
-  /// 獲取用戶 AI 使用量
-  Future<Map<String, dynamic>?> getUsage() async {
-    if (_authToken == null) return null;
+  Future<Map<String, dynamic>?> getUsage() async => null;
 
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/ai/usage'),
-        headers: ApiConfig.authHeaders(_authToken!),
-      ).timeout(const Duration(seconds: 5));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true) {
-          return data['usage'];
-        }
-      }
-    } catch (e) {
-      // Ignore
-    }
-    return null;
-  }
-
-  /// 透過後端 Server 呼叫 AI，解析使用者請求
+  /// 主要 AI 呼叫入口
   Future<AICommandResult> parseCommand(String userInput, {String? context}) async {
-    if (_authToken == null) {
+    if (!_apiKeyService.hasApiKey) {
       return AICommandResult(
         success: false,
-        message: 'Not authenticated',
+        message: '尚未設定 API Key 或 Setup Token，請到設定頁面設定',
       );
     }
 
-    if (!_hasPermission) {
-      return AICommandResult(
-        success: false,
-        message: 'You do not have permission to use AI features. Please upgrade your plan.',
-      );
-    }
-
-    try {
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/ai/command'),
-        headers: ApiConfig.authHeaders(_authToken!),
-        body: jsonEncode({
-          'prompt': userInput,
-          'context': context,
-          'model': _modelName,
-        }),
-      ).timeout(const Duration(seconds: 60));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-
-        if (data['success'] == true) {
-          final output = data['response'] as String? ?? '';
-
-          // 提取 token 使用量
-          final usage = data['usage'] as Map<String, dynamic>?;
-          final promptTokens = usage?['prompt_tokens'] as int?;
-          final completionTokens = usage?['completion_tokens'] as int?;
-          final totalTokens = usage?['total_tokens'] as int?;
-
-          if (output.startsWith('ASK:')) {
-            return AICommandResult(
-              success: true,
-              needsInput: true,
-              message: output.substring(4).trim(),
-              promptTokens: promptTokens,
-              completionTokens: completionTokens,
-              totalTokens: totalTokens,
-            );
-          } else if (output.startsWith('WARN:')) {
-            return AICommandResult(
-              success: true,
-              isWarning: true,
-              message: output.substring(5).trim(),
-              promptTokens: promptTokens,
-              completionTokens: completionTokens,
-              totalTokens: totalTokens,
-            );
-          } else {
-            // Determine if output is a command or explanation
-            final isLikelyCommand = _isLikelyCommand(output);
-            if (isLikelyCommand) {
-              // Extract command if wrapped in code block
-              String command = output;
-              final codeBlockMatch = RegExp(r'```(?:bash|powershell|sh|cmd)?\n?(.*?)\n?```', dotAll: true).firstMatch(output);
-              if (codeBlockMatch != null) {
-                command = codeBlockMatch.group(1)?.trim() ?? output;
-              }
-              return AICommandResult(
-                success: true,
-                command: command.trim(),
-                promptTokens: promptTokens,
-                completionTokens: completionTokens,
-                totalTokens: totalTokens,
-              );
-            } else {
-              // It's an explanation, not a command
-              return AICommandResult(
-                success: true,
-                message: output,
-                promptTokens: promptTokens,
-                completionTokens: completionTokens,
-                totalTokens: totalTokens,
-              );
-            }
-          }
-        } else {
-          return AICommandResult(
-            success: false,
-            message: data['message'] ?? 'AI request failed',
-          );
-        }
-      } else if (response.statusCode == 403) {
-        return AICommandResult(
-          success: false,
-          message: 'Permission denied. Please upgrade your plan to use AI features.',
-        );
-      } else {
-        return AICommandResult(
-          success: false,
-          message: 'AI request failed: ${response.statusCode}',
-        );
-      }
-    } catch (e) {
-      return AICommandResult(
-        success: false,
-        message: 'AI error: $e',
-      );
-    }
-  }
-
-  /// 分析錯誤並提供修復建議
-  Future<AICommandResult> analyzeError(String errorOutput) async {
-    if (_authToken == null || !_hasPermission) {
-      return AICommandResult(
-        success: false,
-        message: 'AI service not available.',
-      );
-    }
-
-    try {
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/ai/analyze'),
-        headers: ApiConfig.authHeaders(_authToken!),
-        body: jsonEncode({
-          'error': errorOutput,
-          'model': _modelName,
-        }),
-      ).timeout(const Duration(seconds: 30));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-
-        if (data['success'] == true) {
-          return AICommandResult(
-            success: true,
-            message: data['explanation'],
-            command: data['fix_command'],
-          );
-        }
-      }
-    } catch (e) {
-      return AICommandResult(
-        success: false,
-        message: 'AI error: $e',
-      );
-    }
-
-    return AICommandResult(success: false, message: 'Unknown error');
-  }
-
-  /// Agent 模式 - 可執行多步驟任務
-  Future<AgentResponse> runAgent({
-    required String task,
-    List<Map<String, dynamic>> history = const [],
-    String? context,
-  }) async {
-    if (_authToken == null) {
-      return AgentResponse(
-        success: false,
-        message: 'Not authenticated',
-      );
-    }
-
-    if (!_hasPermission) {
-      return AgentResponse(
-        success: false,
-        message: 'No AI permission',
-      );
-    }
-
-    // 檢查是否已取消
     if (_cancelRequested) {
       _cancelRequested = false;
-      return AgentResponse(
-        success: false,
-        message: '已取消',
-      );
+      return AICommandResult(success: false, message: '已取消');
     }
 
     try {
-      // 使用可取消的 http client
-      _httpClient = http.Client();
+      final prompt = context != null
+          ? '上下文:\n$context\n\n使用者請求: $userInput'
+          : userInput;
+
+      final responseText = await _callProvider(prompt);
+
+      if (responseText.startsWith('ASK:')) {
+        return AICommandResult(success: true, needsInput: true, message: responseText.substring(4).trim());
+      } else if (responseText.startsWith('WARN:')) {
+        return AICommandResult(success: true, isWarning: true, message: responseText.substring(5).trim());
+      } else {
+        final isCmd = _isLikelyCommand(responseText);
+        if (isCmd) {
+          String command = responseText;
+          final m = RegExp(r'```(?:bash|powershell|sh|cmd)?\n?(.*?)\n?```', dotAll: true).firstMatch(responseText);
+          if (m != null) command = m.group(1)?.trim() ?? responseText;
+          return AICommandResult(success: true, command: command.trim());
+        } else {
+          return AICommandResult(success: true, message: responseText);
+        }
+      }
+    } catch (e) {
+      if (_cancelRequested) {
+        _cancelRequested = false;
+        return AICommandResult(success: false, message: '已取消');
+      }
+      return AICommandResult(success: false, message: 'AI 錯誤: $e');
+    }
+  }
+
+  /// 根據目前 Provider 呼叫對應 API
+  Future<String> _callProvider(String prompt) async {
+    switch (_apiKeyService.currentProvider) {
+      case AIProvider.anthropic:
+        return await _callAnthropicApi(prompt);
+      case AIProvider.openai:
+        return await _callOpenAIApi(prompt);
+      case AIProvider.gemini:
+        return await _callGeminiApi(prompt);
+      case AIProvider.ollama:
+        return await _callOllamaApi(prompt);
+    }
+  }
+
+  /// Anthropic API (支援 API Key 和 Setup Token)
+  Future<String> _callAnthropicApi(String prompt) async {
+    final key = _apiKeyService.activeApiKey!;
+    final hasCustomBaseUrl = _apiKeyService.anthropicBaseUrl.isNotEmpty;
+
+    _httpClient = http.Client();
+    try {
+      // 如果有自訂 Base URL（proxy），走 OpenAI 相容格式
+      if (hasCustomBaseUrl) {
+        final proxyUrl = _apiKeyService.anthropicBaseUrl;
+        final headers = <String, String>{
+          'Content-Type': 'application/json',
+        };
+        // 如果有 key，加入 Authorization header
+        if (key.isNotEmpty) {
+          headers['Authorization'] = 'Bearer $key';
+        }
+
+        final response = await _httpClient!.post(
+          Uri.parse('$proxyUrl/v1/chat/completions'),
+          headers: headers,
+          body: jsonEncode({
+            'model': _apiKeyService.modelName,
+            'max_tokens': 4096,
+            'messages': [
+              {'role': 'system', 'content': _systemPrompt},
+              {'role': 'user', 'content': prompt},
+            ],
+          }),
+        ).timeout(const Duration(seconds: 60));
+
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          return data['choices'][0]['message']['content'] ?? '';
+        } else {
+          throw Exception('Proxy API 錯誤 (${response.statusCode}): ${response.body}');
+        }
+      }
+
+      // 直連 Anthropic API（API Key 或 Setup Token 都用 x-api-key）
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        'x-api-key': key,
+      };
+
       final response = await _httpClient!.post(
-        Uri.parse('${ApiConfig.baseUrl}/ai/agent'),
-        headers: ApiConfig.authHeaders(_authToken!),
+        Uri.parse('https://api.anthropic.com/v1/messages'),
+        headers: headers,
         body: jsonEncode({
-          'task': task,
-          'history': history,
-          'context': context,
-          'model': _modelName,
+          'model': _apiKeyService.modelName,
+          'max_tokens': 4096,
+          'system': _systemPrompt,
+          'messages': [
+            {'role': 'user', 'content': prompt},
+          ],
         }),
       ).timeout(const Duration(seconds: 60));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-
-        if (data['success'] == true && data['agent'] != null) {
-          final agent = data['agent'] as Map<String, dynamic>;
-          final usage = data['usage'] as Map<String, dynamic>?;
-
-          return AgentResponse(
-            success: true,
-            tool: agent['tool'] ?? 'think',
-            command: agent['command'],
-            message: agent['message'],
-            step: agent['step'],
-            promptTokens: usage?['prompt_tokens'],
-            completionTokens: usage?['completion_tokens'],
-            totalTokens: usage?['total_tokens'],
-          );
-        } else {
-          return AgentResponse(
-            success: false,
-            message: data['message'] ?? 'Agent request failed',
-          );
-        }
-      } else if (response.statusCode == 403) {
-        return AgentResponse(
-          success: false,
-          message: 'Permission denied',
-        );
+        final content = data['content'] as List;
+        return content.map((c) => c['text']).join('');
       } else {
-        return AgentResponse(
-          success: false,
-          message: 'Agent request failed: ${response.statusCode}',
-        );
+        throw Exception('Anthropic API 錯誤 (${response.statusCode}): ${response.body}');
       }
-    } catch (e) {
-      // 檢查是否是因為取消而導致的錯誤
-      if (_cancelRequested) {
-        _cancelRequested = false;
-        return AgentResponse(
-          success: false,
-          message: '已取消',
-        );
-      }
-      return AgentResponse(
-        success: false,
-        message: 'Agent error: $e',
-      );
     } finally {
       _httpClient?.close();
       _httpClient = null;
     }
   }
 
-  /// Determines if the AI output is likely a shell command or an explanation
+  /// OpenAI API
+  Future<String> _callOpenAIApi(String prompt) async {
+    final key = _apiKeyService.activeApiKey!;
+
+    _httpClient = http.Client();
+    try {
+      final response = await _httpClient!.post(
+        Uri.parse('https://api.openai.com/v1/chat/completions'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $key',
+        },
+        body: jsonEncode({
+          'model': _apiKeyService.modelName,
+          'max_tokens': 4096,
+          'messages': [
+            {'role': 'system', 'content': _systemPrompt},
+            {'role': 'user', 'content': prompt},
+          ],
+        }),
+      ).timeout(const Duration(seconds: 60));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return data['choices'][0]['message']['content'] ?? '';
+      } else {
+        throw Exception('OpenAI API 錯誤 (${response.statusCode}): ${response.body}');
+      }
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
+    }
+  }
+
+  /// Gemini API
+  Future<String> _callGeminiApi(String prompt) async {
+    final key = _apiKeyService.activeApiKey!;
+    final model = _apiKeyService.modelName;
+
+    _httpClient = http.Client();
+    try {
+      final response = await _httpClient!.post(
+        Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'systemInstruction': {
+            'parts': [{'text': _systemPrompt}],
+          },
+          'contents': [
+            {
+              'parts': [{'text': prompt}],
+            },
+          ],
+          'generationConfig': {
+            'maxOutputTokens': 4096,
+          },
+        }),
+      ).timeout(const Duration(seconds: 60));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final candidates = data['candidates'] as List;
+        if (candidates.isNotEmpty) {
+          final parts = candidates[0]['content']['parts'] as List;
+          return parts.map((p) => p['text']).join('');
+        }
+        return '';
+      } else {
+        throw Exception('Gemini API 錯誤 (${response.statusCode}): ${response.body}');
+      }
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
+    }
+  }
+
+  /// Ollama API (本地或 Cloud)
+  Future<String> _callOllamaApi(String prompt) async {
+    final isCloud = _apiKeyService.isOllamaCloud;
+    final url = isCloud ? 'https://ollama.com' : _apiKeyService.ollamaUrl;
+    final model = _apiKeyService.modelName;
+
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (isCloud && _apiKeyService.ollamaApiKey != null) {
+      headers['Authorization'] = 'Bearer ${_apiKeyService.ollamaApiKey}';
+    }
+
+    _httpClient = http.Client();
+    try {
+      final response = await _httpClient!.post(
+        Uri.parse('$url/api/chat'),
+        headers: headers,
+        body: jsonEncode({
+          'model': model,
+          'messages': [
+            {'role': 'system', 'content': _systemPrompt},
+            {'role': 'user', 'content': prompt},
+          ],
+          'stream': false,
+        }),
+      ).timeout(const Duration(seconds: 120));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return data['message']?['content'] ?? '';
+      } else {
+        throw Exception('Ollama API 錯誤 (${response.statusCode}): ${response.body}');
+      }
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
+    }
+  }
+
+  /// 分析錯誤
+  Future<AICommandResult> analyzeError(String errorOutput) async {
+    return parseCommand('分析以下錯誤並提供修復建議:\n$errorOutput');
+  }
+
+  /// Streaming entry point used by the new AI dialog.
+  ///
+  /// Emits text deltas as they arrive from the provider. Throws one of the
+  /// typed [AiError] subclasses on failure so the UI can switch on type.
+  /// Call [cancelRequest] to abort; the stream completes with
+  /// [AiCancelledError].
+  Stream<String> stream({
+    required String userPrompt,
+    String? context,
+    String? systemOverride,
+  }) async* {
+    final providerName = _apiKeyService.currentProvider.name;
+    if (!_apiKeyService.hasApiKey) {
+      throw AiAuthError(providerName, 'no api key configured');
+    }
+
+    _cancelRequested = false;
+    final fullPrompt = context != null && context.isNotEmpty
+        ? '<context>\n$context\n</context>\n\n<user_question>\n$userPrompt\n</user_question>'
+        : userPrompt;
+    final systemPrompt = systemOverride ?? _systemPrompt;
+
+    try {
+      switch (_apiKeyService.currentProvider) {
+        case AIProvider.anthropic:
+          yield* _streamAnthropic(fullPrompt, systemPrompt);
+          break;
+        case AIProvider.openai:
+          yield* _streamOpenAI(fullPrompt, systemPrompt);
+          break;
+        case AIProvider.gemini:
+          yield* _streamGemini(fullPrompt, systemPrompt);
+          break;
+        case AIProvider.ollama:
+          yield* _streamOllama(fullPrompt, systemPrompt);
+          break;
+      }
+    } on AiError {
+      rethrow;
+    } catch (e) {
+      if (_cancelRequested) {
+        _cancelRequested = false;
+        throw AiCancelledError(providerName);
+      }
+      throw classifyAiError(provider: providerName, rawError: e);
+    }
+  }
+
+  Stream<String> _streamAnthropic(String prompt, String system) async* {
+    final key = _apiKeyService.activeApiKey ?? '';
+    final hasCustomBaseUrl = _apiKeyService.anthropicBaseUrl.isNotEmpty;
+
+    final Uri uri;
+    final Map<String, String> headers;
+    final Map<String, dynamic> body;
+
+    if (hasCustomBaseUrl) {
+      // Proxy (OpenAI-compatible). Many proxies emit OpenAI-style SSE.
+      uri = Uri.parse('${_apiKeyService.anthropicBaseUrl}/v1/chat/completions');
+      headers = {
+        'Content-Type': 'application/json',
+        if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+        'Accept': 'text/event-stream',
+      };
+      body = {
+        'model': _apiKeyService.modelName,
+        'max_tokens': 4096,
+        'stream': true,
+        'messages': [
+          {'role': 'system', 'content': system},
+          {'role': 'user', 'content': prompt},
+        ],
+      };
+      yield* _openAiStyleSse('anthropic', uri, headers, body);
+      return;
+    }
+
+    uri = Uri.parse('https://api.anthropic.com/v1/messages');
+    headers = {
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01',
+      'x-api-key': key,
+      'Accept': 'text/event-stream',
+    };
+    body = {
+      'model': _apiKeyService.modelName,
+      'max_tokens': 4096,
+      'stream': true,
+      'system': system,
+      'messages': [
+        {'role': 'user', 'content': prompt},
+      ],
+    };
+
+    _httpClient = http.Client();
+    try {
+      final req = http.Request('POST', uri);
+      req.headers.addAll(headers);
+      req.body = jsonEncode(body);
+      final resp = await _httpClient!
+          .send(req)
+          .timeout(const Duration(seconds: 60));
+      if (resp.statusCode != 200) {
+        final errBody = await resp.stream.bytesToString();
+        throw classifyAiError(
+          provider: 'anthropic',
+          statusCode: resp.statusCode,
+          body: errBody,
+        );
+      }
+      await for (final line in _lineStream(resp.stream)) {
+        if (_cancelRequested) throw AiCancelledError('anthropic');
+        if (!line.startsWith('data: ')) continue;
+        final payload = line.substring(6).trim();
+        if (payload.isEmpty) continue;
+        try {
+          final evt = jsonDecode(payload);
+          if (evt is Map && evt['type'] == 'content_block_delta') {
+            final delta = evt['delta'];
+            if (delta is Map && delta['type'] == 'text_delta') {
+              final text = delta['text'];
+              if (text is String && text.isNotEmpty) yield text;
+            }
+          }
+        } catch (_) {
+          // tolerate partial JSON; skip
+        }
+      }
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
+    }
+  }
+
+  Stream<String> _streamOpenAI(String prompt, String system) async* {
+    yield* _openAiStyleSse(
+      'openai',
+      Uri.parse('https://api.openai.com/v1/chat/completions'),
+      {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ${_apiKeyService.activeApiKey ?? ''}',
+        'Accept': 'text/event-stream',
+      },
+      {
+        'model': _apiKeyService.modelName,
+        'max_tokens': 4096,
+        'stream': true,
+        'messages': [
+          {'role': 'system', 'content': system},
+          {'role': 'user', 'content': prompt},
+        ],
+      },
+    );
+  }
+
+  Stream<String> _openAiStyleSse(
+    String provider,
+    Uri uri,
+    Map<String, String> headers,
+    Map<String, dynamic> body,
+  ) async* {
+    _httpClient = http.Client();
+    try {
+      final req = http.Request('POST', uri);
+      req.headers.addAll(headers);
+      req.body = jsonEncode(body);
+      final resp = await _httpClient!
+          .send(req)
+          .timeout(const Duration(seconds: 60));
+      if (resp.statusCode != 200) {
+        final errBody = await resp.stream.bytesToString();
+        throw classifyAiError(
+          provider: provider,
+          statusCode: resp.statusCode,
+          body: errBody,
+        );
+      }
+      await for (final line in _lineStream(resp.stream)) {
+        if (_cancelRequested) throw AiCancelledError(provider);
+        if (!line.startsWith('data: ')) continue;
+        final payload = line.substring(6).trim();
+        if (payload.isEmpty || payload == '[DONE]') continue;
+        try {
+          final evt = jsonDecode(payload);
+          if (evt is Map && evt['choices'] is List) {
+            final choices = evt['choices'] as List;
+            if (choices.isNotEmpty) {
+              final delta = choices.first['delta'];
+              if (delta is Map && delta['content'] is String) {
+                final text = delta['content'] as String;
+                if (text.isNotEmpty) yield text;
+              }
+            }
+          }
+        } catch (_) {
+          // skip malformed
+        }
+      }
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
+    }
+  }
+
+  Stream<String> _streamGemini(String prompt, String system) async* {
+    final key = _apiKeyService.activeApiKey ?? '';
+    final model = _apiKeyService.modelName;
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=$key',
+    );
+
+    _httpClient = http.Client();
+    try {
+      final req = http.Request('POST', uri);
+      req.headers.addAll({
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+      });
+      req.body = jsonEncode({
+        'systemInstruction': {
+          'parts': [
+            {'text': system}
+          ],
+        },
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt}
+            ],
+          },
+        ],
+        'generationConfig': {'maxOutputTokens': 4096},
+      });
+      final resp = await _httpClient!
+          .send(req)
+          .timeout(const Duration(seconds: 60));
+      if (resp.statusCode != 200) {
+        final errBody = await resp.stream.bytesToString();
+        throw classifyAiError(
+          provider: 'gemini',
+          statusCode: resp.statusCode,
+          body: errBody,
+        );
+      }
+      await for (final line in _lineStream(resp.stream)) {
+        if (_cancelRequested) throw AiCancelledError('gemini');
+        if (!line.startsWith('data: ')) continue;
+        final payload = line.substring(6).trim();
+        if (payload.isEmpty) continue;
+        try {
+          final evt = jsonDecode(payload);
+          if (evt is Map && evt['candidates'] is List) {
+            final candidates = evt['candidates'] as List;
+            if (candidates.isNotEmpty) {
+              final parts = candidates.first['content']?['parts'] as List?;
+              if (parts != null) {
+                for (final p in parts) {
+                  if (p is Map && p['text'] is String) {
+                    final text = p['text'] as String;
+                    if (text.isNotEmpty) yield text;
+                  }
+                }
+              }
+            }
+          }
+        } catch (_) {
+          // skip
+        }
+      }
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
+    }
+  }
+
+  Stream<String> _streamOllama(String prompt, String system) async* {
+    final isCloud = _apiKeyService.isOllamaCloud;
+    final url = isCloud ? 'https://ollama.com' : _apiKeyService.ollamaUrl;
+    final uri = Uri.parse('$url/api/chat');
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (isCloud && _apiKeyService.ollamaApiKey != null) {
+      headers['Authorization'] = 'Bearer ${_apiKeyService.ollamaApiKey}';
+    }
+
+    _httpClient = http.Client();
+    try {
+      final req = http.Request('POST', uri);
+      req.headers.addAll(headers);
+      req.body = jsonEncode({
+        'model': _apiKeyService.modelName,
+        'stream': true,
+        'messages': [
+          {'role': 'system', 'content': system},
+          {'role': 'user', 'content': prompt},
+        ],
+      });
+      final resp = await _httpClient!
+          .send(req)
+          .timeout(const Duration(seconds: 120));
+      if (resp.statusCode != 200) {
+        final errBody = await resp.stream.bytesToString();
+        throw classifyAiError(
+          provider: 'ollama',
+          statusCode: resp.statusCode,
+          body: errBody,
+        );
+      }
+      await for (final line in _lineStream(resp.stream)) {
+        if (_cancelRequested) throw AiCancelledError('ollama');
+        final trimmed = line.trim();
+        if (trimmed.isEmpty) continue;
+        try {
+          final evt = jsonDecode(trimmed);
+          if (evt is Map && evt['message'] is Map) {
+            final text = evt['message']['content'];
+            if (text is String && text.isNotEmpty) yield text;
+          }
+        } catch (_) {
+          // skip
+        }
+      }
+    } finally {
+      _httpClient?.close();
+      _httpClient = null;
+    }
+  }
+
+  /// Turn a byte stream into newline-separated strings (UTF-8).
+  Stream<String> _lineStream(Stream<List<int>> byteStream) {
+    return byteStream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter());
+  }
+
+  /// Agent 模式
+  Future<AgentResponse> runAgent({
+    required String task,
+    List<Map<String, dynamic>> history = const [],
+    String? context,
+  }) async {
+    if (!_apiKeyService.hasApiKey) {
+      return AgentResponse(success: false, message: '尚未設定 API Key');
+    }
+
+    if (_cancelRequested) {
+      _cancelRequested = false;
+      return AgentResponse(success: false, message: '已取消');
+    }
+
+    try {
+      final historyText = history.map((h) {
+        final role = h['role'] ?? 'user';
+        final content = h['content'] ?? '';
+        return '$role: $content';
+      }).join('\n');
+
+      final prompt = '''你是一個終端機 Agent，可以執行多步驟任務。
+根據使用者的任務，回覆一個 JSON 物件：
+{
+  "tool": "execute" 或 "think" 或 "done",
+  "command": "要執行的指令（僅 execute 時）",
+  "message": "說明文字",
+  "step": "目前步驟描述"
+}
+
+歷史對話:
+$historyText
+
+上下文: ${context ?? '無'}
+
+任務: $task
+
+請只回覆 JSON，不要加其他文字。''';
+
+      final responseText = await _callProvider(prompt);
+
+      try {
+        var jsonStr = responseText.trim();
+        if (jsonStr.startsWith('```')) {
+          jsonStr = jsonStr.replaceFirst(RegExp(r'^```(?:json)?\n?'), '');
+          jsonStr = jsonStr.replaceFirst(RegExp(r'\n?```$'), '');
+        }
+
+        final data = jsonDecode(jsonStr) as Map<String, dynamic>;
+        return AgentResponse(
+          success: true,
+          tool: data['tool'] ?? 'think',
+          command: data['command'],
+          message: data['message'],
+          step: data['step'],
+        );
+      } catch (_) {
+        return AgentResponse(success: true, tool: 'think', message: responseText);
+      }
+    } catch (e) {
+      if (_cancelRequested) {
+        _cancelRequested = false;
+        return AgentResponse(success: false, message: '已取消');
+      }
+      return AgentResponse(success: false, message: 'Agent 錯誤: $e');
+    }
+  }
+
   bool _isLikelyCommand(String output) {
-    // Empty or very short text is unlikely to be a command
     if (output.trim().isEmpty) return false;
 
-    // Check if it's wrapped in a code block - extract and check the content
     final codeBlockMatch = RegExp(r'```(?:bash|powershell|sh|cmd)?\n?(.*?)\n?```', dotAll: true).firstMatch(output);
     if (codeBlockMatch != null) {
-      // If there's text outside the code block, it's an explanation with a command
       final beforeBlock = output.substring(0, codeBlockMatch.start).trim();
       final afterBlock = output.substring(codeBlockMatch.end).trim();
-      // If there's significant text outside the code block, treat as explanation
-      if (beforeBlock.length > 30 || afterBlock.length > 30) {
-        return false;
-      }
+      if (beforeBlock.length > 30 || afterBlock.length > 30) return false;
       return true;
     }
 
-    // If it has markdown formatting (like **bold** or bullet points), it's explanation
-    if (RegExp(r'\*\*.*\*\*|\*\s|^\d+\.\s|-\s').hasMatch(output)) {
-      return false;
-    }
+    if (RegExp(r'\*\*.*\*\*|\*\s|^\d+\.\s|-\s').hasMatch(output)) return false;
+    if (output.contains('\n\n') || output.split('\n').length > 3) return false;
 
-    // If it contains multiple sentences or paragraphs, it's explanation
-    if (output.contains('\n\n') || output.split('\n').length > 3) {
-      return false;
-    }
-
-    // If it's too long (> 200 chars without newlines), likely explanation
     final firstLine = output.split('\n').first;
-    if (firstLine.length > 200) {
-      return false;
-    }
+    if (firstLine.length > 200) return false;
 
-    // Common explanation patterns (Chinese and English)
     final explanationPatterns = [
       '你說得對', '你可以', '這是因為', '這個錯誤', '建議', '應該', '可以使用',
       'you can', 'this is', 'because', 'the error', 'suggest', 'should', 'try',
@@ -596,28 +922,22 @@ class AIService {
 
     final lowerOutput = output.toLowerCase();
     for (final pattern in explanationPatterns) {
-      if (lowerOutput.contains(pattern.toLowerCase())) {
-        return false;
-      }
+      if (lowerOutput.contains(pattern.toLowerCase())) return false;
     }
 
-    // If it looks like a shell command (starts with common commands)
     final commandPatterns = [
       RegExp(r'^(ls|dir|cd|pwd|cat|echo|grep|find|rm|cp|mv|mkdir|touch|chmod|chown)\s'),
       RegExp(r'^(git|npm|yarn|pip|python|node|docker|kubectl|curl|wget|ssh|scp)\s'),
       RegExp(r'^(Get-|Set-|New-|Remove-|Select-|Where-|ForEach-)', caseSensitive: false),
-      RegExp(r'^[a-zA-Z]:\\'),  // Windows path
-      RegExp(r'^\./'),          // Relative path execution
-      RegExp(r'^\$\('),         // Command substitution
+      RegExp(r'^[a-zA-Z]:\\'),
+      RegExp(r'^\./'),
+      RegExp(r'^\$\('),
     ];
 
     for (final pattern in commandPatterns) {
-      if (pattern.hasMatch(output.trim())) {
-        return true;
-      }
+      if (pattern.hasMatch(output.trim())) return true;
     }
 
-    // Single short line without punctuation at end is likely a command
     if (!output.contains('\n') &&
         output.length < 150 &&
         !RegExp(r'[。！？\.!?:]$').hasMatch(output.trim())) {
@@ -650,10 +970,9 @@ class AICommandResult {
   });
 }
 
-/// Agent 回應結果
 class AgentResponse {
   final bool success;
-  final String tool;  // 'execute', 'think', 'done'
+  final String tool;
   final String? command;
   final String? message;
   final String? step;

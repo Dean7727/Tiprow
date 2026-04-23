@@ -1,16 +1,17 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:convert';
 import '../models/user.dart';
+import '../services/db_service.dart';
 import '../services/sync_service.dart';
+import '../widgets/ui/app_ui.dart';
+import '../l10n/strings.dart';
 
 class SSHKeysScreen extends StatefulWidget {
   final User user;
-
   const SSHKeysScreen({super.key, required this.user});
 
   @override
@@ -18,241 +19,296 @@ class SSHKeysScreen extends StatefulWidget {
 }
 
 class _SSHKeysScreenState extends State<SSHKeysScreen> {
-  List<SSHKey> _sshKeys = [];
-  bool _isGenerating = false;
-  bool _isLoading = true;
-  final _syncService = SyncService();
+  List<SSHKey> _keys = [];
+  bool _loading = true;
+  bool _generating = false;
+  final _sync = SyncService();
 
   @override
   void initState() {
     super.initState();
-    _loadSSHKeys();
+    _load();
   }
 
-  Future<void> _loadSSHKeys() async {
-    setState(() => _isLoading = true);
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final merged = <SSHKey>[];
+    final names = <String>{};
 
-    final List<SSHKey> mergedKeys = [];
-    final Set<String> keyNames = {};
-
-    // 1. 先從伺服器載入
+    // Primary local source: the SQLite `ssh_keys` table used by the rest of
+    // the app (connection key picker, auto-connect, etc). Loading from here
+    // first guarantees that any key added via home_screen shows up here too,
+    // and any key added here can be write-through to the same table.
     try {
-      final serverKeys = await _syncService.getSSHKeys();
-      for (var keyData in serverKeys) {
-        final key = SSHKey.fromServerJson(keyData);
-        mergedKeys.add(key);
-        keyNames.add(key.name);
+      final db = DbService();
+      final rows = await db.getSSHKeys();
+      for (final r in rows) {
+        final key = SSHKey.fromDbRow(r);
+        if (!names.contains(key.name)) {
+          merged.add(key);
+          names.add(key.name);
+        }
       }
-      print('[SSHKeysScreen] Loaded ${serverKeys.length} keys from server');
     } catch (e) {
-      print('[SSHKeysScreen] Error loading from server: $e');
+      // Surface to console so other agents / users can see that the DB read
+      // failed (previously this was swallowed silently, which is how the
+      // "found 0 keys" bug used to hide).
+      // ignore: avoid_print
+      print('[SSHKeysScreen] DbService.getSSHKeys failed: $e');
     }
 
-    // 2. 從本地載入，並合併 (避免重複)
+    try {
+      final remote = await _sync.getSSHKeys();
+      for (final k in remote) {
+        final key = SSHKey.fromServerJson(k);
+        if (!names.contains(key.name)) {
+          merged.add(key);
+          names.add(key.name);
+          // Write-through to the local DbService so other screens see it.
+          await _writeThroughToDb(key);
+        }
+      }
+    } catch (_) {}
+
     try {
       final prefs = await SharedPreferences.getInstance();
-      final keysJson = prefs.getString('ssh_keys');
-      if (keysJson != null) {
-        final List<dynamic> decoded = jsonDecode(keysJson);
-        for (var keyData in decoded) {
-          final localKey = SSHKey.fromJson(keyData);
-          if (!keyNames.contains(localKey.name)) {
-            // 本地有但伺服器沒有，加入並上傳到伺服器
-            mergedKeys.add(localKey);
-            keyNames.add(localKey.name);
-
-            // 上傳到伺服器
-            if (localKey.privateKey != null && localKey.privateKey!.isNotEmpty) {
-              await _saveSSHKeyToServer(localKey, localKey.privateKey!);
-              print('[SSHKeysScreen] Uploaded local key to server: ${localKey.name}');
+      final raw = prefs.getString('ssh_keys');
+      if (raw != null) {
+        for (final k in (jsonDecode(raw) as List)) {
+          final local = SSHKey.fromJson(k);
+          if (!names.contains(local.name)) {
+            merged.add(local);
+            names.add(local.name);
+            if (local.privateKey != null && local.privateKey!.isNotEmpty) {
+              await _uploadKey(local, local.privateKey!);
+              await _writeThroughToDb(local);
             }
           }
         }
       }
-    } catch (e) {
-      print('[SSHKeysScreen] Error loading local keys: $e');
-    }
+    } catch (_) {}
 
     setState(() {
-      _sshKeys = mergedKeys;
-      _isLoading = false;
+      _keys = merged;
+      _loading = false;
     });
-
-    // 3. 儲存合併後的結果到本地
-    await _saveSSHKeysLocally();
+    await _persist();
   }
 
-  Future<void> _loadSSHKeysLocally() async {
-    final prefs = await SharedPreferences.getInstance();
-    final keysJson = prefs.getString('ssh_keys');
-    if (keysJson != null) {
-      final List<dynamic> decoded = jsonDecode(keysJson);
-      setState(() {
-        _sshKeys = decoded.map((e) => SSHKey.fromJson(e)).toList();
+  /// Mirror a key into DbService.ssh_keys so the connection key picker,
+  /// auto-connect, and home_screen SSH Key page all see it. Skips insert
+  /// when a row with the same name already exists.
+  Future<void> _writeThroughToDb(SSHKey key) async {
+    try {
+      final db = DbService();
+      final existing = await db.getSSHKeys();
+      if (existing.any((e) => (e['name'] ?? '') == key.name)) return;
+      await db.insertSSHKey({
+        'name': key.name,
+        'public_key': key.publicKey,
+        'private_key': key.privateKey ?? '',
+        'passphrase': '',
+        'key_type': key.type,
       });
+    } catch (e) {
+      // ignore: avoid_print
+      print('[SSHKeysScreen] write-through insert failed for ${key.name}: $e');
     }
   }
 
-  Future<void> _saveSSHKeysLocally() async {
+  Future<void> _persist() async {
     final prefs = await SharedPreferences.getInstance();
-    final keysJson = jsonEncode(_sshKeys.map((e) => e.toJson()).toList());
-    await prefs.setString('ssh_keys', keysJson);
+    await prefs.setString(
+        'ssh_keys', jsonEncode(_keys.map((e) => e.toJson()).toList()));
   }
 
-  Future<void> _saveSSHKeyToServer(SSHKey key, String privateKeyContent) async {
+  Future<void> _uploadKey(SSHKey key, String privateKey) async {
     try {
-      await _syncService.saveSSHKey(
+      await _sync.saveSSHKey(
         name: key.name,
         keyType: key.type,
         publicKey: key.publicKey,
-        privateKey: privateKeyContent,
+        privateKey: privateKey,
         hasPassphrase: key.hasPassphrase,
       );
-      print('[SSHKeysScreen] Key synced to server: ${key.name}');
+    } catch (_) {}
+  }
+
+  Future<SSHKey?> _generate(String name, String type, String passphrase) async {
+    try {
+      final appDir = await getApplicationDocumentsDirectory();
+      final sshDir = Directory('${appDir.path}/Tiprow/ssh');
+      if (!await sshDir.exists()) await sshDir.create(recursive: true);
+      final path = '${sshDir.path}/$name';
+
+      final args = <String>[
+        '-t', type, '-f', path, '-N', passphrase, '-C', 'tiprow-$name',
+      ];
+      if (type == 'rsa') args.addAll(['-b', '4096']);
+
+      final result = await Process.run('ssh-keygen', args);
+      if (result.exitCode != 0) {
+        if (mounted) {
+          showAppToast(context, 'ssh-keygen failed: ${result.stderr}',
+              kind: StatusKind.danger);
+        }
+        return null;
+      }
+
+      final privateKey = await File(path).readAsString();
+      final publicKey = await File('$path.pub').readAsString();
+      final key = SSHKey(
+        name: name,
+        type: type,
+        privateKeyPath: path,
+        publicKey: publicKey,
+        privateKey: privateKey,
+        hasPassphrase: passphrase.isNotEmpty,
+        createdAt: DateTime.now(),
+      );
+
+      setState(() => _keys.add(key));
+      await _persist();
+      await _uploadKey(key, privateKey);
+      await _writeThroughToDb(key);
+      return key;
     } catch (e) {
-      print('[SSHKeysScreen] Error syncing key to server: $e');
+      if (mounted) {
+        showAppToast(context, 'Generation error: $e', kind: StatusKind.danger);
+      }
+      return null;
     }
   }
 
-  void _showGenerateKeyDialog() {
-    final nameController = TextEditingController();
-    final passphraseController = TextEditingController();
-    String selectedType = 'ed25519';
+  Future<void> _delete(int index) async {
+    final key = _keys[index];
+    final t = AppTheme.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AppDialog(
+        title: l10n(ctx, 'sshkeys.delete'),
+        subtitle: l10n(ctx, 'sshkeys.delete.confirm'),
+        child: Container(
+          padding: const EdgeInsets.all(AppTheme.space3),
+          decoration: BoxDecoration(
+            color: t.surfaceSunken,
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+            border: Border.all(color: t.border),
+          ),
+          child: Row(children: [
+            Icon(Icons.vpn_key_outlined, size: 14, color: t.textSecondary),
+            const SizedBox(width: 8),
+            Text(key.name, style: t.mono(size: 12)),
+            const Spacer(),
+            StatusPill(label: key.type.toUpperCase(), kind: StatusKind.neutral),
+          ]),
+        ),
+        actions: [
+          AppButton.ghost(
+              label: l10n(ctx, 'common.cancel'),
+              onPressed: () => Navigator.pop(ctx, false)),
+          AppButton.danger(
+              label: l10n(ctx, 'common.delete'),
+              onPressed: () => Navigator.pop(ctx, true)),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    try {
+      if (key.privateKeyPath.isNotEmpty) {
+        final priv = File(key.privateKeyPath);
+        final pub = File('${key.privateKeyPath}.pub');
+        if (await priv.exists()) await priv.delete();
+        if (await pub.exists()) await pub.delete();
+      }
+    } catch (_) {}
+    if (key.serverId != null) {
+      await _sync.deleteSSHKey(key.serverId!);
+    }
+    // Also remove from DbService so the home_screen / picker stay in sync.
+    try {
+      final db = DbService();
+      final rows = await db.getSSHKeys();
+      for (final r in rows) {
+        if ((r['name'] ?? '') == key.name) {
+          await db.deleteSSHKey(r['id'] as int);
+        }
+      }
+    } catch (e) {
+      // ignore: avoid_print
+      print('[SSHKeysScreen] DbService.deleteSSHKey failed: $e');
+    }
+    setState(() => _keys.removeAt(index));
+    await _persist();
+    if (mounted) {
+      showAppToast(context, 'Key deleted', kind: StatusKind.neutral);
+    }
+  }
+
+  void _showGenerateDialog() {
+    final name = TextEditingController();
+    final pass = TextEditingController();
+    String type = 'ed25519';
 
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF2A2A3E),
-          title: Row(
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AppDialog(
+          title: l10n(ctx, 'sshkeys.generate.title'),
+          subtitle: l10n(ctx, 'sshkeys.generate.subtitle'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.vpn_key, color: Colors.blue.shade400),
-              const SizedBox(width: 12),
-              Text('Generate SSH Key', style: GoogleFonts.notoSansTc(color: Colors.white)),
+              AppTextField(
+                label: l10n(ctx, 'form.name'),
+                hint: 'prod-deploy',
+                mono: true,
+                controller: name,
+                prefixIcon: Icons.tag,
+              ),
+              const SizedBox(height: AppTheme.space3),
+              _TypeSelector(
+                value: type,
+                onChanged: (v) => setDialog(() => type = v),
+              ),
+              const SizedBox(height: AppTheme.space3),
+              AppTextField(
+                label: l10n(ctx, 'form.passphrase'),
+                hint: 'optional',
+                obscure: true,
+                mono: true,
+                controller: pass,
+                prefixIcon: Icons.lock_outline,
+                helper: l10n(ctx, 'form.passphrase.hint'),
+              ),
             ],
           ),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Key Name
-                Text('Key Name', style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
-                const SizedBox(height: 4),
-                TextField(
-                  controller: nameController,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: InputDecoration(
-                    hintText: 'my-server-key',
-                    hintStyle: TextStyle(color: Colors.grey.shade600),
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.grey.shade600),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.blue.shade400),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Key Type
-                Text('Key Type', style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
-                const SizedBox(height: 4),
-                DropdownButtonFormField<String>(
-                  value: selectedType,
-                  dropdownColor: const Color(0xFF3A3A4E),
-                  style: const TextStyle(color: Colors.white),
-                  decoration: InputDecoration(
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.grey.shade600),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.blue.shade400),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'ed25519', child: Text('ED25519 (Recommended)')),
-                    DropdownMenuItem(value: 'rsa', child: Text('RSA (4096 bits)')),
-                    DropdownMenuItem(value: 'ecdsa', child: Text('ECDSA')),
-                  ],
-                  onChanged: (value) {
-                    setDialogState(() => selectedType = value!);
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                // Passphrase
-                Text('Passphrase (optional)', style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
-                const SizedBox(height: 4),
-                TextField(
-                  controller: passphraseController,
-                  obscureText: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: InputDecoration(
-                    hintText: 'Leave empty for no passphrase',
-                    hintStyle: TextStyle(color: Colors.grey.shade600),
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.grey.shade600),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.blue.shade400),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Passphrase protects your private key with a password',
-                  style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
-                ),
-              ],
-            ),
-          ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('Cancel', style: TextStyle(color: Colors.grey.shade400)),
-            ),
-            ElevatedButton(
-              onPressed: _isGenerating
+            AppButton.ghost(
+                label: l10n(ctx, 'common.cancel'),
+                onPressed: () => Navigator.pop(ctx)),
+            AppButton.primary(
+              label: l10n(ctx, 'sshkeys.generate'),
+              loading: _generating,
+              onPressed: _generating
                   ? null
                   : () async {
-                      if (nameController.text.trim().isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Please enter a key name')),
-                        );
+                      if (name.text.trim().isEmpty) {
+                        showAppToast(ctx, l10n(ctx, 'form.error.name_required'),
+                            kind: StatusKind.warning);
                         return;
                       }
-                      setDialogState(() => _isGenerating = true);
-
-                      final result = await _generateSSHKey(
-                        nameController.text.trim(),
-                        selectedType,
-                        passphraseController.text,
-                      );
-
-                      setDialogState(() => _isGenerating = false);
-
-                      if (result != null) {
-                        Navigator.pop(context);
-                        _showKeyCreatedDialog(result);
+                      setDialog(() => _generating = true);
+                      final result = await _generate(
+                          name.text.trim(), type, pass.text);
+                      setDialog(() => _generating = false);
+                      if (result != null && ctx.mounted) {
+                        Navigator.pop(ctx);
+                        _showCreatedDialog(result);
                       }
                     },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.blue.shade600,
-                foregroundColor: Colors.white,
-              ),
-              child: _isGenerating
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
-                    )
-                  : const Text('Generate'),
             ),
           ],
         ),
@@ -260,293 +316,383 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
     );
   }
 
-  Future<SSHKey?> _generateSSHKey(String name, String type, String passphrase) async {
-    try {
-      // Get app documents directory for storing keys
-      final appDir = await getApplicationDocumentsDirectory();
-      final sshDir = Directory('${appDir.path}/Tiprow/ssh');
-      if (!await sshDir.exists()) {
-        await sshDir.create(recursive: true);
-      }
-
-      final keyPath = '${sshDir.path}/$name';
-
-      // Build ssh-keygen command
-      List<String> args = [
-        '-t', type,
-        '-f', keyPath,
-        '-N', passphrase, // passphrase (empty string for no passphrase)
-        '-C', 'tiprow-$name',
-      ];
-
-      if (type == 'rsa') {
-        args.addAll(['-b', '4096']);
-      }
-
-      // Run ssh-keygen
-      final result = await Process.run('ssh-keygen', args);
-
-      if (result.exitCode == 0) {
-        // Read the generated keys
-        final privateKey = await File(keyPath).readAsString();
-        final publicKey = await File('$keyPath.pub').readAsString();
-
-        final sshKey = SSHKey(
-          name: name,
-          type: type,
-          privateKeyPath: keyPath,
-          publicKey: publicKey,
-          privateKey: privateKey,
-          hasPassphrase: passphrase.isNotEmpty,
-          createdAt: DateTime.now(),
-        );
-
-        setState(() {
-          _sshKeys.add(sshKey);
-        });
-        await _saveSSHKeysLocally();
-
-        // 同步到伺服器
-        await _saveSSHKeyToServer(sshKey, privateKey);
-
-        return sshKey;
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to generate key: ${result.stderr}')),
-        );
-        return null;
-      }
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
-      return null;
-    }
-  }
-
-  void _showKeyCreatedDialog(SSHKey key) {
+  void _showCreatedDialog(SSHKey key) {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.check_circle, color: Colors.blue.shade400),
-            const SizedBox(width: 12),
-            Text('Key Created!', style: GoogleFonts.notoSansTc(color: Colors.white)),
-          ],
-        ),
-        content: SizedBox(
-          width: 500,
+      builder: (ctx) {
+        final t = AppTheme.of(ctx);
+        return AppDialog(
+          title: l10n(ctx, 'sshkeys.created.title'),
+          subtitle: l10n(ctx, 'sshkeys.created.subtitle'),
+          maxWidth: 560,
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                'Your SSH key "${key.name}" has been created.',
-                style: TextStyle(color: Colors.grey.shade400),
-              ),
-              const SizedBox(height: 16),
-              Text('Public Key:', style: TextStyle(color: Colors.grey.shade400, fontSize: 12)),
-              const SizedBox(height: 4),
+              Row(children: [
+                StatusPill(
+                    label: key.type.toUpperCase(), kind: StatusKind.accent),
+                const SizedBox(width: 6),
+                if (key.hasPassphrase)
+                  StatusPill(
+                      label: 'PROTECTED',
+                      kind: StatusKind.success,
+                      icon: Icons.lock),
+              ]),
+              const SizedBox(height: AppTheme.space3),
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(AppTheme.space3),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E2E),
-                  borderRadius: BorderRadius.circular(8),
+                  color: t.surfaceSunken,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  border: Border.all(color: t.border),
                 ),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
-                      child: Text(
-                        key.publicKey,
-                        style: GoogleFonts.firaCode(color: Colors.white, fontSize: 10),
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
+                      child: SelectableText(
+                        key.publicKey.trim(),
+                        style: t.mono(size: 10.5, color: t.textSecondary),
+                        maxLines: 4,
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.copy, size: 18),
-                      color: Colors.grey.shade400,
+                      splashRadius: 18,
+                      icon: Icon(Icons.copy_all_outlined,
+                          size: 16, color: t.textSecondary),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: key.publicKey));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Public key copied to clipboard')),
-                        );
+                        showAppToast(ctx, 'Public key copied',
+                            kind: StatusKind.success);
                       },
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
-              Text(
-                'Add this public key to your server\'s ~/.ssh/authorized_keys',
-                style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
-              ),
             ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Done', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _deleteSSHKey(int index) {
-    final key = _sshKeys[index];
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Text('Delete SSH Key', style: GoogleFonts.notoSansTc(color: Colors.white)),
-        content: Text(
-          'Are you sure you want to delete "${key.name}"?\nThis will also delete the key files.',
-          style: TextStyle(color: Colors.grey.shade400),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Cancel', style: TextStyle(color: Colors.grey.shade400)),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              // Delete key files
-              try {
-                if (key.privateKeyPath.isNotEmpty) {
-                  final privateKeyFile = File(key.privateKeyPath);
-                  final publicKeyFile = File('${key.privateKeyPath}.pub');
-                  if (await privateKeyFile.exists()) await privateKeyFile.delete();
-                  if (await publicKeyFile.exists()) await publicKeyFile.delete();
-                }
-              } catch (e) {
-                // Ignore file deletion errors
-              }
-
-              // 從伺服器刪除
-              if (key.serverId != null) {
-                await _syncService.deleteSSHKey(key.serverId!);
-              }
-
-              setState(() {
-                _sshKeys.removeAt(index);
-              });
-              await _saveSSHKeysLocally();
-              Navigator.pop(context);
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
+          actions: [
+            AppButton.primary(
+                label: l10n(ctx, 'common.done'),
+                shortcut: '↵',
+                onPressed: () => Navigator.pop(ctx)),
+          ],
+        );
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
     return Scaffold(
-      backgroundColor: const Color(0xFF1E1E2E),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Text('SSH Keys', style: GoogleFonts.notoSansTc(color: Colors.white)),
-        iconTheme: const IconThemeData(color: Colors.white),
-        actions: [
-          ElevatedButton.icon(
-            onPressed: _showGenerateKeyDialog,
-            icon: const Icon(Icons.add, size: 18),
-            label: const Text('Generate Key'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.blue.shade600,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+      backgroundColor: t.background,
+      body: SafeArea(
+        child: Column(
+          children: [
+            _Header(onGenerate: _showGenerateDialog, count: _keys.length),
+            const AppDivider(),
+            Expanded(
+              child: _loading
+                  ? Center(
+                      child: CircularProgressIndicator(
+                          strokeWidth: 1.6, color: t.accent),
+                    )
+                  : _keys.isEmpty
+                      ? AppEmptyState(
+                          icon: Icons.vpn_key_outlined,
+                          title: l10n(context, 'sshkeys.empty'),
+                          // TODO(i18n): long explainer — deferred, low surface.
+                          message:
+                              'Generate your first keypair to authenticate servers without passwords.',
+                          action: AppButton.primary(
+                            label: l10n(context, 'sshkeys.generate'),
+                            icon: Icons.add,
+                            onPressed: _showGenerateDialog,
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(AppTheme.space5),
+                          itemCount: _keys.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 8),
+                          itemBuilder: (_, i) => _KeyRow(
+                            sshKey: _keys[i],
+                            onCopy: () {
+                              Clipboard.setData(
+                                  ClipboardData(text: _keys[i].publicKey));
+                              showAppToast(context, l10n(context, 'sshkeys.public_copied'),
+                                  kind: StatusKind.success);
+                            },
+                            onDelete: () => _delete(i),
+                          ),
+                        ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  final VoidCallback onGenerate;
+  final int count;
+  const _Header({required this.onGenerate, required this.count});
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppTheme.space5, AppTheme.space5, AppTheme.space5, AppTheme.space4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${l10n(context, 'sshkeys.count')} · $count', style: t.eyebrow()),
+                const SizedBox(height: 4),
+                Text(l10n(context, 'sshkeys.title'),
+                    style: t.display(size: 20, weight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text(l10n(context, 'sshkeys.subtitle'),
+                    style: t.body(color: t.textSecondary)),
+              ],
             ),
           ),
-          const SizedBox(width: 16),
+          AppButton.primary(
+            label: l10n(context, 'sshkeys.generate'),
+            icon: Icons.add,
+            shortcut: 'N',
+            onPressed: onGenerate,
+          ),
         ],
       ),
-      body: _sshKeys.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.vpn_key_off, size: 64, color: Colors.grey.shade600),
-                  const SizedBox(height: 16),
-                  Text(
-                    'No SSH Keys',
-                    style: GoogleFonts.notoSansTc(color: Colors.grey.shade400, fontSize: 18),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Click "Generate Key" to create your first SSH key',
-                    style: GoogleFonts.notoSansTc(color: Colors.grey.shade600, fontSize: 14),
-                  ),
-                ],
-              ),
-            )
-          : ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: _sshKeys.length,
-              itemBuilder: (context, index) {
-                final key = _sshKeys[index];
-                return Card(
-                  color: const Color(0xFF2A2A3E),
-                  margin: const EdgeInsets.only(bottom: 8),
-                  child: ListTile(
-                    leading: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: Colors.blue.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(Icons.vpn_key, color: Colors.blue.shade400),
-                    ),
-                    title: Text(key.name, style: const TextStyle(color: Colors.white)),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${key.type.toUpperCase()} • ${key.hasPassphrase ? "Protected" : "No passphrase"}',
-                          style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
-                        ),
-                        Text(
-                          'Created: ${key.createdAt.toString().substring(0, 10)}',
-                          style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.copy, size: 18),
-                          color: Colors.grey.shade400,
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: key.publicKey));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Public key copied to clipboard')),
-                            );
-                          },
-                          tooltip: 'Copy Public Key',
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete, size: 18),
-                          color: Colors.red.shade400,
-                          onPressed: () => _deleteSSHKey(index),
-                          tooltip: 'Delete Key',
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
+    );
+  }
+}
+
+class _KeyRow extends StatelessWidget {
+  final SSHKey sshKey;
+  final VoidCallback onCopy;
+  final VoidCallback onDelete;
+  const _KeyRow({
+    required this.sshKey,
+    required this.onCopy,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(
+          AppTheme.space4, AppTheme.space3, AppTheme.space3, AppTheme.space3),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: t.accentSubtle,
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              border: Border.all(color: t.accent.withOpacity(0.25)),
             ),
+            alignment: Alignment.center,
+            child: Icon(Icons.vpn_key_outlined, size: 14, color: t.accent),
+          ),
+          const SizedBox(width: AppTheme.space3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Text(sshKey.name,
+                      style: t.body(size: 13, weight: FontWeight.w600)),
+                  const SizedBox(width: 8),
+                  StatusPill(
+                      label: sshKey.type.toUpperCase(),
+                      kind: StatusKind.neutral),
+                  if (sshKey.hasPassphrase) ...[
+                    const SizedBox(width: 4),
+                    StatusPill(
+                      label: l10n(context, 'sshkeys.pill.protected'),
+                      kind: StatusKind.success,
+                      icon: Icons.lock,
+                    ),
+                  ],
+                ]),
+                const SizedBox(height: 4),
+                Text(
+                  _fingerprint(sshKey.publicKey),
+                  style: t.mono(size: 10.5, color: t.textTertiary),
+                ),
+              ],
+            ),
+          ),
+          _IconBtn(icon: Icons.copy_outlined, tooltip: l10n(context, 'sshkeys.copy_public'), onTap: onCopy),
+          const SizedBox(width: 4),
+          _IconBtn(
+              icon: Icons.delete_outline,
+              tooltip: l10n(context, 'common.delete'),
+              danger: true,
+              onTap: onDelete),
+        ],
+      ),
+    );
+  }
+
+  String _fingerprint(String pub) {
+    final parts = pub.trim().split(' ');
+    if (parts.length < 2) return pub;
+    final body = parts[1];
+    if (body.length <= 28) return body;
+    return '${body.substring(0, 14)}…${body.substring(body.length - 14)}';
+  }
+}
+
+class _IconBtn extends StatefulWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool danger;
+  const _IconBtn({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.danger = false,
+  });
+  @override
+  State<_IconBtn> createState() => _IconBtnState();
+}
+
+class _IconBtnState extends State<_IconBtn> {
+  bool _hover = false;
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: _hover
+                  ? (widget.danger
+                      ? t.danger.withOpacity(0.12)
+                      : t.surfaceElevated)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              widget.icon,
+              size: 14,
+              color: widget.danger
+                  ? (_hover ? t.danger : t.textTertiary)
+                  : t.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TypeSelector extends StatelessWidget {
+  final String value;
+  final ValueChanged<String> onChanged;
+  const _TypeSelector({required this.value, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    final options = [
+      ('ed25519', 'ED25519', 'Recommended — small, fast, modern'),
+      ('rsa', 'RSA 4096', 'Maximum compatibility, larger keys'),
+      ('ecdsa', 'ECDSA', 'Legacy, avoid for new servers'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Algorithm', style: t.label()),
+        const SizedBox(height: 6),
+        Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: t.border),
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+            color: t.surface,
+          ),
+          child: Column(
+            children: [
+              for (int i = 0; i < options.length; i++) ...[
+                InkWell(
+                  onTap: () => onChanged(options[i].$1),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppTheme.space3),
+                    child: Row(children: [
+                      Container(
+                        width: 14,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: value == options[i].$1
+                                ? t.accent
+                                : t.borderStrong,
+                            width: 1.5,
+                          ),
+                          color: value == options[i].$1
+                              ? t.accent
+                              : Colors.transparent,
+                        ),
+                        child: value == options[i].$1
+                            ? Center(
+                                child: Container(
+                                  width: 4,
+                                  height: 4,
+                                  decoration: const BoxDecoration(
+                                    color: Colors.white,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              )
+                            : null,
+                      ),
+                      const SizedBox(width: AppTheme.space3),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(options[i].$2,
+                                style: t.mono(
+                                    size: 12,
+                                    weight: FontWeight.w600,
+                                    color: t.textPrimary)),
+                            const SizedBox(height: 2),
+                            Text(options[i].$3, style: t.caption()),
+                          ],
+                        ),
+                      ),
+                    ]),
+                  ),
+                ),
+                if (i < options.length - 1)
+                  Divider(color: t.borderSubtle, height: 1),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -585,14 +731,36 @@ class SSHKey {
     );
   }
 
+  /// Build from a row returned by DbService.getSSHKeys() — fields:
+  /// id, name, key_type, public_key, private_key, passphrase, created_at.
+  factory SSHKey.fromDbRow(Map<String, dynamic> row) {
+    final created = row['created_at']?.toString();
+    DateTime parsed;
+    try {
+      parsed = created != null ? DateTime.parse(created) : DateTime.now();
+    } catch (_) {
+      parsed = DateTime.now();
+    }
+    return SSHKey(
+      serverId: null,
+      name: row['name']?.toString() ?? 'Unknown',
+      type: (row['key_type'] ?? 'rsa').toString(),
+      privateKeyPath: '',
+      publicKey: (row['public_key'] ?? '').toString(),
+      privateKey: row['private_key']?.toString(),
+      hasPassphrase: (row['passphrase'] ?? '').toString().isNotEmpty,
+      createdAt: parsed,
+    );
+  }
+
   factory SSHKey.fromServerJson(Map<String, dynamic> json) {
     return SSHKey(
       serverId: json['id'],
       name: json['name'] ?? 'Unknown',
       type: json['key_type'] ?? json['type'] ?? 'ed25519',
-      privateKeyPath: '', // 從伺服器載入的金鑰沒有本地路徑
+      privateKeyPath: '',
       publicKey: json['public_key'] ?? json['publicKey'] ?? '',
-      privateKey: json['privateKey'], // 已由 SyncService 解密
+      privateKey: json['privateKey'],
       hasPassphrase: json['has_passphrase'] ?? json['hasPassphrase'] ?? false,
       createdAt: json['created_at'] != null
           ? DateTime.parse(json['created_at'])
@@ -602,16 +770,14 @@ class SSHKey {
     );
   }
 
-  Map<String, dynamic> toJson() {
-    return {
-      'serverId': serverId,
-      'name': name,
-      'type': type,
-      'privateKeyPath': privateKeyPath,
-      'publicKey': publicKey,
-      'privateKey': privateKey,
-      'hasPassphrase': hasPassphrase,
-      'createdAt': createdAt.toIso8601String(),
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'serverId': serverId,
+        'name': name,
+        'type': type,
+        'privateKeyPath': privateKeyPath,
+        'publicKey': publicKey,
+        'privateKey': privateKey,
+        'hasPassphrase': hasPassphrase,
+        'createdAt': createdAt.toIso8601String(),
+      };
 }

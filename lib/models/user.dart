@@ -17,6 +17,22 @@ class User {
     this.tokenUsage,
   });
 
+  /// 建立本地用戶（個人版，不需要帳號登入）
+  factory User.localUser() {
+    return User(
+      id: 0,
+      email: 'local@tiprow.personal',
+      username: 'Personal',
+      isActive: true,
+      license: LicenseInfo(
+        type: LicenseType.premium,
+        isValid: true,
+        expiresAt: DateTime.now().add(const Duration(days: 36500)), // 100 years
+      ),
+      createdAt: '2024-01-01',
+    );
+  }
+
   factory User.fromJson(Map<String, dynamic> json) {
     // MySQL 回傳 0/1，需要轉換為 bool
     final isActiveValue = json['is_active'];

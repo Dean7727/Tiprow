@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import '../services/vnc_client.dart';
+import '../widgets/ui/app_ui.dart';
 
-/// VNC Viewer Screen - 顯示 VNC 遠端桌面
 class VNCViewerScreen extends StatefulWidget {
   final String host;
   final int port;
@@ -12,12 +12,12 @@ class VNCViewerScreen extends StatefulWidget {
   final String? connectionName;
 
   const VNCViewerScreen({
-    Key? key,
+    super.key,
     required this.host,
     required this.port,
     this.password,
     this.connectionName,
-  }) : super(key: key);
+  });
 
   @override
   State<VNCViewerScreen> createState() => _VNCViewerScreenState();
@@ -25,16 +25,12 @@ class VNCViewerScreen extends StatefulWidget {
 
 class _VNCViewerScreenState extends State<VNCViewerScreen> {
   VNCClient? _client;
-  ui.Image? _currentFrame;
-  bool _isConnecting = true;
+  ui.Image? _frame;
+  bool _connecting = true;
   String? _error;
-  bool _isFullscreen = false;
-
-  // 滑鼠按鈕狀態
-  int _mouseButtons = 0;
-
-  // 焦點節點用於鍵盤輸入
-  final FocusNode _focusNode = FocusNode();
+  bool _fullscreen = false;
+  int _buttons = 0;
+  final _focus = FocusNode();
 
   @override
   void initState() {
@@ -45,139 +41,84 @@ class _VNCViewerScreenState extends State<VNCViewerScreen> {
   @override
   void dispose() {
     _client?.disconnect();
-    _focusNode.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
   void _connect() {
     setState(() {
-      _isConnecting = true;
+      _connecting = true;
       _error = null;
     });
-
     _client = VNCClient(
       host: widget.host,
       port: widget.port,
       password: widget.password,
       onConnected: () {
-        debugPrint('[VNC Viewer] Connected');
-        if (mounted) {
-          setState(() {
-            _isConnecting = false;
-          });
-        }
+        if (mounted) setState(() => _connecting = false);
       },
-      onError: (error) {
-        debugPrint('[VNC Viewer] Error: $error');
+      onError: (e) {
         if (mounted) {
           setState(() {
-            _isConnecting = false;
-            _error = error;
+            _connecting = false;
+            _error = e;
           });
         }
       },
       onDisconnected: () {
-        debugPrint('[VNC Viewer] Disconnected');
-        if (mounted) {
-          setState(() {
-            _isConnecting = false;
-          });
-        }
+        if (mounted) setState(() => _connecting = false);
       },
-      onFrameUpdate: (image) {
-        if (mounted) {
-          setState(() {
-            _currentFrame = image;
-          });
-        }
+      onFrameUpdate: (img) {
+        if (mounted) setState(() => _frame = img);
       },
     );
-
     _client!.connect();
   }
 
-  void _toggleFullscreen() {
-    setState(() {
-      _isFullscreen = !_isFullscreen;
-    });
-  }
+  void _handlePointer(PointerEvent e, BoxConstraints c) {
+    if (_client == null || !_client!.isConnected || _frame == null) return;
+    final vw = _client!.width.toDouble();
+    final vh = _client!.height.toDouble();
+    final sx = c.maxWidth / vw;
+    final sy = c.maxHeight / vh;
+    final s = sx < sy ? sx : sy;
+    final sw = vw * s;
+    final sh = vh * s;
+    final ox = (c.maxWidth - sw) / 2;
+    final oy = (c.maxHeight - sh) / 2;
+    final lx = (e.localPosition.dx - ox) / s;
+    final ly = (e.localPosition.dy - oy) / s;
+    if (lx < 0 || lx >= vw || ly < 0 || ly >= vh) return;
+    final x = lx.round();
+    final y = ly.round();
 
-  void _handlePointerEvent(PointerEvent event, BoxConstraints constraints) {
-    if (_client == null || !_client!.isConnected || _currentFrame == null) return;
-
-    // 計算遠端座標
-    final RenderBox? box = context.findRenderObject() as RenderBox?;
-    if (box == null) return;
-
-    // 計算顯示區域與實際 VNC 畫面的比例
-    final displayWidth = constraints.maxWidth;
-    final displayHeight = constraints.maxHeight;
-    final vncWidth = _client!.width.toDouble();
-    final vncHeight = _client!.height.toDouble();
-
-    // 保持長寬比的縮放
-    final scaleX = displayWidth / vncWidth;
-    final scaleY = displayHeight / vncHeight;
-    final scale = scaleX < scaleY ? scaleX : scaleY;
-
-    final scaledWidth = vncWidth * scale;
-    final scaledHeight = vncHeight * scale;
-    final offsetX = (displayWidth - scaledWidth) / 2;
-    final offsetY = (displayHeight - scaledHeight) / 2;
-
-    // 轉換座標
-    final localX = (event.localPosition.dx - offsetX) / scale;
-    final localY = (event.localPosition.dy - offsetY) / scale;
-
-    // 檢查是否在 VNC 畫面範圍內
-    if (localX < 0 || localX >= vncWidth || localY < 0 || localY >= vncHeight) {
-      return;
-    }
-
-    final x = localX.round();
-    final y = localY.round();
-
-    // 處理滑鼠按鈕
-    if (event is PointerDownEvent) {
-      if (event.buttons & kPrimaryButton != 0) {
-        _mouseButtons |= 1; // 左鍵
-      }
-      if (event.buttons & kSecondaryButton != 0) {
-        _mouseButtons |= 4; // 右鍵
-      }
-      if (event.buttons & kMiddleMouseButton != 0) {
-        _mouseButtons |= 2; // 中鍵
-      }
-    } else if (event is PointerUpEvent) {
-      _mouseButtons = 0;
-    } else if (event is PointerScrollEvent) {
-      // 滾輪事件
-      if (event.scrollDelta.dy < 0) {
-        _client!.sendPointerEvent(x, y, 8); // 滾輪上
+    if (e is PointerDownEvent) {
+      if (e.buttons & kPrimaryButton != 0) _buttons |= 1;
+      if (e.buttons & kSecondaryButton != 0) _buttons |= 4;
+      if (e.buttons & kMiddleMouseButton != 0) _buttons |= 2;
+    } else if (e is PointerUpEvent) {
+      _buttons = 0;
+    } else if (e is PointerScrollEvent) {
+      if (e.scrollDelta.dy < 0) {
+        _client!.sendPointerEvent(x, y, 8);
         _client!.sendPointerEvent(x, y, 0);
-      } else if (event.scrollDelta.dy > 0) {
-        _client!.sendPointerEvent(x, y, 16); // 滾輪下
+      } else if (e.scrollDelta.dy > 0) {
+        _client!.sendPointerEvent(x, y, 16);
         _client!.sendPointerEvent(x, y, 0);
       }
       return;
     }
-
-    _client!.sendPointerEvent(x, y, _mouseButtons);
+    _client!.sendPointerEvent(x, y, _buttons);
   }
 
-  void _handleKeyEvent(KeyEvent event) {
+  void _handleKey(KeyEvent e) {
     if (_client == null || !_client!.isConnected) return;
-
-    final key = _convertKeyToX11(event.logicalKey);
-    if (key != 0) {
-      _client!.sendKeyEvent(key, event is KeyDownEvent);
-    }
+    final ks = _keysymFor(e.logicalKey);
+    if (ks != 0) _client!.sendKeyEvent(ks, e is KeyDownEvent);
   }
 
-  // 將 Flutter 按鍵轉換為 X11 keysym
-  int _convertKeyToX11(LogicalKeyboardKey key) {
-    // 常用按鍵映射
-    final Map<LogicalKeyboardKey, int> keyMap = {
+  int _keysymFor(LogicalKeyboardKey k) {
+    final map = <LogicalKeyboardKey, int>{
       LogicalKeyboardKey.escape: 0xFF1B,
       LogicalKeyboardKey.f1: 0xFFBE,
       LogicalKeyboardKey.f2: 0xFFBF,
@@ -217,192 +158,169 @@ class _VNCViewerScreenState extends State<VNCViewerScreen> {
       LogicalKeyboardKey.printScreen: 0xFF61,
       LogicalKeyboardKey.pause: 0xFF13,
     };
-
-    if (keyMap.containsKey(key)) {
-      return keyMap[key]!;
-    }
-
-    // 一般字元 (ASCII)
-    final keyLabel = key.keyLabel;
-    if (keyLabel.length == 1) {
-      return keyLabel.codeUnitAt(0);
-    }
-
+    final hit = map[k];
+    if (hit != null) return hit;
+    final label = k.keyLabel;
+    if (label.length == 1) return label.codeUnitAt(0);
     return 0;
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: _isFullscreen ? null : AppBar(
-        backgroundColor: Colors.grey[900],
-        title: Text(
-          widget.connectionName ?? 'VNC: ${widget.host}:${widget.port}',
-          style: const TextStyle(fontSize: 14),
+      body: SafeArea(
+        top: !_fullscreen,
+        child: Column(
+          children: [
+            if (!_fullscreen) _buildBar(t),
+            Expanded(child: _buildBody(t)),
+          ],
         ),
-        actions: [
-          // 連線狀態指示器
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 8),
-            child: Center(
-              child: Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _client?.isConnected == true ? Colors.green : Colors.red,
-                ),
-              ),
-            ),
-          ),
-          // 伺服器資訊
-          if (_client?.isConnected == true)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Center(
-                child: Text(
-                  '${_client!.width}x${_client!.height}',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-              ),
-            ),
-          // 全螢幕按鈕
-          IconButton(
-            icon: Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
-            onPressed: _toggleFullscreen,
-            tooltip: _isFullscreen ? '退出全螢幕' : '全螢幕',
-          ),
-          // 重新連線按鈕
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: _connect,
-            tooltip: '重新連線',
-          ),
-          // 關閉按鈕
-          IconButton(
-            icon: const Icon(Icons.close),
-            onPressed: () {
-              _client?.disconnect();
-              Navigator.of(context).pop();
-            },
-            tooltip: '關閉',
-          ),
-        ],
       ),
-      body: _buildBody(),
     );
   }
 
-  Widget _buildBody() {
-    if (_isConnecting) {
-      return const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 16),
-            Text(
-              '正在連線...',
-              style: TextStyle(color: Colors.white),
-            ),
-          ],
+  Widget _buildBar(AppTheme t) {
+    final connected = _client?.isConnected == true;
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: AppTheme.space4),
+      decoration: BoxDecoration(
+        color: t.surface,
+        border: Border(bottom: BorderSide(color: t.border)),
+      ),
+      child: Row(children: [
+        Icon(Icons.desktop_windows_outlined, size: 14, color: t.textSecondary),
+        const SizedBox(width: 8),
+        Text(widget.connectionName ?? 'VNC session',
+            style: t.body(size: 13, weight: FontWeight.w600)),
+        const SizedBox(width: 8),
+        Text('${widget.host}:${widget.port}',
+            style: t.mono(size: 11, color: t.textTertiary)),
+        const SizedBox(width: AppTheme.space3),
+        StatusPill(
+          label: connected ? 'CONNECTED' : (_error != null ? 'ERROR' : 'IDLE'),
+          kind: connected
+              ? StatusKind.success
+              : (_error != null ? StatusKind.danger : StatusKind.neutral),
         ),
-      );
-    }
+        if (connected && _client != null) ...[
+          const SizedBox(width: 6),
+          StatusPill(
+            label: '${_client!.width}×${_client!.height}',
+            kind: StatusKind.neutral,
+          ),
+        ],
+        const Spacer(),
+        AppButton.ghost(
+          label: 'Reconnect',
+          icon: Icons.refresh,
+          size: AppButtonSize.sm,
+          onPressed: _connect,
+        ),
+        const SizedBox(width: 6),
+        AppButton.ghost(
+          label: _fullscreen ? 'Exit fullscreen' : 'Fullscreen',
+          icon: _fullscreen
+              ? Icons.fullscreen_exit
+              : Icons.fullscreen_outlined,
+          size: AppButtonSize.sm,
+          onPressed: () => setState(() => _fullscreen = !_fullscreen),
+        ),
+        const SizedBox(width: 6),
+        AppButton.danger(
+          label: 'Close',
+          icon: Icons.close,
+          size: AppButtonSize.sm,
+          onPressed: () {
+            _client?.disconnect();
+            Navigator.of(context).pop();
+          },
+        ),
+      ]),
+    );
+  }
 
-    if (_error != null) {
+  Widget _buildBody(AppTheme t) {
+    if (_connecting) {
       return Center(
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.error_outline, size: 64, color: Colors.red),
-            const SizedBox(height: 16),
-            Text(
-              '連線失敗',
-              style: const TextStyle(color: Colors.white, fontSize: 18),
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                  strokeWidth: 1.6, color: t.accent),
             ),
-            const SizedBox(height: 8),
-            Text(
-              _error!,
-              style: const TextStyle(color: Colors.grey),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            ElevatedButton.icon(
-              onPressed: _connect,
-              icon: const Icon(Icons.refresh),
-              label: const Text('重試'),
-            ),
+            const SizedBox(height: 14),
+            Text('connecting to ${widget.host}…',
+                style: t.mono(size: 12, color: t.textSecondary)),
           ],
         ),
       );
     }
-
-    if (_currentFrame == null) {
-      return const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 16),
-            Text(
-              '等待畫面...',
-              style: TextStyle(color: Colors.white),
-            ),
-          ],
+    if (_error != null) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: AppEmptyState(
+            icon: Icons.wifi_off_outlined,
+            title: 'Connection failed',
+            message: _error,
+            action: AppButton.primary(
+                label: 'Retry', icon: Icons.refresh, onPressed: _connect),
+          ),
         ),
       );
     }
-
+    if (_frame == null) {
+      return Center(
+        child: Text('awaiting frame…',
+            style: t.mono(size: 12, color: t.textSecondary)),
+      );
+    }
     return KeyboardListener(
-      focusNode: _focusNode,
+      focusNode: _focus,
       autofocus: true,
-      onKeyEvent: _handleKeyEvent,
+      onKeyEvent: _handleKey,
       child: LayoutBuilder(
-        builder: (context, constraints) {
-          return MouseRegion(
-            cursor: SystemMouseCursors.precise,
-            child: Listener(
-              onPointerDown: (e) => _handlePointerEvent(e, constraints),
-              onPointerUp: (e) => _handlePointerEvent(e, constraints),
-              onPointerMove: (e) => _handlePointerEvent(e, constraints),
-              onPointerSignal: (e) => _handlePointerEvent(e, constraints),
-              child: GestureDetector(
-                onTap: () => _focusNode.requestFocus(),
-                child: Container(
-                  width: constraints.maxWidth,
-                  height: constraints.maxHeight,
-                  color: Colors.black,
-                  child: Center(
-                    child: CustomPaint(
-                      size: Size(
-                        constraints.maxWidth,
-                        constraints.maxHeight,
-                      ),
-                      painter: _VNCPainter(
-                        image: _currentFrame!,
-                        containerWidth: constraints.maxWidth,
-                        containerHeight: constraints.maxHeight,
-                      ),
-                    ),
+        builder: (context, c) => MouseRegion(
+          cursor: SystemMouseCursors.precise,
+          child: Listener(
+            onPointerDown: (e) => _handlePointer(e, c),
+            onPointerUp: (e) => _handlePointer(e, c),
+            onPointerMove: (e) => _handlePointer(e, c),
+            onPointerSignal: (e) => _handlePointer(e, c),
+            child: GestureDetector(
+              onTap: () => _focus.requestFocus(),
+              child: Container(
+                width: c.maxWidth,
+                height: c.maxHeight,
+                color: Colors.black,
+                child: CustomPaint(
+                  size: Size(c.maxWidth, c.maxHeight),
+                  painter: _VNCPainter(
+                    image: _frame!,
+                    containerWidth: c.maxWidth,
+                    containerHeight: c.maxHeight,
                   ),
                 ),
               ),
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
 }
 
-/// 自訂繪製器用於繪製 VNC 畫面
 class _VNCPainter extends CustomPainter {
   final ui.Image image;
   final double containerWidth;
   final double containerHeight;
-
   _VNCPainter({
     required this.image,
     required this.containerWidth,
@@ -411,34 +329,23 @@ class _VNCPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final imageWidth = image.width.toDouble();
-    final imageHeight = image.height.toDouble();
-
-    // 計算縮放以適應容器並保持長寬比
-    final scaleX = containerWidth / imageWidth;
-    final scaleY = containerHeight / imageHeight;
-    final scale = scaleX < scaleY ? scaleX : scaleY;
-
-    final scaledWidth = imageWidth * scale;
-    final scaledHeight = imageHeight * scale;
-
-    // 居中
-    final offsetX = (containerWidth - scaledWidth) / 2;
-    final offsetY = (containerHeight - scaledHeight) / 2;
-
-    final srcRect = Rect.fromLTWH(0, 0, imageWidth, imageHeight);
-    final dstRect = Rect.fromLTWH(offsetX, offsetY, scaledWidth, scaledHeight);
-
+    final iw = image.width.toDouble();
+    final ih = image.height.toDouble();
+    final sx = containerWidth / iw;
+    final sy = containerHeight / ih;
+    final s = sx < sy ? sx : sy;
+    final sw = iw * s;
+    final sh = ih * s;
+    final ox = (containerWidth - sw) / 2;
+    final oy = (containerHeight - sh) / 2;
     canvas.drawImageRect(
       image,
-      srcRect,
-      dstRect,
+      Rect.fromLTWH(0, 0, iw, ih),
+      Rect.fromLTWH(ox, oy, sw, sh),
       Paint()..filterQuality = FilterQuality.medium,
     );
   }
 
   @override
-  bool shouldRepaint(covariant _VNCPainter oldDelegate) {
-    return oldDelegate.image != image;
-  }
+  bool shouldRepaint(covariant _VNCPainter old) => old.image != image;
 }

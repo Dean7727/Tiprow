@@ -1,8 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import '../widgets/ui/app_ui.dart';
 
-/// RDP 連線畫面 - 提供統一的 RDP 連線介面
 class RDPConnectionScreen extends StatefulWidget {
   final String? host;
   final int? port;
@@ -17,7 +17,7 @@ class RDPConnectionScreen extends StatefulWidget {
   final bool useWebAccount;
 
   const RDPConnectionScreen({
-    Key? key,
+    super.key,
     this.host,
     this.port,
     this.username,
@@ -29,7 +29,7 @@ class RDPConnectionScreen extends StatefulWidget {
     this.screenHeight = 1080,
     this.colorDepth = 32,
     this.useWebAccount = false,
-  }) : super(key: key);
+  });
 
   @override
   State<RDPConnectionScreen> createState() => _RDPConnectionScreenState();
@@ -37,503 +37,526 @@ class RDPConnectionScreen extends StatefulWidget {
 
 class _RDPConnectionScreenState extends State<RDPConnectionScreen> {
   final _formKey = GlobalKey<FormState>();
-  late TextEditingController _hostController;
-  late TextEditingController _portController;
-  late TextEditingController _usernameController;
-  late TextEditingController _passwordController;
-  late TextEditingController _domainController;
+  late final _host = TextEditingController(text: widget.host);
+  late final _port =
+      TextEditingController(text: (widget.port ?? 3389).toString());
+  late final _user = TextEditingController(text: widget.username);
+  late final _pass = TextEditingController(text: widget.password);
+  late final _domain = TextEditingController(text: widget.domain);
 
-  bool _isConnecting = false;
+  bool _connecting = false;
   String? _error;
-  bool _fullscreen = false;
-  bool _useWebAccount = false;
-  int _screenWidth = 1920;
-  int _screenHeight = 1080;
-  int _colorDepth = 32;
-  bool _saveCredentials = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _hostController = TextEditingController(text: widget.host);
-    _portController = TextEditingController(text: (widget.port ?? 3389).toString());
-    _usernameController = TextEditingController(text: widget.username);
-    _passwordController = TextEditingController(text: widget.password);
-    _domainController = TextEditingController(text: widget.domain);
-    _fullscreen = widget.fullscreen;
-    _useWebAccount = widget.useWebAccount;
-    _screenWidth = widget.screenWidth;
-    _screenHeight = widget.screenHeight;
-    _colorDepth = widget.colorDepth;
-  }
+  late bool _fullscreen = widget.fullscreen;
+  late bool _useWebAccount = widget.useWebAccount;
+  late int _w = widget.screenWidth;
+  late int _h = widget.screenHeight;
+  late int _depth = widget.colorDepth;
+  bool _saveCreds = true;
+  bool _advanced = false;
 
   @override
   void dispose() {
-    _hostController.dispose();
-    _portController.dispose();
-    _usernameController.dispose();
-    _passwordController.dispose();
-    _domainController.dispose();
+    _host.dispose();
+    _port.dispose();
+    _user.dispose();
+    _pass.dispose();
+    _domain.dispose();
     super.dispose();
   }
 
   Future<void> _connect() async {
     if (!_formKey.currentState!.validate()) return;
-
     setState(() {
-      _isConnecting = true;
+      _connecting = true;
       _error = null;
     });
-
     try {
-      final host = _hostController.text.trim();
-      final port = int.tryParse(_portController.text) ?? 3389;
-      final username = _usernameController.text.trim();
-      final password = _passwordController.text;
-      final domain = _domainController.text.trim();
+      final host = _host.text.trim();
+      final port = int.tryParse(_port.text) ?? 3389;
+      final user = _user.text.trim();
+      final pass = _pass.text;
+      final domain = _domain.text.trim();
 
       if (Platform.isWindows) {
-        await _connectWindows(host, port, username, password, domain);
+        await _winLaunch(host, port, user, pass, domain);
       } else if (Platform.isMacOS) {
-        await _connectMacOS(host, port, username, password, domain);
+        await _macLaunch(host, port, user, pass, domain);
       } else if (Platform.isLinux) {
-        await _connectLinux(host, port, username, password, domain);
+        await _linuxLaunch(host, port, user, pass, domain);
       } else {
-        throw Exception('不支援的平台');
+        throw Exception('Unsupported platform');
       }
-
-      if (mounted) {
-        Navigator.of(context).pop(true);
-      }
+      if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       setState(() {
-        _error = e.toString();
-        _isConnecting = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _connecting = false;
       });
     }
   }
 
-  Future<void> _connectWindows(String host, int port, String username, String password, String domain) async {
-    // 建立 .rdp 檔案
+  Future<void> _winLaunch(
+      String host, int port, String user, String pass, String domain) async {
     final tempDir = await getTemporaryDirectory();
-    final rdpFilePath = '${tempDir.path}\\tiprow_rdp_temp.rdp';
-    final rdpFile = File(rdpFilePath);
-
-    final webAccountSettings = _useWebAccount
+    final path = '${tempDir.path}\\tiprow_rdp_temp.rdp';
+    final file = File(path);
+    final web = _useWebAccount
         ? 'enablecredsspsupport:i:0\nenablerdsaadauth:i:1\n'
         : '';
-
-    final rdpContent = '''full address:s:$host:$port
-username:s:$username
+    final content = '''full address:s:$host:$port
+username:s:$user
 screen mode id:i:${_fullscreen ? 2 : 1}
-desktopwidth:i:$_screenWidth
-desktopheight:i:$_screenHeight
-session bpp:i:$_colorDepth
+desktopwidth:i:$_w
+desktopheight:i:$_h
+session bpp:i:$_depth
 domain:s:$domain
-prompt for credentials:i:${password.isNotEmpty && _saveCredentials ? 0 : 1}
+prompt for credentials:i:${pass.isNotEmpty && _saveCreds ? 0 : 1}
 authentication level:i:2
 negotiate security layer:i:1
-$webAccountSettings''';
+$web''';
+    await file.writeAsString(content);
 
-    await rdpFile.writeAsString(rdpContent);
-    debugPrint('[RDP] Created RDP file: $rdpFilePath');
-
-    // 如果有密碼，使用 cmdkey 儲存
-    if (password.isNotEmpty && _saveCredentials) {
-      final target = 'TERMSRV/$host';
-      final fullUsername = domain.isNotEmpty ? '$domain\\$username' : username;
-
+    if (pass.isNotEmpty && _saveCreds) {
+      final full = domain.isNotEmpty ? '$domain\\$user' : user;
       await Process.run('cmdkey', [
-        '/generic:$target',
-        '/user:$fullUsername',
-        '/pass:$password',
+        '/generic:TERMSRV/$host',
+        '/user:$full',
+        '/pass:$pass',
       ]);
-      debugPrint('[RDP] Stored credentials for $target');
     }
-
-    // 啟動 mstsc
-    await Process.start('mstsc', [rdpFilePath], runInShell: true);
-    debugPrint('[RDP] Started mstsc');
-
-    // 等待 mstsc 讀取檔案後刪除
+    await Process.start('mstsc', [path], runInShell: true);
     await Future.delayed(const Duration(seconds: 3));
     try {
-      if (await rdpFile.exists()) {
-        await rdpFile.delete();
-      }
+      if (await file.exists()) await file.delete();
     } catch (_) {}
   }
 
-  Future<void> _connectMacOS(String host, int port, String username, String password, String domain) async {
-    // macOS 使用 Microsoft Remote Desktop 或 open 命令
-    // rdp:// URL scheme
-    final fullUsername = domain.isNotEmpty ? '$domain\\$username' : username;
-
-    // 嘗試使用 Microsoft Remote Desktop
+  Future<void> _macLaunch(
+      String host, int port, String user, String pass, String domain) async {
+    final full = domain.isNotEmpty ? '$domain\\$user' : user;
     try {
-      // 檢查是否安裝 Microsoft Remote Desktop
-      final checkResult = await Process.run('mdfind', [
-        'kMDItemCFBundleIdentifier == "com.microsoft.rdc.macos"'
-      ]);
-
-      if (checkResult.stdout.toString().trim().isNotEmpty) {
-        // 使用 URL scheme 開啟
-        final rdpUrl = 'rdp://full%20address=s:$host:$port&username=s:${Uri.encodeComponent(fullUsername)}';
-        await Process.run('open', [rdpUrl]);
-        debugPrint('[RDP] Opened with Microsoft Remote Desktop');
+      final check = await Process.run('mdfind',
+          ['kMDItemCFBundleIdentifier == "com.microsoft.rdc.macos"']);
+      if (check.stdout.toString().trim().isNotEmpty) {
+        final url =
+            'rdp://full%20address=s:$host:$port&username=s:${Uri.encodeComponent(full)}';
+        await Process.run('open', [url]);
         return;
       }
     } catch (_) {}
-
-    // 備用：嘗試 FreeRDP
     try {
       final args = [
         '/v:$host:$port',
-        if (username.isNotEmpty) '/u:$username',
-        if (password.isNotEmpty) '/p:$password',
+        if (user.isNotEmpty) '/u:$user',
+        if (pass.isNotEmpty) '/p:$pass',
         if (domain.isNotEmpty) '/d:$domain',
-        '/w:$_screenWidth',
-        '/h:$_screenHeight',
-        '/bpp:$_colorDepth',
+        '/w:$_w',
+        '/h:$_h',
+        '/bpp:$_depth',
         if (_fullscreen) '/f',
       ];
-
       await Process.start('xfreerdp', args);
-      debugPrint('[RDP] Started xfreerdp');
       return;
     } catch (_) {}
-
-    throw Exception('請安裝 Microsoft Remote Desktop 或 FreeRDP');
+    throw Exception('Install Microsoft Remote Desktop or FreeRDP');
   }
 
-  Future<void> _connectLinux(String host, int port, String username, String password, String domain) async {
-    // Linux 使用 xfreerdp 或 remmina
+  Future<void> _linuxLaunch(
+      String host, int port, String user, String pass, String domain) async {
     final args = <String>[
       '/v:$host:$port',
-      if (username.isNotEmpty) '/u:$username',
-      if (password.isNotEmpty) '/p:$password',
+      if (user.isNotEmpty) '/u:$user',
+      if (pass.isNotEmpty) '/p:$pass',
       if (domain.isNotEmpty) '/d:$domain',
-      '/w:$_screenWidth',
-      '/h:$_screenHeight',
-      '/bpp:$_colorDepth',
+      '/w:$_w',
+      '/h:$_h',
+      '/bpp:$_depth',
       if (_fullscreen) '/f',
-      '/cert:ignore', // 忽略證書警告
+      '/cert:ignore',
     ];
-
-    // 嘗試 xfreerdp
+    for (final cmd in const ['xfreerdp', 'xfreerdp3']) {
+      try {
+        await Process.start(cmd, args);
+        return;
+      } catch (_) {}
+    }
     try {
-      await Process.start('xfreerdp', args);
-      debugPrint('[RDP] Started xfreerdp');
+      await Process.start('remmina',
+          ['-c', 'rdp://${user.isNotEmpty ? '$user@' : ''}$host:$port']);
       return;
     } catch (_) {}
-
-    // 嘗試 xfreerdp3
-    try {
-      await Process.start('xfreerdp3', args);
-      debugPrint('[RDP] Started xfreerdp3');
-      return;
-    } catch (_) {}
-
-    // 嘗試 remmina
-    try {
-      final remminaArgs = [
-        '-c',
-        'rdp://${username.isNotEmpty ? "$username@" : ""}$host:$port',
-      ];
-      await Process.start('remmina', remminaArgs);
-      debugPrint('[RDP] Started remmina');
-      return;
-    } catch (_) {}
-
-    throw Exception('請安裝 xfreerdp 或 remmina');
+    throw Exception('Install xfreerdp or remmina');
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
     return Scaffold(
-      backgroundColor: const Color(0xFF1A1A2E),
-      appBar: AppBar(
-        backgroundColor: Colors.grey[900],
-        title: Text(
-          widget.connectionName ?? 'RDP 連線',
-          style: const TextStyle(fontSize: 16),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.help_outline),
-            onPressed: () => _showHelpDialog(),
-            tooltip: '說明',
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 500),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // 主機和埠
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: TextFormField(
-                          controller: _hostController,
-                          decoration: _inputDecoration('主機', Icons.computer),
-                          style: const TextStyle(color: Colors.white),
-                          validator: (v) => v == null || v.trim().isEmpty ? '請輸入主機' : null,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        flex: 1,
-                        child: TextFormField(
-                          controller: _portController,
-                          decoration: _inputDecoration('埠', Icons.settings_ethernet),
-                          style: const TextStyle(color: Colors.white),
-                          keyboardType: TextInputType.number,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 使用者名稱
-                  TextFormField(
-                    controller: _usernameController,
-                    decoration: _inputDecoration('使用者名稱', Icons.person),
-                    style: const TextStyle(color: Colors.white),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 密碼
-                  TextFormField(
-                    controller: _passwordController,
-                    decoration: _inputDecoration('密碼', Icons.lock),
-                    style: const TextStyle(color: Colors.white),
-                    obscureText: true,
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 網域
-                  TextFormField(
-                    controller: _domainController,
-                    decoration: _inputDecoration('網域 (選填)', Icons.domain),
-                    style: const TextStyle(color: Colors.white),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 選項
-                  CheckboxListTile(
-                    title: const Text('全螢幕', style: TextStyle(color: Colors.white)),
-                    value: _fullscreen,
-                    onChanged: (v) => setState(() => _fullscreen = v ?? false),
-                    activeColor: Colors.blue,
-                  ),
-                  CheckboxListTile(
-                    title: const Text('儲存認證', style: TextStyle(color: Colors.white)),
-                    subtitle: const Text('下次連線時自動登入', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                    value: _saveCredentials,
-                    onChanged: (v) => setState(() => _saveCredentials = v ?? true),
-                    activeColor: Colors.blue,
-                  ),
-                  if (Platform.isWindows)
-                    CheckboxListTile(
-                      title: const Text('使用 Web 帳戶登入', style: TextStyle(color: Colors.white)),
-                      subtitle: const Text('Azure AD / Microsoft 帳戶', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                      value: _useWebAccount,
-                      onChanged: (v) => setState(() => _useWebAccount = v ?? false),
-                      activeColor: Colors.blue,
-                    ),
-
-                  const SizedBox(height: 8),
-
-                  // 進階選項
-                  ExpansionTile(
-                    title: const Text('進階選項', style: TextStyle(color: Colors.white)),
-                    iconColor: Colors.white,
-                    collapsedIconColor: Colors.grey,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        child: Column(
-                          children: [
-                            // 解析度
-                            Row(
-                              children: [
-                                const Text('解析度: ', style: TextStyle(color: Colors.grey)),
-                                const SizedBox(width: 8),
-                                DropdownButton<String>(
-                                  value: '${_screenWidth}x$_screenHeight',
-                                  dropdownColor: const Color(0xFF2A2A3E),
-                                  items: [
-                                    '1024x768',
-                                    '1280x720',
-                                    '1366x768',
-                                    '1600x900',
-                                    '1920x1080',
-                                    '2560x1440',
-                                    '3840x2160',
-                                  ].map((r) => DropdownMenuItem(
-                                    value: r,
-                                    child: Text(r, style: const TextStyle(color: Colors.white)),
-                                  )).toList(),
-                                  onChanged: (v) {
-                                    if (v != null) {
-                                      final parts = v.split('x');
-                                      setState(() {
-                                        _screenWidth = int.parse(parts[0]);
-                                        _screenHeight = int.parse(parts[1]);
-                                      });
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            // 色彩深度
-                            Row(
-                              children: [
-                                const Text('色彩深度: ', style: TextStyle(color: Colors.grey)),
-                                const SizedBox(width: 8),
-                                DropdownButton<int>(
-                                  value: _colorDepth,
-                                  dropdownColor: const Color(0xFF2A2A3E),
-                                  items: [15, 16, 24, 32].map((d) => DropdownMenuItem(
-                                    value: d,
-                                    child: Text('$d-bit', style: const TextStyle(color: Colors.white)),
-                                  )).toList(),
-                                  onChanged: (v) {
-                                    if (v != null) setState(() => _colorDepth = v);
-                                  },
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  const SizedBox(height: 24),
-
-                  // 錯誤訊息
-                  if (_error != null)
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      margin: const EdgeInsets.only(bottom: 16),
-                      decoration: BoxDecoration(
-                        color: Colors.red.withOpacity(0.2),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.red.withOpacity(0.5)),
-                      ),
-                      child: Row(
+      backgroundColor: t.background,
+      body: SafeArea(
+        child: Column(
+          children: [
+            _DialogHeader(
+              title: widget.connectionName ?? 'RDP connection',
+              eyebrow: 'REMOTE DESKTOP',
+              subtitle:
+                  'Launches your platform\'s native RDP client with a disposable config.',
+              onClose: () => Navigator.of(context).maybePop(),
+            ),
+            const AppDivider(),
+            Expanded(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(AppTheme.space6),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Icon(Icons.error_outline, color: Colors.red),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              _error!,
-                              style: const TextStyle(color: Colors.red),
+                          Row(children: [
+                            Expanded(
+                              flex: 3,
+                              child: AppTextField(
+                                label: 'Host',
+                                hint: 'server.example.com',
+                                controller: _host,
+                                mono: true,
+                                prefixIcon: Icons.dns_outlined,
+                                validator: (v) =>
+                                    (v == null || v.trim().isEmpty)
+                                        ? 'Host is required'
+                                        : null,
+                              ),
                             ),
+                            const SizedBox(width: AppTheme.space3),
+                            Expanded(
+                              child: AppTextField(
+                                label: 'Port',
+                                controller: _port,
+                                mono: true,
+                                keyboardType: TextInputType.number,
+                              ),
+                            ),
+                          ]),
+                          const SizedBox(height: AppTheme.space3),
+                          AppTextField(
+                            label: 'Username',
+                            hint: 'Administrator',
+                            controller: _user,
+                            mono: true,
+                            prefixIcon: Icons.person_outline,
+                          ),
+                          const SizedBox(height: AppTheme.space3),
+                          AppTextField(
+                            label: 'Password',
+                            controller: _pass,
+                            mono: true,
+                            obscure: true,
+                            prefixIcon: Icons.lock_outline,
+                          ),
+                          const SizedBox(height: AppTheme.space3),
+                          AppTextField(
+                            label: 'Domain (optional)',
+                            controller: _domain,
+                            mono: true,
+                            prefixIcon: Icons.domain_outlined,
+                          ),
+
+                          const SizedBox(height: AppTheme.space5),
+
+                          // Toggles
+                          _ToggleRow(
+                            label: 'Fullscreen',
+                            value: _fullscreen,
+                            onChanged: (v) => setState(() => _fullscreen = v),
+                          ),
+                          _ToggleRow(
+                            label: 'Save credentials',
+                            description:
+                                'Next connection will log in automatically.',
+                            value: _saveCreds,
+                            onChanged: (v) => setState(() => _saveCreds = v),
+                          ),
+                          if (Platform.isWindows)
+                            _ToggleRow(
+                              label: 'Use Web account (Azure AD)',
+                              description:
+                                  'For machines joined to Microsoft Entra ID.',
+                              value: _useWebAccount,
+                              onChanged: (v) =>
+                                  setState(() => _useWebAccount = v),
+                            ),
+
+                          const SizedBox(height: AppTheme.space4),
+
+                          // Advanced
+                          GestureDetector(
+                            onTap: () =>
+                                setState(() => _advanced = !_advanced),
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    vertical: 8),
+                                child: Row(children: [
+                                  AnimatedRotation(
+                                    turns: _advanced ? 0.25 : 0,
+                                    duration: AppTheme.motionFast,
+                                    child: Icon(Icons.chevron_right,
+                                        size: 14, color: t.textSecondary),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text('Advanced',
+                                      style: t.body(
+                                          size: 12,
+                                          color: t.textSecondary,
+                                          weight: FontWeight.w500)),
+                                ]),
+                              ),
+                            ),
+                          ),
+                          AnimatedCrossFade(
+                            crossFadeState: _advanced
+                                ? CrossFadeState.showFirst
+                                : CrossFadeState.showSecond,
+                            duration: AppTheme.motionBase,
+                            firstChild: _advancedBlock(t),
+                            secondChild: const SizedBox.shrink(),
+                          ),
+
+                          const SizedBox(height: AppTheme.space5),
+                          if (_error != null) ...[
+                            Container(
+                              padding:
+                                  const EdgeInsets.all(AppTheme.space3),
+                              decoration: BoxDecoration(
+                                color: t.danger.withOpacity(0.08),
+                                border: Border.all(
+                                    color: t.danger.withOpacity(0.3)),
+                                borderRadius:
+                                    BorderRadius.circular(AppTheme.radiusMd),
+                              ),
+                              child: Row(children: [
+                                Icon(Icons.error_outline,
+                                    size: 14, color: t.danger),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(_error!,
+                                      style: t.body(
+                                          size: 12, color: t.danger)),
+                                ),
+                              ]),
+                            ),
+                            const SizedBox(height: AppTheme.space4),
+                          ],
+                          AppButton.primary(
+                            label: _connecting ? 'Connecting…' : 'Connect',
+                            icon: Icons.desktop_windows_outlined,
+                            size: AppButtonSize.lg,
+                            expand: true,
+                            loading: _connecting,
+                            shortcut: '↵',
+                            onPressed: _connecting ? null : _connect,
                           ),
                         ],
                       ),
                     ),
-
-                  // 連線按鈕
-                  SizedBox(
-                    height: 48,
-                    child: ElevatedButton.icon(
-                      onPressed: _isConnecting ? null : _connect,
-                      icon: _isConnecting
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(Icons.desktop_windows),
-                      label: Text(_isConnecting ? '連線中...' : '連線'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.blue.shade600,
-                        foregroundColor: Colors.white,
-                      ),
-                    ),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
   }
 
-  InputDecoration _inputDecoration(String label, IconData icon) {
-    return InputDecoration(
-      labelText: label,
-      labelStyle: const TextStyle(color: Colors.grey),
-      prefixIcon: Icon(icon, color: Colors.grey),
-      filled: true,
-      fillColor: const Color(0xFF2A2A3E),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: BorderSide.none,
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Colors.blue),
-      ),
-    );
-  }
-
-  void _showHelpDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: const Text('RDP 連線說明', style: TextStyle(color: Colors.white)),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
+  Widget _advancedBlock(AppTheme t) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppTheme.space4, AppTheme.space2, 0, AppTheme.space3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Resolution', style: t.label()),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
             children: [
-              _helpSection('Windows', '使用內建的 mstsc.exe 遠端桌面連線。'),
-              const SizedBox(height: 12),
-              _helpSection('macOS', '需要安裝 Microsoft Remote Desktop 或 FreeRDP。'),
-              const SizedBox(height: 12),
-              _helpSection('Linux', '需要安裝 xfreerdp 或 remmina。'),
-              const SizedBox(height: 12),
-              _helpSection('Web 帳戶登入',
-                '用於連線到加入 Azure AD 的電腦，或使用 Microsoft 帳戶登入。'),
-              const SizedBox(height: 12),
-              _helpSection('網域',
-                '如果連線到加入網域的電腦，請輸入網域名稱。格式：DOMAIN\\username 或 username@domain.com'),
+              for (final res in const [
+                (1024, 768),
+                (1280, 720),
+                (1366, 768),
+                (1600, 900),
+                (1920, 1080),
+                (2560, 1440),
+                (3840, 2160),
+              ])
+                _ChipToggle(
+                  active: _w == res.$1 && _h == res.$2,
+                  label: '${res.$1}×${res.$2}',
+                  onTap: () => setState(() {
+                    _w = res.$1;
+                    _h = res.$2;
+                  }),
+                ),
             ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('關閉', style: TextStyle(color: Colors.white)),
+          const SizedBox(height: AppTheme.space3),
+          Text('Color depth', style: t.label()),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final d in const [15, 16, 24, 32])
+                _ChipToggle(
+                  active: _depth == d,
+                  label: '$d-bit',
+                  onTap: () => setState(() => _depth = d),
+                ),
+            ],
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _helpSection(String title, String content) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: const TextStyle(color: Colors.blue, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 4),
-        Text(content, style: const TextStyle(color: Colors.grey)),
-      ],
+class _DialogHeader extends StatelessWidget {
+  final String title;
+  final String? eyebrow;
+  final String? subtitle;
+  final VoidCallback onClose;
+  const _DialogHeader({
+    required this.title,
+    this.eyebrow,
+    this.subtitle,
+    required this.onClose,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppTheme.space5, AppTheme.space4, AppTheme.space4, AppTheme.space4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (eyebrow != null)
+                  Text(eyebrow!, style: t.eyebrow()),
+                if (eyebrow != null) const SizedBox(height: 4),
+                Text(title,
+                    style: t.display(size: 20, weight: FontWeight.w600)),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 2),
+                  Text(subtitle!, style: t.body(color: t.textSecondary)),
+                ],
+              ],
+            ),
+          ),
+          AppButton.ghost(
+              label: 'Close', icon: Icons.close, onPressed: onClose),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToggleRow extends StatelessWidget {
+  final String label;
+  final String? description;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  const _ToggleRow({
+    required this.label,
+    this.description,
+    required this.value,
+    required this.onChanged,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return InkWell(
+      onTap: () => onChanged(!value),
+      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: t.body(size: 13)),
+                if (description != null) ...[
+                  const SizedBox(height: 2),
+                  Text(description!, style: t.caption()),
+                ],
+              ],
+            ),
+          ),
+          AppSwitch(value: value, onChanged: onChanged),
+        ]),
+      ),
+    );
+  }
+}
+
+class _ChipToggle extends StatefulWidget {
+  final bool active;
+  final String label;
+  final VoidCallback onTap;
+  const _ChipToggle({
+    required this.active,
+    required this.label,
+    required this.onTap,
+  });
+  @override
+  State<_ChipToggle> createState() => _ChipToggleState();
+}
+
+class _ChipToggleState extends State<_ChipToggle> {
+  bool _hover = false;
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: AppTheme.motionFast,
+          padding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: widget.active
+                ? t.accentSubtle
+                : (_hover ? t.surfaceElevated : t.surface),
+            borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+            border: Border.all(
+              color: widget.active
+                  ? t.accent.withOpacity(0.45)
+                  : t.border,
+            ),
+          ),
+          child: Text(
+            widget.label,
+            style: t.mono(
+              size: 11,
+              weight: FontWeight.w600,
+              color: widget.active ? t.accent : t.textSecondary,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
