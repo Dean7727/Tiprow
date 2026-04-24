@@ -52,6 +52,7 @@ class TiprowAppState extends State<TiprowPersonalApp> {
           Brightness.dark;
 
   void toggleTheme() => _rootKey.currentState?.toggle();
+  void setTheme(bool dark) => _rootKey.currentState?.setMode(dark ? ThemeMode.dark : ThemeMode.light);
 
   @override
   Widget build(BuildContext context) {
@@ -72,10 +73,27 @@ class _RootState extends State<_Root> {
   ThemeMode get mode => _mode;
   bool get isDark => _mode == ThemeMode.dark;
 
-  void toggle() {
-    setState(() {
-      _mode = _mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
-    });
+  @override
+  void initState() {
+    super.initState();
+    _loadTheme();
+  }
+
+  Future<void> _loadTheme() async {
+    try {
+      final saved = await DbService().getSetting('app_theme');
+      if (saved == 'light') {
+        setState(() => _mode = ThemeMode.light);
+      }
+    } catch (_) {}
+  }
+
+  void toggle() => setMode(_mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
+
+  void setMode(ThemeMode m) {
+    if (m == _mode) return;
+    setState(() => _mode = m);
+    DbService().setSetting('app_theme', m == ThemeMode.dark ? 'dark' : 'light').catchError((_) {});
   }
 
   @override

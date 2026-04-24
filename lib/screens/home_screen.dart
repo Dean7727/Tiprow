@@ -586,7 +586,7 @@ class _HomeScreenState extends State<HomeScreen> {
       keyCount: keyCount,
       groupCount: groupCount,
       navContextLabel: navLabel,
-      version: '1.0.0',
+      version: '1.0.2',
       isDark: _isDark,
       onThemeToggle: () =>
           context.findAncestorStateOfType<TiprowAppState>()?.toggleTheme(),
@@ -3048,9 +3048,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     control: _SettingsSeg(
                       labels: const ['Light', 'Dark'],
                       selected: isDark ? 1 : 0,
-                      onSelect: (_) => context
+                      onSelect: (i) => context
                           .findAncestorStateOfType<TiprowAppState>()
-                          ?.toggleTheme(),
+                          ?.setTheme(i == 1),
                     ),
                   ),
                 ]),
@@ -3312,7 +3312,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     title: l10n(context, 'settings.updates.label'),
                     description: l10n(context, 'settings.updates.description'),
                     control: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Text('v1.0.0 — up to date',
+                      Text('v1.0.2 — up to date',
                           style: _t.body(size: 11, color: _t.textTertiary)),
                       const SizedBox(width: 10),
                       if (_checkingUpdate)

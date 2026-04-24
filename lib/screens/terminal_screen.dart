@@ -18491,18 +18491,49 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<List<Map<String, dynamic>>> _loadSSHKeysList() async {
-    // 個人版：從本地載入 SSH 金鑰
+    final result = <Map<String, dynamic>>[];
+    final seen = <String>{};
+
+    // Primary: SharedPreferences (has privateKeyPath / passphrase)
     try {
       final prefs = await SharedPreferences.getInstance();
       final keysJson = prefs.getString('ssh_keys');
       if (keysJson != null) {
-        final List<dynamic> decoded = jsonDecode(keysJson);
-        return decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+        for (final e in (jsonDecode(keysJson) as List)) {
+          final m = Map<String, dynamic>.from(e as Map);
+          final name = m['name']?.toString() ?? '';
+          if (name.isNotEmpty && !seen.contains(name)) {
+            seen.add(name);
+            result.add(m);
+          }
+        }
       }
     } catch (e) {
-      print('[TerminalScreen] Error loading SSH keys: $e');
+      debugPrint('[SSH] _loadSSHKeysList SharedPreferences error: $e');
     }
-    return [];
+
+    // Fallback: DB (catches keys that were never synced to SharedPreferences)
+    try {
+      final dbKeys = await DbService().getSSHKeys();
+      for (final k in dbKeys) {
+        final name = k['name']?.toString() ?? '';
+        if (name.isNotEmpty && !seen.contains(name)) {
+          seen.add(name);
+          result.add({
+            'name': name,
+            'type': k['key_type'] ?? 'rsa',
+            'publicKey': k['public_key'] ?? '',
+            'privateKey': k['private_key'] ?? '',
+            'passphrase': k['passphrase'] ?? '',
+            'hasPassphrase': (k['passphrase'] ?? '').toString().isNotEmpty,
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('[SSH] _loadSSHKeysList DB error: $e');
+    }
+
+    return result;
   }
 
   void _showGenerateSSHKeyDialog() {
@@ -23317,6 +23348,8 @@ del "%~f0"
 
       // 準備 SSH 金鑰認證 (如果有設定)
       List<SSHKeyPair> identities = [];
+      String? loadedKeyName;
+      String? loadedKeyPublicKey;
       if (conn.sshKeyId != null && conn.sshKeyId!.isNotEmpty) {
         try {
           final keyData = await _loadSSHKeyById(conn.sshKeyId!);
@@ -23324,6 +23357,8 @@ del "%~f0"
             final privateKeyPath = keyData['privateKeyPath'] as String?;
             final privateKeyContent = keyData['privateKey'] as String?;
             final hasPassphrase = keyData['hasPassphrase'] as bool? ?? false;
+            loadedKeyName = keyData['name']?.toString() ?? conn.sshKeyId;
+            loadedKeyPublicKey = keyData['publicKey']?.toString();
 
             String? pemContent;
 
@@ -23461,7 +23496,31 @@ del "%~f0"
         await _sshClient!.authenticated;
         _terminal.write('[認證成功]\r\n');
       } catch (e) {
-        _terminal.write('\r\n[認證失敗: $e]\r\n');
+        if (e is SSHAuthFailError) {
+          _terminal.write('\x1b[31m[認證失敗: 伺服器拒絕所有認證方式]\x1b[0m\r\n');
+          if (loadedKeyName != null) {
+            _terminal.write('  └─ 金鑰「$loadedKeyName」的 public key 不在遠端 ~/.ssh/authorized_keys\r\n');
+            if (loadedKeyPublicKey != null && loadedKeyPublicKey!.isNotEmpty) {
+              _terminal.write('  └─ 請在遠端執行以下指令新增授權：\r\n');
+              _terminal.write('       echo "${loadedKeyPublicKey!.trim()}" >> ~/.ssh/authorized_keys\r\n');
+              _terminal.write('       chmod 600 ~/.ssh/authorized_keys\r\n');
+            } else {
+              _terminal.write('  └─ 請到「SSH 金鑰」頁面複製 public key 後手動加入伺服器 authorized_keys\r\n');
+            }
+            if (conn.password != null && conn.password!.isNotEmpty) {
+              _terminal.write('  └─ 或將此連線的認證方式改為「密碼」後重新連線\r\n');
+            }
+          } else if (conn.password == null || conn.password!.isEmpty) {
+            _terminal.write('  └─ 未提供密碼且無可用金鑰，請編輯連線新增密碼或選擇金鑰\r\n');
+          } else {
+            _terminal.write('  └─ 使用者名稱或密碼錯誤\r\n');
+          }
+        } else if (e is SSHAuthAbortError) {
+          _terminal.write('\x1b[31m[認證中止: $e]\x1b[0m\r\n');
+          _terminal.write('  └─ 可能是網路問題或伺服器拒絕連線\r\n');
+        } else {
+          _terminal.write('\x1b[31m[認證失敗: $e]\x1b[0m\r\n');
+        }
         _sshClient?.close();
         _sshClient = null;
         _isConnecting = false;
@@ -25889,6 +25948,7 @@ del "%~f0"
       // 準備所有金鑰的 identities
       List<SSHKeyPair> identities = [];
       List<String> loadedKeyNames = [];
+      Map<String, String> loadedKeyPublicKeys = {}; // keyName → public key
       // 若使用者指定金鑰但載入失敗，記錄最後一次錯誤以便顯示
       String? lastKeyError;
       String? lastKeyErrorName;
@@ -25941,106 +26001,139 @@ del "%~f0"
             continue;
           }
 
-          // 嘗試以儲存的 passphrase 載入
+          // Bug 10 fix: 先偵測 DES-EDE3-CBC，不等 fromPem 拋例外
+          // (dartssh2 在某些版本對 DES-EDE3-CBC 不拋例外，直接載入垃圾金鑰)
           bool loaded = false;
-          try {
-            final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
-            identities.addAll(keyPairs);
-            loadedKeyNames.add(keyName);
-            loaded = true;
-            debugPrint('[SSH] key "$keyName" loaded (pairs=${keyPairs.length})');
-          } catch (e) {
-            final msg = e.toString();
-            debugPrint('[SSH] key "$keyName" fromPem failed: $msg');
-            // 若是 passphrase 問題，彈出對話框讓使用者輸入
-            final isPassphraseError = e is SSHKeyDecryptError ||
-                msg.contains('passphrase') ||
-                msg.contains('encrypted') ||
-                msg.contains('Invalid passphrase') ||
-                msg.contains('Private key is encrypted');
-            if (isPassphraseError && mounted) {
-              tab.terminal.write('[金鑰 $keyName 需要密碼，請輸入...]\r\n');
-              final pass = await _showPassphraseDialog(keyName);
-              if (pass == null) {
-                tab.terminal.write('[已取消輸入密碼]\r\n');
-                lastKeyError = 'passphrase required (cancelled)';
-                lastKeyErrorName = keyName;
-              } else {
-                try {
-                  final keyPairs = SSHKeyPair.fromPem(pemContent, pass);
-                  identities.addAll(keyPairs);
-                  loadedKeyNames.add(keyName);
-                  loaded = true;
-                  debugPrint('[SSH] key "$keyName" loaded after passphrase prompt');
-                  // 若 DB 原本沒存過 passphrase，保存以便下次使用
-                  if (!hasPassphrase || storedPassphrase == null) {
-                    try {
-                      await _savePassphraseToKey(keyName, pass);
-                      // 也寫回 DB（getSSHKeys() 會在下次讀到）
-                      final rowId = keyData['id'];
-                      if (rowId is int) {
-                        // 重新加密存入 — 複用 insertSSHKey 的加密邏輯不直接可用，
-                        // 這裡借用 updateSSHKey 直接寫 raw，_decryptSensitive 會相容明文。
-                        await DbService().updateSSHKey(rowId, {'passphrase': pass});
-                      }
-                      tab.terminal.write('[已記住金鑰密碼]\r\n');
-                    } catch (saveErr) {
-                      debugPrint('[SSH] save passphrase failed: $saveErr');
-                    }
-                  }
-                } catch (e2) {
-                  tab.terminal.write('[跳過 $keyName: 密碼錯誤 ($e2)]\r\n');
-                  lastKeyError = 'wrong passphrase: $e2';
-                  lastKeyErrorName = keyName;
-                  debugPrint('[SSH] key "$keyName" second fromPem failed: $e2');
-                }
-              }
-            } else if (msg.contains('DES-EDE3-CBC') && mounted) {
-              // Legacy OpenSSL RSA PEM — dartssh2 can't decrypt DES-EDE3-CBC.
-              // Decrypt ourselves with pointycastle and re-submit as plain PEM.
-              String? pass = storedPassphrase;
-              if (pass == null) {
-                tab.terminal.write('[金鑰 $keyName 為舊版 RSA 格式，需要密碼解密]\r\n');
-                pass = await _showPassphraseDialog(keyName);
-              }
-              if (pass == null) {
-                tab.terminal.write('[已取消，跳過 $keyName]\r\n');
-                lastKeyError = 'DES-EDE3-CBC passphrase cancelled';
-                lastKeyErrorName = keyName;
-              } else {
-                final decryptedPem = _decryptLegacyPem(pemContent, pass);
-                if (decryptedPem != null) {
-                  try {
-                    final keyPairs = SSHKeyPair.fromPem(decryptedPem);
-                    identities.addAll(keyPairs);
-                    loadedKeyNames.add(keyName);
-                    loaded = true;
-                    // Save decrypted PEM to DB; clear passphrase so next load
-                    // doesn't try to decrypt an already-plain-text key.
+          final isLegacyDes = pemContent.contains('DEK-Info: DES-EDE3-CBC') ||
+              pemContent.contains('DEK-Info:DES-EDE3-CBC');
+          if (isLegacyDes) {
+            debugPrint('[SSH] key "$keyName" detected DES-EDE3-CBC, pre-decrypting');
+            String? pass = storedPassphrase;
+            debugPrint('[SSH] DES-EDE3-CBC storedPassphrase=${pass != null ? "set(len=${pass.length})" : "NULL"}');
+            if (pass == null && mounted) {
+              tab.terminal.write('[金鑰 $keyName 為舊版 RSA 格式，需要密碼解密]\r\n');
+              pass = await _showPassphraseDialog(keyName);
+              debugPrint('[SSH] DES-EDE3-CBC dialog result=${pass != null ? "set" : "cancelled"}');
+            }
+            if (pass == null) {
+              tab.terminal.write('[已取消，跳過 $keyName]\r\n');
+              lastKeyError = 'DES-EDE3-CBC passphrase cancelled';
+              lastKeyErrorName = keyName;
+            } else {
+              debugPrint('[SSH] DES-EDE3-CBC calling _decryptLegacyPem pemLen=${pemContent.length} passLen=${pass.length}');
+              String? decryptedPem = _decryptLegacyPem(pemContent, pass);
+              debugPrint('[SSH] DES-EDE3-CBC _decryptLegacyPem result=${decryptedPem != null ? "ok(len=${decryptedPem.length})" : "NULL"}');
+
+              // 若存的密碼解不開，提示用戶重新輸入正確密碼
+              if (decryptedPem == null && mounted) {
+                tab.terminal.write('[金鑰 $keyName: 存的密碼無法解密，請輸入正確密碼]\r\n');
+                final manualPass = await _showPassphraseDialog(keyName);
+                debugPrint('[SSH] DES-EDE3-CBC manual dialog result=${manualPass != null ? "set(len=${manualPass.length})" : "cancelled"}');
+                if (manualPass != null) {
+                  decryptedPem = _decryptLegacyPem(pemContent, manualPass);
+                  debugPrint('[SSH] DES-EDE3-CBC re-decrypt result=${decryptedPem != null ? "ok" : "NULL"}');
+                  if (decryptedPem != null) {
+                    // 更新 DB 裡的 passphrase 為正確的密碼
                     try {
                       final rowId = keyData['id'];
                       if (rowId is int) {
-                        await DbService().updateSSHKey(rowId, {
-                          'private_key': decryptedPem,
-                          'passphrase': '',
-                        });
+                        await DbService().updateSSHKey(rowId, {'passphrase': manualPass});
+                        debugPrint('[SSH] updated DB passphrase to correct one');
                       }
                     } catch (_) {}
-                  } catch (e2) {
-                    tab.terminal.write('[跳過 $keyName: 解密後仍失敗 ($e2)]\r\n');
-                    lastKeyError = e2.toString();
-                    lastKeyErrorName = keyName;
                   }
-                } else {
-                  tab.terminal.write('[跳過 $keyName: 無法解密舊格式 (密碼錯誤?)]\r\n');
-                  lastKeyError = 'DES-EDE3-CBC decrypt failed';
-                  lastKeyErrorName = keyName;
                 }
               }
-            } else {
-              tab.terminal.write('[跳過 $keyName: 解析失敗 ($msg)]\r\n');
-              lastKeyError = msg;
-              lastKeyErrorName = keyName;
+
+              if (decryptedPem != null) {
+                try {
+                  debugPrint('[SSH] DES-EDE3-CBC calling fromPem on decrypted PEM head="${decryptedPem.substring(0, decryptedPem.length > 40 ? 40 : decryptedPem.length)}"');
+                  final keyPairs = SSHKeyPair.fromPem(decryptedPem);
+                  identities.addAll(keyPairs);
+                  loadedKeyNames.add(keyName);
+                  loadedKeyPublicKeys[keyName] = keyData['publicKey']?.toString() ?? '';
+                  loaded = true;
+                  debugPrint('[SSH] key "$keyName" DES-EDE3-CBC decrypted OK (pairs=${keyPairs.length})');
+                  // 解密成功後把明文 PEM 回存 DB，下次直接使用
+                  try {
+                    final rowId = keyData['id'];
+                    if (rowId is int) {
+                      await DbService().updateSSHKey(rowId, {
+                        'private_key': decryptedPem,
+                        'passphrase': '',
+                      });
+                      debugPrint('[SSH] saved decrypted PEM to DB, cleared passphrase');
+                    }
+                  } catch (_) {}
+                } catch (e2) {
+                  tab.terminal.write('[跳過 $keyName: DES-EDE3-CBC 解密後仍失敗 ($e2)]\r\n');
+                  debugPrint('[SSH] DES-EDE3-CBC fromPem failed: $e2');
+                  lastKeyError = e2.toString();
+                  lastKeyErrorName = keyName;
+                }
+              } else {
+                tab.terminal.write('[跳過 $keyName: 無法解密舊格式，密碼錯誤或取消]\r\n');
+                debugPrint('[SSH] DES-EDE3-CBC final decrypt failed for "$keyName"');
+                lastKeyError = 'DES-EDE3-CBC decrypt failed';
+                lastKeyErrorName = keyName;
+              }
+            }
+          } else {
+            // 一般金鑰（非 DES-EDE3-CBC）— 嘗試以儲存的 passphrase 載入
+            try {
+              final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
+              identities.addAll(keyPairs);
+              loadedKeyNames.add(keyName);
+              loadedKeyPublicKeys[keyName] = keyData['publicKey']?.toString() ?? '';
+              loaded = true;
+              debugPrint('[SSH] key "$keyName" loaded (pairs=${keyPairs.length})');
+            } catch (e) {
+              final msg = e.toString();
+              debugPrint('[SSH] key "$keyName" fromPem failed: $msg');
+              final isPassphraseError = e is SSHKeyDecryptError ||
+                  msg.contains('passphrase') ||
+                  msg.contains('encrypted') ||
+                  msg.contains('Invalid passphrase') ||
+                  msg.contains('Private key is encrypted');
+              if (isPassphraseError && mounted) {
+                tab.terminal.write('[金鑰 $keyName 需要密碼，請輸入...]\r\n');
+                final pass = await _showPassphraseDialog(keyName);
+                if (pass == null) {
+                  tab.terminal.write('[已取消輸入密碼]\r\n');
+                  lastKeyError = 'passphrase required (cancelled)';
+                  lastKeyErrorName = keyName;
+                } else {
+                  try {
+                    final keyPairs = SSHKeyPair.fromPem(pemContent, pass);
+                    identities.addAll(keyPairs);
+                    loadedKeyNames.add(keyName);
+                    loadedKeyPublicKeys[keyName] = keyData['publicKey']?.toString() ?? '';
+                    loaded = true;
+                    debugPrint('[SSH] key "$keyName" loaded after passphrase prompt');
+                    if (!hasPassphrase || storedPassphrase == null) {
+                      try {
+                        await _savePassphraseToKey(keyName, pass);
+                        final rowId = keyData['id'];
+                        if (rowId is int) {
+                          await DbService().updateSSHKey(rowId, {'passphrase': pass});
+                        }
+                        tab.terminal.write('[已記住金鑰密碼]\r\n');
+                      } catch (saveErr) {
+                        debugPrint('[SSH] save passphrase failed: $saveErr');
+                      }
+                    }
+                  } catch (e2) {
+                    tab.terminal.write('[跳過 $keyName: 密碼錯誤 ($e2)]\r\n');
+                    lastKeyError = 'wrong passphrase: $e2';
+                    lastKeyErrorName = keyName;
+                    debugPrint('[SSH] key "$keyName" second fromPem failed: $e2');
+                  }
+                }
+              } else {
+                tab.terminal.write('[跳過 $keyName: 解析失敗 ($msg)]\r\n');
+                lastKeyError = msg;
+                lastKeyErrorName = keyName;
+              }
             }
           }
           if (!loaded) continue;
@@ -26135,13 +26228,24 @@ del "%~f0"
         // 依錯誤類別給出可操作訊息
         else if (e is SSHAuthFailError) {
           tab.terminal.write('\x1b[31m[認證失敗: 伺服器拒絕所有認證方式]\x1b[0m\r\n');
-          if (authMode == 'sshkey' && loadedKeyNames.isNotEmpty) {
-            tab.terminal.write('  └─ 金鑰「${loadedKeyNames.join(", ")}」的 public key 可能不在遠端 ~/.ssh/authorized_keys\r\n');
-            tab.terminal.write('  └─ 請在遠端執行：\r\n');
-            tab.terminal.write('       echo "<你的 public key>" >> ~/.ssh/authorized_keys\r\n');
-            tab.terminal.write('       chmod 600 ~/.ssh/authorized_keys\r\n');
+          if (loadedKeyNames.isNotEmpty) {
+            for (final kName in loadedKeyNames) {
+              final pub = loadedKeyPublicKeys[kName] ?? '';
+              tab.terminal.write('  └─ 金鑰「$kName」的 public key 不在遠端 ~/.ssh/authorized_keys\r\n');
+              if (pub.isNotEmpty) {
+                tab.terminal.write('  └─ 請在遠端執行以下指令新增授權：\r\n');
+                tab.terminal.write('       echo "$pub" >> ~/.ssh/authorized_keys\r\n');
+                tab.terminal.write('       chmod 600 ~/.ssh/authorized_keys\r\n');
+              } else {
+                tab.terminal.write('  └─ 請到 Keys 頁面複製 public key 後手動加入伺服器 authorized_keys\r\n');
+              }
+            }
+            // 若有儲存密碼，提示可改用密碼認證
+            if (password.isNotEmpty) {
+              tab.terminal.write('  └─ 或將此連線的認證方式改為「密碼」後重新連線\r\n');
+            }
           } else if (password.isEmpty) {
-            tab.terminal.write('  └─ 未提供密碼且無可用金鑰\r\n');
+            tab.terminal.write('  └─ 未提供密碼且無可用金鑰，請編輯連線新增密碼或金鑰\r\n');
           } else {
             tab.terminal.write('  └─ 使用者名稱或密碼錯誤\r\n');
           }
@@ -26293,9 +26397,11 @@ del "%~f0"
           break;
         }
       }
+      debugPrint('[DES] dekInfo=$dekInfo bodyStart=$bodyStart lines=${lines.length}');
       if (dekInfo == null || bodyStart < 0) return null;
 
       final parts = dekInfo.split(',');
+      debugPrint('[DES] cipher=${parts[0].trim()} ivHex=${parts.length > 1 ? parts[1].trim() : "missing"}');
       if (parts.length < 2 || parts[0].trim() != 'DES-EDE3-CBC') return null;
 
       final iv = Uint8List.fromList(_hexDecodeBytes(parts[1].trim()));
@@ -26309,6 +26415,8 @@ del "%~f0"
         ..setRange(0, 16, d0)
         ..setRange(16, 24, d1.sublist(0, 8));
 
+      debugPrint('[DES] keyLen=${key.length} ivLen=${iv.length} saltHex=${iv.map((b) => b.toRadixString(16).padLeft(2, "0")).join()}');
+
       final cipher = BlockCipher('DESede/CBC')
         ..init(false, ParametersWithIV(KeyParameter(key), iv));
 
@@ -26317,14 +26425,20 @@ del "%~f0"
           .where((l) => l.isNotEmpty && !l.startsWith('-----'))
           .join('');
       final encrypted = base64Decode(b64);
+      debugPrint('[DES] encryptedLen=${encrypted.length} blockSize=${cipher.blockSize}');
       final decrypted = Uint8List(encrypted.length);
       for (int off = 0; off < encrypted.length; off += cipher.blockSize) {
         cipher.processBlock(encrypted, off, decrypted, off);
       }
 
       final padLen = decrypted.last;
-      if (padLen < 1 || padLen > 8) return null;
+      debugPrint('[DES] padLen=$padLen decryptedLen=${decrypted.length}');
+      if (padLen < 1 || padLen > 8) {
+        debugPrint('[DES] invalid padLen=$padLen, returning null');
+        return null;
+      }
       final unpadded = decrypted.sublist(0, decrypted.length - padLen);
+      debugPrint('[DES] unpaddedLen=${unpadded.length} — decryption successful');
 
       final b64Out = StringBuffer();
       final enc = base64.encode(unpadded);
@@ -26332,7 +26446,8 @@ del "%~f0"
         b64Out.writeln(enc.substring(i, min(i + 64, enc.length)));
       }
       return '${lines[0]}\n$b64Out${lines.lastWhere((l) => l.isNotEmpty)}\n';
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[DES] exception: $e\n$st');
       return null;
     }
   }

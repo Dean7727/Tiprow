@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'db_service.dart';
 
 /// AI Provider 類型
 enum AIProvider {
@@ -140,7 +141,22 @@ class ApiKeyService {
     _anthropicBaseUrl = prefs.getString('anthropic_base_url') ?? '';
     _ollamaUrl = prefs.getString(_ollamaUrlKey) ?? 'http://localhost:11434';
     _ollamaApiKey = prefs.getString(_ollamaApiKeyKey);
-    _modelName = prefs.getString(_modelKey) ?? _getDefaultModel();
+    String? modelFromPrefs = prefs.getString(_modelKey);
+    // SharedPreferences 沒有時從 DB 補讀
+    if (modelFromPrefs == null || providerStr == null) {
+      try {
+        final dbProvider = await DbService().getSetting('ai_provider');
+        final dbModel = await DbService().getSetting('ai_model');
+        if (providerStr == null && dbProvider != null) {
+          _currentProvider = AIProvider.values.firstWhere(
+            (e) => e.name == dbProvider,
+            orElse: () => AIProvider.anthropic,
+          );
+        }
+        modelFromPrefs ??= dbModel;
+      } catch (_) {}
+    }
+    _modelName = modelFromPrefs ?? _getDefaultModel();
 
     // 從環境變數讀取
     _anthropicApiKey ??= Platform.environment['ANTHROPIC_API_KEY'];
@@ -158,6 +174,10 @@ class ApiKeyService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_providerKey, provider.name);
     await prefs.setString(_modelKey, _modelName);
+    try {
+      await DbService().setSetting('ai_provider', provider.name);
+      await DbService().setSetting('ai_model', _modelName);
+    } catch (_) {}
   }
 
   Future<void> setAuthMethod(AuthMethod method) async {
@@ -232,6 +252,9 @@ class ApiKeyService {
     _modelName = model;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_modelKey, model);
+    try {
+      await DbService().setSetting('ai_model', model);
+    } catch (_) {}
   }
 
   String _getDefaultModel() {

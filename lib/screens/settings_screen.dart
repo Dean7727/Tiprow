@@ -5,6 +5,7 @@ import '../services/localization_service.dart';
 import '../services/update_service.dart';
 import '../services/api_key_service.dart';
 import '../services/security_service.dart';
+import '../services/db_service.dart';
 import '../widgets/ui/app_ui.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -52,21 +53,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
+    final db = DbService();
+    double? fs;
+    String? ff, sp;
+    bool? cos;
+    // 優先從 DB 讀
+    try {
+      final v = await db.getSetting('font_size');
+      if (v != null) fs = double.tryParse(v);
+      ff = await db.getSetting('font_family');
+      final c = await db.getSetting('copy_on_select');
+      if (c != null) cos = c == 'true';
+      sp = await db.getSetting('shell_path');
+    } catch (_) {}
+    // DB 沒有就從 SharedPreferences 讀（舊資料遷移）
+    if (fs == null || ff == null || sp == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        fs ??= prefs.getDouble('font_size');
+        ff ??= prefs.getString('font_family');
+        cos ??= prefs.getBool('copy_on_select');
+        sp ??= prefs.getString('shell_path');
+      } catch (_) {}
+    }
     setState(() {
-      _fontSize = prefs.getDouble('font_size') ?? 14.0;
-      _fontFamily = prefs.getString('font_family') ?? 'Fira Code';
-      _copyOnSelect = prefs.getBool('copy_on_select') ?? true;
-      _shellPath = prefs.getString('shell_path') ?? 'powershell.exe';
+      _fontSize = fs ?? 14.0;
+      _fontFamily = ff ?? 'Fira Code';
+      _copyOnSelect = cos ?? true;
+      _shellPath = sp ?? 'powershell.exe';
     });
   }
 
   Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('font_size', _fontSize);
-    await prefs.setString('font_family', _fontFamily);
-    await prefs.setBool('copy_on_select', _copyOnSelect);
-    await prefs.setString('shell_path', _shellPath);
+    final db = DbService();
+    try {
+      await db.setSetting('font_size', _fontSize.toString());
+      await db.setSetting('font_family', _fontFamily);
+      await db.setSetting('copy_on_select', _copyOnSelect.toString());
+      await db.setSetting('shell_path', _shellPath);
+    } catch (_) {}
+    // 同步寫 SharedPreferences 讓其他地方即時讀到
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('font_size', _fontSize);
+      await prefs.setString('font_family', _fontFamily);
+      await prefs.setBool('copy_on_select', _copyOnSelect);
+      await prefs.setString('shell_path', _shellPath);
+    } catch (_) {}
   }
 
   Future<void> _loadApi() async {

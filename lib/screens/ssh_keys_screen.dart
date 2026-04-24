@@ -74,11 +74,13 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
       final existing = await db.getSSHKeys();
       final match = existing.where((e) => (e['name'] ?? '') == key.name).toList();
       if (match.isNotEmpty) {
-        // Update passphrase if newly set and DB row has empty passphrase
-        if (key.passphrase != null && key.passphrase!.isNotEmpty &&
-            (match.first['passphrase'] ?? '').toString().isEmpty) {
-          await db.updateSSHKey(match.first['id'] as int, {'passphrase': key.passphrase!});
-        }
+        // 更新所有欄位，確保最新產生的 key 覆蓋舊資料
+        await db.updateSSHKey(match.first['id'] as int, {
+          'public_key': key.publicKey,
+          'private_key': key.privateKey ?? '',
+          'passphrase': key.passphrase ?? '',
+          'key_type': key.type,
+        });
         return;
       }
       await db.insertSSHKey({

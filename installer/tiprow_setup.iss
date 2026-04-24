@@ -2,7 +2,7 @@
 ; Version 2.1.4
 
 #define MyAppName "Tiprow Personal"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "TechGenius Labs"
 #define MyAppURL "https://github.com/your-org/tiprow-personal"
 #define MyAppExeName "Tiprow.exe"
