@@ -322,16 +322,123 @@ class SqlConnectionService {
 
   // ─── Metadata queries ───────────────────────────────────────────────────
 
+  /// Returns the list of user databases (MySQL) or schemas (Postgres).
+  Future<List<String>> listDatabases() async {
+    _ensureConnected();
+    if (isMysql) {
+      // SHOW DATABASES respects per-user GRANT visibility — more reliable
+      // than information_schema.schemata on restricted accounts.
+      final r = await runQuery('SHOW DATABASES');
+      const excluded = {
+        'information_schema', 'performance_schema', 'mysql', 'sys'
+      };
+      return r.rows
+          .map((row) => row[0]?.toString() ?? '')
+          .where((s) => s.isNotEmpty && !excluded.contains(s))
+          .toList();
+    }
+    if (isPostgres) {
+      final r = await runQuery('''
+        SELECT nspname
+          FROM pg_catalog.pg_namespace
+         WHERE nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+           AND nspname NOT LIKE 'pg_%'
+         ORDER BY nspname
+      ''');
+      return r.rows
+          .map((row) => row[0]?.toString() ?? '')
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+    return [];
+  }
+
+  /// Returns tables belonging to a specific database / schema.
+  /// Returns the primary key column names for a table.
+  Future<List<String>> primaryKeys(String schema, String table) async {
+    _ensureConnected();
+    if (isMysql) {
+      final r = await runQuery('''
+        SELECT column_name
+          FROM information_schema.key_column_usage
+         WHERE table_schema = '$schema'
+           AND table_name   = '$table'
+           AND constraint_name = 'PRIMARY'
+         ORDER BY ordinal_position
+      ''');
+      return r.rows.map((row) => row[0]?.toString() ?? '').where((s) => s.isNotEmpty).toList();
+    }
+    if (isPostgres) {
+      final r = await runQuery('''
+        SELECT a.attname
+          FROM pg_index i
+          JOIN pg_attribute a
+            ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+         WHERE i.indrelid = '"$schema"."$table"'::regclass
+           AND i.indisprimary
+      ''');
+      return r.rows.map((row) => row[0]?.toString() ?? '').where((s) => s.isNotEmpty).toList();
+    }
+    return [];
+  }
+
+  Future<List<TableInfo>> listTablesForDatabase(String schema) async {
+    _ensureConnected();
+    if (isMysql) {
+      final r = await runQuery('''
+        SELECT table_schema, table_name, table_rows
+          FROM information_schema.tables
+         WHERE table_schema = '$schema'
+         ORDER BY table_name
+      ''');
+      return r.rows
+          .map((row) => TableInfo(
+                schema: row[0]?.toString() ?? '',
+                name: row[1]?.toString() ?? '',
+                rowCountEstimate: (row[2] is int)
+                    ? row[2] as int
+                    : int.tryParse(row[2]?.toString() ?? ''),
+              ))
+          .toList();
+    }
+    if (isPostgres) {
+      final r = await runQuery('''
+        SELECT schemaname, tablename
+          FROM pg_catalog.pg_tables
+         WHERE schemaname = '$schema'
+         ORDER BY tablename
+      ''');
+      return r.rows
+          .map((row) => TableInfo(
+                schema: row[0]?.toString() ?? '',
+                name: row[1]?.toString() ?? '',
+                rowCountEstimate: null,
+              ))
+          .toList();
+    }
+    return [];
+  }
+
   Future<List<TableInfo>> listTables() async {
     _ensureConnected();
     if (isMysql) {
-      final schema = databaseName.isEmpty ? 'DATABASE()' : "'$databaseName'";
-      final sql = '''
-        SELECT table_schema, table_name, table_rows
-          FROM information_schema.tables
-         WHERE table_schema = $schema
-         ORDER BY table_name
-      ''';
+      final String sql;
+      if (databaseName.isNotEmpty) {
+        sql = '''
+          SELECT table_schema, table_name, table_rows
+            FROM information_schema.tables
+           WHERE table_schema = '$databaseName'
+           ORDER BY table_name
+        ''';
+      } else {
+        // No database selected — show all user tables across all schemas.
+        sql = '''
+          SELECT table_schema, table_name, table_rows
+            FROM information_schema.tables
+           WHERE table_schema NOT IN ('information_schema','performance_schema','mysql','sys')
+           ORDER BY table_schema, table_name
+        ''';
+      }
       final r = await runQuery(sql);
       return r.rows.map((row) => TableInfo(
         schema: row[0]?.toString() ?? '',

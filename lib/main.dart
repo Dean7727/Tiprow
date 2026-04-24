@@ -1,4 +1,5 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -96,7 +97,10 @@ class _RootState extends State<_Root> {
           builder: (context, child) {
             return Theme(
               data: _buildMaterialTheme(appTheme),
-              child: child ?? const SizedBox.shrink(),
+              child: ScrollConfiguration(
+                behavior: _NoScrollbarBehavior(),
+                child: child ?? const SizedBox.shrink(),
+              ),
             );
           },
           home: const SplashScreen(),
@@ -150,6 +154,27 @@ class _RootState extends State<_Root> {
         onSurface: t.textPrimary,
       ),
       iconTheme: IconThemeData(color: t.textSecondary, size: 16),
+      scrollbarTheme: ScrollbarThemeData(
+        thumbVisibility: WidgetStateProperty.all(false),
+        trackVisibility: WidgetStateProperty.all(false),
+      ),
     );
   }
+}
+
+class _NoScrollbarBehavior extends ScrollBehavior {
+  const _NoScrollbarBehavior();
+
+  @override
+  Widget buildScrollbar(
+      BuildContext context, Widget child, ScrollableDetails details) {
+    return child;
+  }
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+      };
 }

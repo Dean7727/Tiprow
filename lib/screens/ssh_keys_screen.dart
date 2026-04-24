@@ -6,7 +6,6 @@ import 'package:path_provider/path_provider.dart';
 import 'dart:convert';
 import '../models/user.dart';
 import '../services/db_service.dart';
-import '../services/sync_service.dart';
 import '../widgets/ui/app_ui.dart';
 import '../l10n/strings.dart';
 
@@ -22,7 +21,6 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
   List<SSHKey> _keys = [];
   bool _loading = true;
   bool _generating = false;
-  final _sync = SyncService();
 
   @override
   void initState() {
@@ -35,13 +33,9 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
     final merged = <SSHKey>[];
     final names = <String>{};
 
-    // Primary local source: the SQLite `ssh_keys` table used by the rest of
-    // the app (connection key picker, auto-connect, etc). Loading from here
-    // first guarantees that any key added via home_screen shows up here too,
-    // and any key added here can be write-through to the same table.
+    // Primary source: SQLite
     try {
-      final db = DbService();
-      final rows = await db.getSSHKeys();
+      final rows = await DbService().getSSHKeys();
       for (final r in rows) {
         final key = SSHKey.fromDbRow(r);
         if (!names.contains(key.name)) {
@@ -49,27 +43,9 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
           names.add(key.name);
         }
       }
-    } catch (e) {
-      // Surface to console so other agents / users can see that the DB read
-      // failed (previously this was swallowed silently, which is how the
-      // "found 0 keys" bug used to hide).
-      // ignore: avoid_print
-      print('[SSHKeysScreen] DbService.getSSHKeys failed: $e');
-    }
-
-    try {
-      final remote = await _sync.getSSHKeys();
-      for (final k in remote) {
-        final key = SSHKey.fromServerJson(k);
-        if (!names.contains(key.name)) {
-          merged.add(key);
-          names.add(key.name);
-          // Write-through to the local DbService so other screens see it.
-          await _writeThroughToDb(key);
-        }
-      }
     } catch (_) {}
 
+    // Also merge from SharedPreferences (keys generated before DB existed)
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString('ssh_keys');
@@ -79,10 +55,7 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
           if (!names.contains(local.name)) {
             merged.add(local);
             names.add(local.name);
-            if (local.privateKey != null && local.privateKey!.isNotEmpty) {
-              await _uploadKey(local, local.privateKey!);
-              await _writeThroughToDb(local);
-            }
+            await _writeThroughToDb(local);
           }
         }
       }
@@ -95,43 +68,33 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
     await _persist();
   }
 
-  /// Mirror a key into DbService.ssh_keys so the connection key picker,
-  /// auto-connect, and home_screen SSH Key page all see it. Skips insert
-  /// when a row with the same name already exists.
   Future<void> _writeThroughToDb(SSHKey key) async {
     try {
       final db = DbService();
       final existing = await db.getSSHKeys();
-      if (existing.any((e) => (e['name'] ?? '') == key.name)) return;
+      final match = existing.where((e) => (e['name'] ?? '') == key.name).toList();
+      if (match.isNotEmpty) {
+        // Update passphrase if newly set and DB row has empty passphrase
+        if (key.passphrase != null && key.passphrase!.isNotEmpty &&
+            (match.first['passphrase'] ?? '').toString().isEmpty) {
+          await db.updateSSHKey(match.first['id'] as int, {'passphrase': key.passphrase!});
+        }
+        return;
+      }
       await db.insertSSHKey({
         'name': key.name,
         'public_key': key.publicKey,
         'private_key': key.privateKey ?? '',
-        'passphrase': '',
+        'passphrase': key.passphrase ?? '',
         'key_type': key.type,
       });
-    } catch (e) {
-      // ignore: avoid_print
-      print('[SSHKeysScreen] write-through insert failed for ${key.name}: $e');
-    }
+    } catch (_) {}
   }
 
   Future<void> _persist() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
         'ssh_keys', jsonEncode(_keys.map((e) => e.toJson()).toList()));
-  }
-
-  Future<void> _uploadKey(SSHKey key, String privateKey) async {
-    try {
-      await _sync.saveSSHKey(
-        name: key.name,
-        keyType: key.type,
-        publicKey: key.publicKey,
-        privateKey: privateKey,
-        hasPassphrase: key.hasPassphrase,
-      );
-    } catch (_) {}
   }
 
   Future<SSHKey?> _generate(String name, String type, String passphrase) async {
@@ -163,13 +126,13 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
         privateKeyPath: path,
         publicKey: publicKey,
         privateKey: privateKey,
+        passphrase: passphrase.isNotEmpty ? passphrase : null,
         hasPassphrase: passphrase.isNotEmpty,
         createdAt: DateTime.now(),
       );
 
       setState(() => _keys.add(key));
       await _persist();
-      await _uploadKey(key, privateKey);
       await _writeThroughToDb(key);
       return key;
     } catch (e) {
@@ -188,6 +151,14 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
       builder: (ctx) => AppDialog(
         title: l10n(ctx, 'sshkeys.delete'),
         subtitle: l10n(ctx, 'sshkeys.delete.confirm'),
+        actions: [
+          AppButton.ghost(
+              label: l10n(ctx, 'common.cancel'),
+              onPressed: () => Navigator.pop(ctx, false)),
+          AppButton.danger(
+              label: l10n(ctx, 'common.delete'),
+              onPressed: () => Navigator.pop(ctx, true)),
+        ],
         child: Container(
           padding: const EdgeInsets.all(AppTheme.space3),
           decoration: BoxDecoration(
@@ -203,14 +174,6 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
             StatusPill(label: key.type.toUpperCase(), kind: StatusKind.neutral),
           ]),
         ),
-        actions: [
-          AppButton.ghost(
-              label: l10n(ctx, 'common.cancel'),
-              onPressed: () => Navigator.pop(ctx, false)),
-          AppButton.danger(
-              label: l10n(ctx, 'common.delete'),
-              onPressed: () => Navigator.pop(ctx, true)),
-        ],
       ),
     );
     if (ok != true) return;
@@ -223,10 +186,6 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
         if (await pub.exists()) await pub.delete();
       }
     } catch (_) {}
-    if (key.serverId != null) {
-      await _sync.deleteSSHKey(key.serverId!);
-    }
-    // Also remove from DbService so the home_screen / picker stay in sync.
     try {
       final db = DbService();
       final rows = await db.getSSHKeys();
@@ -235,10 +194,7 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
           await db.deleteSSHKey(r['id'] as int);
         }
       }
-    } catch (e) {
-      // ignore: avoid_print
-      print('[SSHKeysScreen] DbService.deleteSSHKey failed: $e');
-    }
+    } catch (_) {}
     setState(() => _keys.removeAt(index));
     await _persist();
     if (mounted) {
@@ -258,6 +214,32 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
         builder: (ctx, setDialog) => AppDialog(
           title: l10n(ctx, 'sshkeys.generate.title'),
           subtitle: l10n(ctx, 'sshkeys.generate.subtitle'),
+          actions: [
+            AppButton.ghost(
+                label: l10n(ctx, 'common.cancel'),
+                onPressed: () => Navigator.pop(ctx)),
+            AppButton.primary(
+              label: l10n(ctx, 'sshkeys.generate'),
+              loading: _generating,
+              onPressed: _generating
+                  ? null
+                  : () async {
+                      if (name.text.trim().isEmpty) {
+                        showAppToast(ctx, l10n(ctx, 'form.error.name_required'),
+                            kind: StatusKind.warning);
+                        return;
+                      }
+                      setDialog(() => _generating = true);
+                      final result = await _generate(
+                          name.text.trim(), type, pass.text);
+                      setDialog(() => _generating = false);
+                      if (result != null && ctx.mounted) {
+                        Navigator.pop(ctx);
+                        _showCreatedDialog(result);
+                      }
+                    },
+            ),
+          ],
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -285,32 +267,6 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
               ),
             ],
           ),
-          actions: [
-            AppButton.ghost(
-                label: l10n(ctx, 'common.cancel'),
-                onPressed: () => Navigator.pop(ctx)),
-            AppButton.primary(
-              label: l10n(ctx, 'sshkeys.generate'),
-              loading: _generating,
-              onPressed: _generating
-                  ? null
-                  : () async {
-                      if (name.text.trim().isEmpty) {
-                        showAppToast(ctx, l10n(ctx, 'form.error.name_required'),
-                            kind: StatusKind.warning);
-                        return;
-                      }
-                      setDialog(() => _generating = true);
-                      final result = await _generate(
-                          name.text.trim(), type, pass.text);
-                      setDialog(() => _generating = false);
-                      if (result != null && ctx.mounted) {
-                        Navigator.pop(ctx);
-                        _showCreatedDialog(result);
-                      }
-                    },
-            ),
-          ],
         ),
       ),
     );
@@ -325,6 +281,12 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
           title: l10n(ctx, 'sshkeys.created.title'),
           subtitle: l10n(ctx, 'sshkeys.created.subtitle'),
           maxWidth: 560,
+          actions: [
+            AppButton.primary(
+                label: l10n(ctx, 'common.done'),
+                shortcut: '↵',
+                onPressed: () => Navigator.pop(ctx)),
+          ],
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -372,12 +334,6 @@ class _SSHKeysScreenState extends State<SSHKeysScreen> {
               ),
             ],
           ),
-          actions: [
-            AppButton.primary(
-                label: l10n(ctx, 'common.done'),
-                shortcut: '↵',
-                onPressed: () => Navigator.pop(ctx)),
-          ],
         );
       },
     );
@@ -704,6 +660,7 @@ class SSHKey {
   final String privateKeyPath;
   final String publicKey;
   final String? privateKey;
+  final String? passphrase;
   final bool hasPassphrase;
   final DateTime createdAt;
 
@@ -714,6 +671,7 @@ class SSHKey {
     required this.privateKeyPath,
     required this.publicKey,
     this.privateKey,
+    this.passphrase,
     required this.hasPassphrase,
     required this.createdAt,
   });
@@ -726,13 +684,13 @@ class SSHKey {
       privateKeyPath: json['privateKeyPath'] ?? '',
       publicKey: json['publicKey'] ?? '',
       privateKey: json['privateKey'],
+      passphrase: json['passphrase'] as String?,
       hasPassphrase: json['hasPassphrase'] ?? false,
       createdAt: DateTime.parse(json['createdAt']),
     );
   }
 
-  /// Build from a row returned by DbService.getSSHKeys() — fields:
-  /// id, name, key_type, public_key, private_key, passphrase, created_at.
+  /// Build from a row returned by DbService.getSSHKeys().
   factory SSHKey.fromDbRow(Map<String, dynamic> row) {
     final created = row['created_at']?.toString();
     DateTime parsed;
@@ -741,6 +699,7 @@ class SSHKey {
     } catch (_) {
       parsed = DateTime.now();
     }
+    final pp = row['passphrase']?.toString() ?? '';
     return SSHKey(
       serverId: null,
       name: row['name']?.toString() ?? 'Unknown',
@@ -748,25 +707,9 @@ class SSHKey {
       privateKeyPath: '',
       publicKey: (row['public_key'] ?? '').toString(),
       privateKey: row['private_key']?.toString(),
-      hasPassphrase: (row['passphrase'] ?? '').toString().isNotEmpty,
+      passphrase: pp.isNotEmpty ? pp : null,
+      hasPassphrase: pp.isNotEmpty,
       createdAt: parsed,
-    );
-  }
-
-  factory SSHKey.fromServerJson(Map<String, dynamic> json) {
-    return SSHKey(
-      serverId: json['id'],
-      name: json['name'] ?? 'Unknown',
-      type: json['key_type'] ?? json['type'] ?? 'ed25519',
-      privateKeyPath: '',
-      publicKey: json['public_key'] ?? json['publicKey'] ?? '',
-      privateKey: json['privateKey'],
-      hasPassphrase: json['has_passphrase'] ?? json['hasPassphrase'] ?? false,
-      createdAt: json['created_at'] != null
-          ? DateTime.parse(json['created_at'])
-          : (json['createdAt'] != null
-              ? DateTime.parse(json['createdAt'])
-              : DateTime.now()),
     );
   }
 
@@ -777,6 +720,7 @@ class SSHKey {
         'privateKeyPath': privateKeyPath,
         'publicKey': publicKey,
         'privateKey': privateKey,
+        'passphrase': passphrase,
         'hasPassphrase': hasPassphrase,
         'createdAt': createdAt.toIso8601String(),
       };

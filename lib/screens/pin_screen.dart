@@ -56,7 +56,11 @@ class _PinScreenState extends State<PinScreen>
   void initState() {
     super.initState();
     _shuffleNumpad();
-    _checkBiometric();
+    _initBiometric();
+  }
+
+  Future<void> _initBiometric() async {
+    await _checkBiometric();
     if (widget.mode == PinScreenMode.verify) _tryBiometric();
   }
 
@@ -70,9 +74,8 @@ class _PinScreenState extends State<PinScreen>
 
   Future<void> _checkBiometric() async {
     try {
-      final can = await _localAuth.canCheckBiometrics;
       final supported = await _localAuth.isDeviceSupported();
-      setState(() => _biometricAvailable = can && supported);
+      setState(() => _biometricAvailable = supported);
     } catch (_) {
       setState(() => _biometricAvailable = false);
     }

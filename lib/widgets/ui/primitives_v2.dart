@@ -1,9 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
-import '../../config/theme.dart';
 import 'app_ui.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -117,31 +115,52 @@ class _SegmentedItemState extends State<_SegmentedItem> {
 // ParsedHost + HostInput
 // ═══════════════════════════════════════════════════════════════════════════
 
-enum ConnectionType { ssh, vnc, rdp }
+enum ConnectionType { ssh, mysql, postgres, sqlite, serial, proxy }
 
 extension ConnectionTypeX on ConnectionType {
   int get defaultPort => switch (this) {
-        ConnectionType.ssh => 22,
-        ConnectionType.vnc => 5900,
-        ConnectionType.rdp => 3389,
+        ConnectionType.ssh      => 22,
+        ConnectionType.mysql    => 3306,
+        ConnectionType.postgres => 5432,
+        ConnectionType.sqlite   => 0,
+        ConnectionType.serial   => 0,
+        ConnectionType.proxy    => 1080,
       };
 
   String get labelUpper => switch (this) {
-        ConnectionType.ssh => 'SSH',
-        ConnectionType.vnc => 'VNC',
-        ConnectionType.rdp => 'RDP',
+        ConnectionType.ssh      => 'SSH',
+        ConnectionType.mysql    => 'MySQL',
+        ConnectionType.postgres => 'Postgres',
+        ConnectionType.sqlite   => 'SQLite',
+        ConnectionType.serial   => 'Serial',
+        ConnectionType.proxy    => 'Proxy',
       };
 
   IconData get glyph => switch (this) {
-        ConnectionType.ssh => Icons.terminal_outlined,
-        ConnectionType.vnc => Icons.desktop_windows_outlined,
-        ConnectionType.rdp => Icons.computer_outlined,
+        ConnectionType.ssh      => Icons.terminal_outlined,
+        ConnectionType.mysql    => Icons.storage_rounded,
+        ConnectionType.postgres => Icons.storage_rounded,
+        ConnectionType.sqlite   => Icons.storage_rounded,
+        ConnectionType.serial   => Icons.usb_rounded,
+        ConnectionType.proxy    => Icons.vpn_lock_rounded,
       };
 
   String get placeholder => switch (this) {
-        ConnectionType.ssh => 'user@host.example.com:22',
-        ConnectionType.vnc => 'host.example.com:5900',
-        ConnectionType.rdp => r'DOMAIN\user@server.lab.local:3389',
+        ConnectionType.ssh      => 'user@host.example.com:22',
+        ConnectionType.mysql    => 'user@host.example.com:3306',
+        ConnectionType.postgres => 'user@host.example.com:5432',
+        ConnectionType.sqlite   => '/path/to/database.db',
+        ConnectionType.serial   => 'COM3  or  /dev/ttyUSB0',
+        ConnectionType.proxy    => 'user@proxy-host.example.com:1080',
+      };
+
+  String get dbTypeName => switch (this) {
+        ConnectionType.ssh      => 'ssh',
+        ConnectionType.mysql    => 'sql_mysql',
+        ConnectionType.postgres => 'sql_postgres',
+        ConnectionType.sqlite   => 'sql_sqlite',
+        ConnectionType.serial   => 'serial',
+        ConnectionType.proxy    => 'proxy',
       };
 }
 
@@ -162,6 +181,11 @@ ParsedHost? parseHostString(String raw, ConnectionType type) {
   final input = raw.trim();
   if (input.isEmpty) return null;
   if (input.contains(RegExp(r'[\s\t]'))) return null;
+
+  // SQLite / Serial: any non-empty, non-whitespace string is valid
+  if (type == ConnectionType.sqlite || type == ConnectionType.serial) {
+    return ParsedHost(host: input, port: 0, portExplicit: false);
+  }
 
   String? user;
   String rest = input;
@@ -184,7 +208,7 @@ ParsedHost? parseHostString(String raw, ConnectionType type) {
     portExplicit = true;
   }
   if (host.isEmpty) return null;
-  if (host.contains(RegExp(r'[^A-Za-z0-9\.\-_]'))) return null;
+  if (host.contains(RegExp(r'[^A-Za-z0-9\.\-_\[\]]'))) return null;
   return ParsedHost(user: user, host: host, port: port, portExplicit: portExplicit);
 }
 
@@ -536,16 +560,7 @@ class ConnListRow extends StatefulWidget {
 class _ConnListRowState extends State<ConnListRow> {
   bool _hover = false;
 
-  ConnectionType _typeOf(String s) {
-    switch (s.toLowerCase()) {
-      case 'vnc':
-        return ConnectionType.vnc;
-      case 'rdp':
-        return ConnectionType.rdp;
-      default:
-        return ConnectionType.ssh;
-    }
-  }
+  ConnectionType _typeOf(String s) => ConnectionType.ssh;
 
   @override
   Widget build(BuildContext context) {
@@ -569,11 +584,7 @@ class _ConnListRowState extends State<ConnListRow> {
     };
 
     // Type chip kind
-    final StatusKind typeKind = switch (type) {
-      ConnectionType.ssh => StatusKind.success,
-      ConnectionType.vnc => StatusKind.info,
-      ConnectionType.rdp => StatusKind.warning,
-    };
+    const StatusKind typeKind = StatusKind.success;
 
     // Background
     Color bg;
@@ -775,16 +786,8 @@ class _RecentCardState extends State<RecentCard> {
     final t = AppTheme.of(context);
     final c = widget.conn;
     final typeStr = (c['type'] ?? 'ssh').toString();
-    final type = switch (typeStr) {
-      'vnc' => ConnectionType.vnc,
-      'rdp' => ConnectionType.rdp,
-      _ => ConnectionType.ssh,
-    };
-    final kind = switch (type) {
-      ConnectionType.ssh => StatusKind.success,
-      ConnectionType.vnc => StatusKind.info,
-      ConnectionType.rdp => StatusKind.warning,
-    };
+    const type = ConnectionType.ssh;
+    const kind = StatusKind.success;
     final name = (c['name'] ?? '').toString();
     final host = (c['host'] ?? '').toString();
     final port = c['port'] is int ? c['port'] as int : type.defaultPort;
@@ -1365,7 +1368,7 @@ class _QuickConnectHeroState extends State<QuickConnectHero> {
     };
     widget.onConnect({
       'name': _parsed!.host,
-      'type': _type.name,
+      'type': _type.dbTypeName,
       'host': _parsed!.host,
       'port': _parsed!.port,
       'username': _parsed!.user ?? '',
@@ -1382,126 +1385,193 @@ class _QuickConnectHeroState extends State<QuickConnectHero> {
     if (_parsed == null) return;
     widget.onSaveAs?.call({
       'name': _parsed!.host,
-      'type': _type.name,
+      'type': _type.dbTypeName,
       'host': _parsed!.host,
       'port': _parsed!.port,
       'username': _parsed!.user ?? '',
     });
   }
 
+  void _reparse() {
+    final p = parseHostString(_hostCtrl.text, _type);
+    if (mounted) setState(() => _parsed = p);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _hostCtrl.addListener(_reparse);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = AppTheme.of(context);
     final canConnect = _parsed != null && !_connecting;
+    final placeholder = _type.placeholder;
 
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: t.surface,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: t.border, width: 1),
+    return Container(
+      decoration: BoxDecoration(
+        color: t.surfaceElevated,
+        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+        border: Border.all(color: t.border, width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // ── qc-head ─────────────────────────────────────────────
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 9, 12, 0),
+            child: Row(
+              children: [
+                Icon(Icons.bolt_rounded, size: 12, color: t.accent),
+                const SizedBox(width: 6),
+                Text('快速連線',
+                    style: t.label(size: 12, weight: FontWeight.w600)),
+                const Spacer(),
+                Text('One-line · ⌘↵ to connect',
+                    style: t.label(size: 11, color: t.textTertiary)),
+              ],
+            ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Eyebrow row
-              Row(
-                children: [
-                  Text('QUICK CONNECT', style: t.eyebrow()),
-                  const Spacer(),
+
+          const SizedBox(height: 8),
+
+          // ── Type seg + Advanced ──────────────────────────────────
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                for (final ct in ConnectionType.values) ...[
+                  if (ct != ConnectionType.values.first) const SizedBox(width: 4),
+                  _TypePill(
+                    label: ct.labelUpper,
+                    active: _type == ct,
+                    onTap: () => setState(() {
+                      _type = ct;
+                      if (ct != ConnectionType.ssh) _advancedOpen = false;
+                      _reparse();
+                    }),
+                  ),
                 ],
-              ),
-              const SizedBox(height: 16),
-              // Segmented protocol picker
-              SizedBox(
-                width: 240,
-                child: Segmented<ConnectionType>(
-                  options: const [
-                    ConnectionType.ssh,
-                    ConnectionType.vnc,
-                    ConnectionType.rdp,
-                  ],
-                  labels: const ['SSH', 'VNC', 'RDP'],
-                  value: _type,
-                  onChange: (v) => setState(() => _type = v),
-                ),
-              ),
-              const SizedBox(height: 16),
-              // Host input — the mono 32 hero
-              HostInput(
-                controller: _hostCtrl,
-                type: _type,
-                onParsed: (p) {
-                  if (!mounted) return;
-                  setState(() => _parsed = p);
-                },
-                onSubmit: _connect,
-              ),
-              const SizedBox(height: 12),
-              // Advanced toggle
-              _AdvancedHeader(
-                open: _advancedOpen,
-                onToggle: () => setState(() => _advancedOpen = !_advancedOpen),
-              ),
-              AnimatedSize(
-                duration: AppTheme.motionBase,
-                curve: AppTheme.motionEase,
-                alignment: Alignment.topCenter,
-                child: _advancedOpen
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: _AdvancedBody(
-                          authMode: _authMode,
-                          onAuthModeChange: (m) => setState(() => _authMode = m),
-                          passwordCtrl: _passwordCtrl,
-                          sshKeys: widget.sshKeys,
-                          selectedKeyId: _selectedKeyId,
-                          onKeyChange: (id) => setState(() => _selectedKeyId = id),
-                        ),
-                      )
-                    : const SizedBox(width: double.infinity, height: 0),
-              ),
-              const SizedBox(height: 16),
-              // Action row
-              Row(
-                children: [
-                  Expanded(
-                    child: AppButton.primary(
-                      label: 'Connect',
-                      icon: Icons.arrow_forward_rounded,
-                      shortcut: '↵',
-                      loading: _connecting,
-                      expand: true,
-                      size: AppButtonSize.lg,
-                      onPressed: canConnect ? _connect : null,
+                const Spacer(),
+                if (_type == ConnectionType.ssh)
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => setState(() => _advancedOpen = !_advancedOpen),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AnimatedRotation(
+                            turns: _advancedOpen ? 0.25 : 0,
+                            duration: AppTheme.motionBase,
+                            curve: AppTheme.motionEase,
+                            child: Icon(Icons.chevron_right_rounded,
+                                size: 11, color: t.textTertiary),
+                          ),
+                          const SizedBox(width: 3),
+                          Text('Advanced',
+                              style: t.label(size: 11, color: t.textTertiary)),
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  AppButton(
-                    label: 'Save as…',
-                    onPressed: canConnect ? _saveAs : null,
-                  ),
-                ],
-              ),
-              if (_connecting) ...[
-                const SizedBox(height: 12),
-                const _IndeterminateBar(),
               ],
-            ],
+            ),
           ),
-        ),
+
+          // ── Advanced body ────────────────────────────────────────
+          AnimatedSize(
+            duration: AppTheme.motionBase,
+            curve: AppTheme.motionEase,
+            alignment: Alignment.topCenter,
+            child: _advancedOpen && _type == ConnectionType.ssh
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                    child: _AdvancedBody(
+                      authMode: _authMode,
+                      onAuthModeChange: (m) => setState(() => _authMode = m),
+                      passwordCtrl: _passwordCtrl,
+                      sshKeys: widget.sshKeys,
+                      selectedKeyId: _selectedKeyId,
+                      onKeyChange: (id) => setState(() => _selectedKeyId = id),
+                    ),
+                  )
+                : const SizedBox(width: double.infinity, height: 0),
+          ),
+
+          const SizedBox(height: 8),
+
+          // ── qc-row: input + Save as + Connect ───────────────────
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Compact mono input
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: TextField(
+                      controller: _hostCtrl,
+                      style: t.mono(size: 12),
+                      onSubmitted: (_) => _connect(),
+                      decoration: InputDecoration(
+                        hintText: placeholder,
+                        hintStyle: t.mono(size: 12, color: t.textTertiary),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                        filled: true,
+                        fillColor: t.surfaceSunken,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: t.border, width: 1),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: t.border, width: 1),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: t.accent, width: 1.4),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                AppButton.ghost(
+                  label: 'Save as…',
+                  icon: Icons.bookmark_border_rounded,
+                  size: AppButtonSize.sm,
+                  onPressed: canConnect ? _saveAs : null,
+                ),
+                const SizedBox(width: 6),
+                AppButton.primary(
+                  label: 'Connect',
+                  icon: Icons.arrow_forward_rounded,
+                  size: AppButtonSize.sm,
+                  loading: _connecting,
+                  onPressed: canConnect ? _connect : null,
+                ),
+              ],
+            ),
+          ),
+
+          if (_connecting) const _IndeterminateBar(),
+        ],
       ),
     );
   }
 }
 
-class _AdvancedHeader extends StatelessWidget {
-  final bool open;
-  final VoidCallback onToggle;
-  const _AdvancedHeader({required this.open, required this.onToggle});
+class _TypePill extends StatelessWidget {
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  const _TypePill({required this.label, required this.active, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -1509,30 +1579,26 @@ class _AdvancedHeader extends StatelessWidget {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
-        onTap: onToggle,
-        behavior: HitTestBehavior.opaque,
-        child: Row(
-          children: [
-            AnimatedRotation(
-              turns: open ? 0.25 : 0,
-              duration: AppTheme.motionBase,
-              curve: AppTheme.motionEase,
-              child: Icon(
-                Icons.chevron_right_rounded,
-                size: 14,
-                color: t.textTertiary,
-              ),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: active ? t.accent.withValues(alpha: 0.12) : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(
+              color: active ? t.accent.withValues(alpha: 0.5) : t.border,
+              width: 1,
             ),
-            const SizedBox(width: 4),
-            Text(
-              'Advanced',
-              style: t.body(
-                size: 13,
-                weight: FontWeight.w500,
-                color: t.textSecondary,
-              ),
+          ),
+          child: Text(
+            label,
+            style: t.label(
+              size: 11,
+              weight: FontWeight.w600,
+              color: active ? t.accent : t.textSecondary,
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1766,7 +1832,7 @@ class _CommandPaletteDialogState extends State<CommandPaletteDialog> {
                   : ListView.separated(
                       shrinkWrap: true,
                       itemCount: filtered.length,
-                      separatorBuilder: (_, __) => Divider(
+                      separatorBuilder: (_, _) => Divider(
                         color: t.borderSubtle,
                         height: 1,
                       ),

@@ -1,11 +1,11 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import '../../config/theme.dart';
 
 export '../../config/theme.dart';
 export 'primitives_v2.dart';
+export 'connection_card.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // AppButton — primary / secondary / ghost / danger
@@ -122,10 +122,14 @@ class _AppButtonState extends State<AppButton> {
     }
 
     final (double h, double px, double fs) = switch (widget.size) {
-      AppButtonSize.sm => (28.0, 10.0, 12.0),
-      AppButtonSize.md => (34.0, 14.0, 13.0),
-      AppButtonSize.lg => (42.0, 18.0, 14.0),
+      AppButtonSize.sm => (30.0, 12.0, 12.0),
+      AppButtonSize.md => (36.0, 16.0, 13.0),
+      AppButtonSize.lg => (44.0, 20.0, 14.0),
     };
+
+    final isPrimary = widget.variant == AppButtonVariant.primary;
+    final isDanger = widget.variant == AppButtonVariant.danger;
+    final hasShadow = (isPrimary || isDanger) && !disabled;
 
     Widget content = Row(
       mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
@@ -178,8 +182,17 @@ class _AppButtonState extends State<AppButton> {
           transformAlignment: Alignment.center,
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(4), // Industrial 4 px radius
+            borderRadius: BorderRadius.circular(6),
             border: border != null ? Border.all(color: border, width: 1) : null,
+            boxShadow: hasShadow
+                ? [
+                    BoxShadow(
+                      color: bg.withOpacity(0.35),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
           alignment: Alignment.center,
           child: content,

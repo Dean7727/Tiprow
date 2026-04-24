@@ -1,6 +1,7 @@
 name: tiprow_personal
-description: "Tiprow Personal - Modern Terminal Application"
+description: "Open-source SSH terminal client and SQL browser for Windows — built with Flutter."
 publish_to: 'none'
+homepage: https://github.com/your-org/tiprow-personal
 
 version: 1.0.0+1
 
@@ -32,7 +33,7 @@ dependencies:
   local_auth: ^2.3.0
   # Cryptography for secure data transmission
   crypto: ^3.0.3
-  # DES encryption for VNC authentication
+  # Cryptographic primitives (key derivation)
   pointycastle: ^3.9.1
   # SSH client
   dartssh2: ^2.9.0
@@ -63,13 +64,9 @@ dev_dependencies:
   flutter_launcher_icons: ^0.14.3
 
 flutter_launcher_icons:
-  android: true
-  ios: true
   windows:
     generate: true
     icon_size: 256
-  macos:
-    generate: true
   web:
     generate: true
   image_path: "assets/logo.png"

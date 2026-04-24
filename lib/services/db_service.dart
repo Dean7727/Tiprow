@@ -1,10 +1,8 @@
-import 'dart:io';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:sqflite_common/sqlite_api.dart';
-import 'encryption_service.dart';
 
 /// 本地 SQLite 資料庫服務
 /// 儲存所有本地設定、連線、金鑰等資料
@@ -26,6 +24,12 @@ class DbService {
     return _db!;
   }
 
+  /// 取得資料庫檔案路徑
+  Future<String> getDbPath() async {
+    final appDir = await getApplicationSupportDirectory();
+    return p.join(appDir.path, 'tiprow_personal.db');
+  }
+
   /// 初始化資料庫
   Future<Database> _initDatabase() async {
     // 初始化 FFI（桌面平台需要）
@@ -35,8 +39,6 @@ class DbService {
     // 資料庫路徑
     final appDir = await getApplicationSupportDirectory();
     final dbPath = p.join(appDir.path, 'tiprow_personal.db');
-
-    print('[DB] Database path: $dbPath');
 
     return await databaseFactory.openDatabase(
       dbPath,
@@ -149,20 +151,22 @@ class DbService {
       )
     ''');
 
-    print('[DB] All tables created (v$version)');
   }
 
   /// 資料庫升級
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    print('[DB] Upgrading from v$oldVersion to v$newVersion');
+    debugPrint('[DB] Upgrading from v$oldVersion to v$newVersion');
     // 未來版本升級邏輯放這裡
   }
 
   // ==================== 加密輔助 ====================
 
-  static const _sensitiveConnFields = ['password', 'private_key'];
-  static const _sensitiveKeyFields = ['private_key', 'passphrase'];
-  static const _sensitiveCredFields = ['token'];
+  static const _sensitiveConnFields = ['name', 'host', 'username', 'password', 'private_key', 'extra_config'];
+  static const _sensitiveKeyFields = ['name', 'public_key', 'private_key', 'passphrase'];
+  static const _sensitiveCredFields = ['username', 'token', 'platform'];
+  static const _sensitiveGroupFields = ['name'];
+  static const _sensitiveRepoFields = ['name', 'url', 'local_path'];
+  static const _sensitiveAiFields = ['session_id', 'content', 'model', 'provider'];
 
   // 固定 app-level 加密 key（不依賴 user email，確保一致性）
   static const _appSecret = 'TiprowPersonal_2024_SecureDB';
@@ -254,21 +258,21 @@ class DbService {
 
   // ==================== Settings ====================
 
-  /// 儲存設定
+  /// 儲存設定（值自動加密）
   Future<void> setSetting(String key, String value) async {
     final db = await database;
     await db.insert(
       'settings',
-      {'key': key, 'value': value},
+      {'key': key, 'value': _simpleEncrypt(value)},
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 
-  /// 讀取設定
+  /// 讀取設定（自動解密）
   Future<String?> getSetting(String key) async {
     final db = await database;
     final result = await db.query('settings', where: 'key = ?', whereArgs: [key]);
-    if (result.isNotEmpty) return result.first['value'] as String;
+    if (result.isNotEmpty) return _decryptField(result.first['value'] as String);
     return null;
   }
 
@@ -294,17 +298,18 @@ class DbService {
 
   Future<int> insertGroup(Map<String, dynamic> group) async {
     final db = await database;
-    return await db.insert('connection_groups', group);
+    return await db.insert('connection_groups', _encryptSensitive(group, _sensitiveGroupFields));
   }
 
   Future<List<Map<String, dynamic>>> getGroups() async {
     final db = await database;
-    return await db.query('connection_groups', orderBy: 'sort_order ASC');
+    final results = await db.query('connection_groups', orderBy: 'sort_order ASC');
+    return results.map((r) => _decryptSensitive(r, _sensitiveGroupFields)).toList();
   }
 
   Future<void> updateGroup(int id, Map<String, dynamic> data) async {
     final db = await database;
-    await db.update('connection_groups', data, where: 'id = ?', whereArgs: [id]);
+    await db.update('connection_groups', _encryptSensitive(data, _sensitiveGroupFields), where: 'id = ?', whereArgs: [id]);
   }
 
   Future<void> deleteGroup(int id) async {
@@ -419,15 +424,15 @@ class DbService {
 
   Future<int> insertGitRepo(Map<String, dynamic> repo) async {
     final db = await database;
-    return await db.insert('git_repos', repo);
+    return await db.insert('git_repos', _encryptSensitive(repo, _sensitiveRepoFields));
   }
 
   Future<List<Map<String, dynamic>>> getGitRepos({int? credentialId}) async {
     final db = await database;
-    if (credentialId != null) {
-      return await db.query('git_repos', where: 'credential_id = ?', whereArgs: [credentialId]);
-    }
-    return await db.query('git_repos');
+    final results = credentialId != null
+        ? await db.query('git_repos', where: 'credential_id = ?', whereArgs: [credentialId])
+        : await db.query('git_repos');
+    return results.map((r) => _decryptSensitive(r, _sensitiveRepoFields)).toList();
   }
 
   Future<void> deleteGitRepo(int id) async {
@@ -439,28 +444,41 @@ class DbService {
 
   Future<int> insertAIMessage(Map<String, dynamic> message) async {
     final db = await database;
-    return await db.insert('ai_history', message);
+    return await db.insert('ai_history', _encryptSensitive(message, _sensitiveAiFields));
   }
 
   Future<List<Map<String, dynamic>>> getAIHistory(String sessionId, {int limit = 50}) async {
     final db = await database;
-    return await db.query(
+    final encryptedId = _simpleEncrypt(sessionId);
+    // Try both encrypted and plaintext session_id for backward compat
+    var results = await db.query(
       'ai_history',
       where: 'session_id = ?',
-      whereArgs: [sessionId],
+      whereArgs: [encryptedId],
       orderBy: 'created_at ASC',
       limit: limit,
     );
+    if (results.isEmpty) {
+      results = await db.query(
+        'ai_history',
+        where: 'session_id = ?',
+        whereArgs: [sessionId],
+        orderBy: 'created_at ASC',
+        limit: limit,
+      );
+    }
+    return results.map((r) => _decryptSensitive(r, _sensitiveAiFields)).toList();
   }
 
   Future<List<Map<String, dynamic>>> getAISessions() async {
     final db = await database;
-    return await db.rawQuery('''
+    final rows = await db.rawQuery('''
       SELECT session_id, MIN(created_at) as started_at, COUNT(*) as message_count
       FROM ai_history
       GROUP BY session_id
       ORDER BY started_at DESC
     ''');
+    return rows.map((r) => _decryptSensitive(r, ['session_id'])).toList();
   }
 
   Future<void> deleteAISession(String sessionId) async {

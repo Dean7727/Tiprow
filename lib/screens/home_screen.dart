@@ -17,6 +17,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:dartssh2/dartssh2.dart';
+import 'package:http/http.dart' as http;
 import 'terminal_screen.dart';
 import 'sql_browser_screen.dart';
 import '../services/security_service.dart';
@@ -85,6 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
       _sftpLocalPath = '$home/Downloads';
     }
+    _sqlitePath = await db.getDbPath();
     if (mounted) setState(() {});
   }
 
@@ -106,13 +108,13 @@ class _HomeScreenState extends State<HomeScreen> {
   Color get _cardColor => _t.surfaceElevated;     // cards POP above content
   Color get _accentColor => _t.accent;
 
-  // 側邊欄項目定義
-  static const _navItems = [
-    {'icon': 'menu', 'label': '連線', 'fallback': 'dns'},
-    {'icon': 'sshkey', 'label': '金鑰', 'fallback': 'vpn_key'},
-    {'icon': 'ai', 'label': 'AI', 'fallback': 'psychology'},
-    {'icon': 'github', 'label': 'Git', 'fallback': 'code'},
-    {'icon': 'paint', 'label': '主題', 'fallback': 'palette'},
+  // 側邊欄項目 — labels resolved at build time for l10n
+  List<Map<String, String>> _navItems(BuildContext ctx) => [
+    {'icon': 'menu', 'label': l10n(ctx, 'nav.connections'), 'fallback': 'dns'},
+    {'icon': 'sshkey', 'label': l10n(ctx, 'nav.sshkeys'), 'fallback': 'vpn_key'},
+    {'icon': 'ai', 'label': l10n(ctx, 'nav.ai'), 'fallback': 'psychology'},
+    {'icon': 'github', 'label': l10n(ctx, 'nav.git'), 'fallback': 'code'},
+    {'icon': 'paint', 'label': l10n(ctx, 'nav.theme'), 'fallback': 'palette'},
   ];
 
   // ─── Shell state (new layout) ──────────────────────────────────────
@@ -127,8 +129,36 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: _t.background, // Pure Carbon Black
+    // Wallpaper gradient — matches JSX --wallpaper variable.
+    // Dark: warm brown / cool blue / purple over charcoal base.
+    // Light: peachy / sky-blue / lavender over warm white base.
+    final wallpaper = _isDark
+        ? const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color(0xFF1F1A1E), // warm brown tint top-left
+              Color(0xFF1E1E22), // base charcoal
+              Color(0xFF191D26), // cool blue tint bottom-right
+            ],
+            stops: [0.0, 0.5, 1.0],
+          )
+        : const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color(0xFFFFF2E8), // peach top-left (#ffe5d2)
+              Color(0xFFF5F0EB), // warm cream middle
+              Color(0xFFECF2FC), // sky blue (#d8e4f6)
+              Color(0xFFEFEBF7), // soft lavender (#e6d8f0)
+            ],
+            stops: [0.0, 0.3, 0.65, 1.0],
+          );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(gradient: wallpaper),
+      child: Material(
+      color: Colors.transparent,
       child: Focus(
         focusNode: _shellFocus,
         autofocus: true,
@@ -142,7 +172,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   _buildSidebar(), // Professional 48 px Black Rail
                   Expanded(
                     child: Container(
-                      color: _t.surface, // Depth Black
+                      color: Colors.transparent,
                       child: _buildPageShell(),
                     ),
                   ),
@@ -152,6 +182,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _buildStatusBar(),
           ],
         ),
+      ),
       ),
     );
   }
@@ -213,23 +244,23 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildSidebar() {
     return Container(
-      width: 48,
-      color: Colors.black, // High-contrast black rail
+      width: 200,
+      decoration: BoxDecoration(
+        color: _t.sidebarBackground,
+        border: Border(right: BorderSide(color: _t.sidebarBorderRight)),
+      ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 16),
-          ..._navItems.asMap().entries.map((entry) {
+          const SizedBox(height: 20),
+          ..._navItems(context).asMap().entries.map((entry) {
             return _buildNavIcon(entry.key, entry.value['icon']!,
                 entry.value['label']!, entry.value['fallback']!);
           }),
           const Spacer(),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Container(height: 1, color: Colors.white.withOpacity(0.1)),
-          ),
+          Container(height: 1, color: _t.borderSubtle),
+          _buildNavIcon(5, 'settings', l10n(context, 'home.settings'), 'settings'),
           const SizedBox(height: 8),
-          _buildNavIcon(5, 'settings', 'Settings', 'settings'),
-          const SizedBox(height: 16),
         ],
       ),
     );
@@ -262,38 +293,33 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildSidebarHeader(int count) {
-    return SizedBox(
-      height: 36,
-      child: Padding(
-        padding: const EdgeInsets.only(left: 12, right: 8),
-        child: Row(
-          children: [
-            Text('${l10n(context, 'home.sidebar.connections')} · $count',
-                style: _t.eyebrow(color: _t.textTertiary)),
-            const Spacer(),
-            Tooltip(
-              message: l10n(context, 'home.sidebar.new_connection'),
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () => _showAddConnectionDialog(
-                      context, DbService(), () => setState(() {})),
-                  child: Container(
-                    width: 24,
-                    height: 24,
-                    decoration: BoxDecoration(
-                      borderRadius:
-                          BorderRadius.circular(ui.AppTheme.radiusSm),
-                    ),
-                    alignment: Alignment.center,
-                    child:
-                        Icon(Icons.add_rounded, size: 14, color: _t.textSecondary),
-                  ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 14, 8, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              l10n(context, 'sidebar.servers'),
+              style: _t.label(size: 11, color: _t.textTertiary,
+                  weight: FontWeight.w600),
+            ),
+          ),
+          Tooltip(
+            message: l10n(context, 'home.sidebar.new_connection'),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => _showAddConnectionDialog(
+                    context, DbService(), () => setState(() {})),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(Icons.add_rounded, size: 13,
+                      color: _t.textTertiary),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -355,7 +381,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return Padding(
         padding: const EdgeInsets.all(12),
         child: Text(
-          'No connections yet — Ctrl+N to create',
+          l10n(context, 'sidebar.no_connections'),
           style: _t.mono(size: 11, color: _t.textTertiary),
         ),
       );
@@ -363,7 +389,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (filtered.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(12),
-        child: Text('No matches',
+        child: Text(l10n(context, 'sidebar.no_matches'),
             style: _t.mono(size: 11, color: _t.textTertiary)),
       );
     }
@@ -429,18 +455,37 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _activateConnection(Map<String, dynamic> c) async {
-    // 不再預先組 SSH 指令字串 —— 實際連線走 dartssh2，不需要 Process.start('ssh',...)
     _openSftpOnConnect = false;
     if (!mounted) return;
-    final connId = c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? '');
-    // 切換到不同機器或再次點同一台（重試）時，都換一把新的 GlobalKey，
-    // 強迫 Flutter dispose 舊 TerminalScreen State（含 PTY / SSHClient）再建一個新的。
-    // 這比在 didUpdateWidget 內手動斷線 / 重連穩定得多。
-    if (connId == null || connId != _terminalKeyConnId) {
-      _terminalKey = GlobalKey();
-      _terminalKeyConnId = connId;
+
+    final type = (c['type'] ?? 'ssh').toString();
+
+    // Reuse existing tab if same connection id
+    final connIdStr = c['id']?.toString() ?? '';
+    if (connIdStr.isNotEmpty) {
+      final existingIdx = _sessions.indexWhere((s) => s.conn['id']?.toString() == connIdStr);
+      if (existingIdx >= 0) {
+        setState(() {
+          _activeSessionId = _sessions[existingIdx].id;
+          _selectedSidebarConn = c;
+          _selectedIndex = 0;
+        });
+        return;
+      }
     }
+
+    final name = (c['name']?.toString().isNotEmpty == true
+        ? c['name']
+        : c['host'] ?? 'session') as String;
+    final tab = _SessionTab(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      name: name,
+      type: type,
+      conn: c,
+    );
     setState(() {
+      _sessions.add(tab);
+      _activeSessionId = tab.id;
       _activeConnection = c;
       _selectedSidebarConn = c;
       _selectedIndex = 0;
@@ -518,12 +563,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final keyCount = _cachedSshKeys.length;
     final groupCount = _cachedGroups.length;
     final navLabel = switch (_selectedIndex) {
-      0 => 'connections · $groupCount groups',
-      1 => 'keys · $keyCount stored',
-      2 => 'ai · settings',
-      3 => 'git · integration',
-      4 => 'theme',
-      5 => 'settings',
+      0 => l10n(context, 'statusbar.connections').replaceAll('{n}', '$groupCount'),
+      1 => l10n(context, 'statusbar.keys').replaceAll('{n}', '$keyCount'),
+      2 => l10n(context, 'statusbar.ai'),
+      3 => l10n(context, 'statusbar.git'),
+      4 => l10n(context, 'statusbar.theme'),
+      5 => l10n(context, 'statusbar.settings'),
       _ => '',
     };
     return ui.StatusBar(
@@ -601,32 +646,200 @@ class _HomeScreenState extends State<HomeScreen> {
     return page;
   }
 
-  /// 讓「正在執行中的 SSH session」在切換側邊欄時不被卸載：
-  /// 有 active connection 時，把 TerminalScreen 一直留在樹上，只用
-  /// Offstage 控制可見度。切到其他 section（Keys/AI/Theme/Settings）
-  /// 時只渲染該 section 的內容，TerminalScreen 的 State（含 SSHClient /
-  /// session）保持活著；切回 index 0 立刻看到原本的終端、不重連。
-  ///
-  /// 沒有 active connection 時退回原本行為（直接 build 對應頁面），
-  /// 避免不必要的 widget 成本。
   Widget _buildPageShell() {
-    if (_activeConnection == null) {
+    // Non-connections pages — keep all sessions alive in background
+    if (_selectedIndex != 0) {
+      if (_sessions.isNotEmpty) {
+        return Stack(children: [
+          for (final s in _sessions)
+            Offstage(
+              offstage: true,
+              child: TickerMode(
+                enabled: false,
+                child: _buildSessionWidget(s),
+              ),
+            ),
+          _buildPage(_selectedIndex),
+        ]);
+      }
       return _buildPage(_selectedIndex);
     }
+
+    // Connections page (index 0) — always show session tab bar
+    return Column(children: [
+      _buildSessionTabBar(),
+      Expanded(child: _buildConnectionsOrSessions()),
+    ]);
+  }
+
+  Widget _buildConnectionsOrSessions() {
+    if (_activeSessionId == null || _sessions.isEmpty) {
+      return _buildConnectionsPage();
+    }
     return Stack(
-      children: [
-        // 終端層 — 永遠保留在樹上，只在非 index 0 時 offstage 隱藏。
-        // Offstage 子樹不繪製、不接受輸入，但 State 保留（SSH 連線不斷）。
-        Offstage(
-          offstage: _selectedIndex != 0,
+      children: _sessions.map((s) {
+        final isActive = s.id == _activeSessionId;
+        return Offstage(
+          offstage: !isActive,
           child: TickerMode(
-            enabled: _selectedIndex == 0,
-            child: _buildTerminalPage(),
+            enabled: isActive,
+            child: _buildSessionWidget(s),
           ),
-        ),
-        // 若目前在其他 section，疊上該 section 的頁面。
-        if (_selectedIndex != 0) _buildPage(_selectedIndex),
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildSessionWidget(_SessionTab s) {
+    if (s.type.startsWith('sql_')) {
+      return SqlBrowserScreen(
+        key: s.terminalKey,
+        conn: s.conn,
+        onBack: () => _closeSessionTab(s.id),
+      );
+    }
+    return _buildSessionTerminalWidget(s);
+  }
+
+  Widget _buildSessionTerminalWidget(_SessionTab s) {
+    return Stack(children: [
+      TerminalScreen(
+        key: s.terminalKey,
+        user: widget.user,
+        embeddedMode: true,
+        autoConnect: {
+          'host': s.conn['host'] ?? '',
+          'port': s.conn['port'] ?? 22,
+          'username': s.conn['username'] ?? '',
+          'password': s.conn['password'] ?? '',
+          'extra_config': s.conn['extra_config'] ?? '',
+          'open_sftp': false,
+        },
+      ),
+      // Floating panels only for the active session
+      if (_activeSessionId == s.id) ...[
+        if (_gitPanelExpanded) ...[
+          Positioned.fill(
+            child: ModalBarrier(
+              dismissible: true,
+              color: Colors.transparent,
+              onDismiss: () => setState(() => _gitPanelExpanded = false),
+            ),
+          ),
+          Positioned(
+            right: 16,
+            top: 0,
+            bottom: 0,
+            child: Center(child: _buildGitPanel(s.conn)),
+          ),
+        ],
+        if (!_gitPanelExpanded)
+          Positioned(
+            right: 16,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                _floatingFab(
+                  Icons.code_rounded,
+                  'Git 工具',
+                  const Color(0xFF9C27B0),
+                  () => setState(() => _gitPanelExpanded = true),
+                ),
+                if (!_aiPanelOpen) ...[
+                  const SizedBox(height: 10),
+                  _floatingFab(
+                    Icons.psychology_rounded,
+                    'AI 助手',
+                    const Color(0xFF42A5F5),
+                    () => setState(() => _aiPanelOpen = true),
+                  ),
+                ],
+              ]),
+            ),
+          ),
+        if (_aiPanelOpen)
+          Positioned.fill(
+            child: AiDialog(
+              onDismiss: () => setState(() => _aiPanelOpen = false),
+              onStageCommand: _stageAiCommand,
+              readTerminal: _readTerminalScreen,
+              onOpenSettings: () => setState(() {
+                _aiPanelOpen = false;
+                _selectedIndex = 2;
+              }),
+              activeHost:
+                  (s.conn['host'] ?? s.conn['name'] ?? '').toString(),
+              shellKind: 'bash',
+              useEnglish: _language != 'zh_TW',
+            ),
+          ),
       ],
+    ]);
+  }
+
+  Widget _buildSessionTabBar() {
+    final t = _t;
+    return Container(
+      height: 40,
+      color: t.titleBarBackground,
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              child: Row(
+                children: [
+                  // Home tab
+                  _SessionTabItem(
+                    label: l10n(context, 'home.tab'),
+                    isActive: _activeSessionId == null,
+                    isHome: true,
+                    onSelect: () => setState(() => _activeSessionId = null),
+                    onClose: _sessions.isNotEmpty
+                        ? () => setState(() => _activeSessionId = null)
+                        : null,
+                  ),
+                  // Session tabs
+                  for (final s in _sessions) ...[
+                    const SizedBox(width: 3),
+                    _SessionTabItem(
+                      label: s.name,
+                      isActive: _activeSessionId == s.id,
+                      isLive: s.isLive,
+                      onSelect: () => setState(() {
+                        _activeSessionId = s.id;
+                        _activeConnection = s.conn;
+                      }),
+                      onClose: () => _closeSessionTab(s.id),
+                    ),
+                  ],
+                  // + new tab button
+                  const SizedBox(width: 6),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => _showAddConnectionDialog(
+                          context, DbService(), () => setState(() {})),
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: Colors.transparent,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(Icons.add_rounded, size: 14, color: t.textTertiary),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -654,15 +867,27 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           }
           final conns = snapshot.data ?? _cachedConns;
-          return Row(children: [
-            Expanded(child: _buildMainHomeView(conns, db, () => setLocal(() {}))),
-            if (_sftpPanelOpen)
-              LayoutBuilder(builder: (context, constraints) {
-                final panelWidth =
-                    (MediaQuery.of(context).size.width * 0.3).clamp(280.0, 400.0);
-                return SizedBox(width: panelWidth, child: _buildSftpPanel());
-              }),
-          ]);
+          return LayoutBuilder(builder: (context, constraints) {
+            const panelWidth = 380.0;
+            return ClipRect(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: _buildMainHomeView(conns, db, () => setLocal(() {})),
+                  ),
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeInOut,
+                    top: 0,
+                    bottom: 0,
+                    right: _sftpPanelOpen ? 0 : -panelWidth,
+                    width: panelWidth,
+                    child: _buildSftpPanel(),
+                  ),
+                ],
+              ),
+            );
+          });
         },
       );
     });
@@ -681,143 +906,39 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildMainHomeView(
       List<Map<String, dynamic>> conns, DbService db, VoidCallback refresh) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 32),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ─── Header ───
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text('DASHBOARD', style: _t.display(size: 28, weight: FontWeight.w800, color: _t.accent)),
-              const SizedBox(width: 12),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text('Console v2.0', style: _t.mono(size: 12, color: _t.textTertiary)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 32),
-
-          // ─── Bento Grid ───
-          Wrap(
-            spacing: 24,
-            runSpacing: 24,
-            children: [
-              // 1. Quick Connect (Large Box)
-              _bentoBox(
-                width: 720,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('QUICK ACCESS', style: _t.eyebrow()),
-                    const SizedBox(height: 16),
-                    ui.QuickConnectHero(
-                      sshKeys: _cachedSshKeys,
-                      onConnect: (data) async {
-                        final transient = {...data, 'id': -DateTime.now().millisecondsSinceEpoch};
-                        _activateConnection(transient);
-                      },
-                      onSaveAs: (data) => _showAddConnectionDialog(context, db, () { refresh(); setState(() {}); }, existing: data),
-                    ),
-                  ],
-                ),
-              ),
-
-              // 2. Metrics (Medium Box)
-              _bentoBox(
-                width: 340,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('SYSTEM METRICS', style: _t.eyebrow()),
-                    const SizedBox(height: 20),
-                    _buildStatsLine(conns),
-                    const SizedBox(height: 24),
-                    _metricRow('CPU LOAD', '12%', 0.12),
-                    const SizedBox(height: 12),
-                    _metricRow('MEMORY', '4.2 GB', 0.45),
-                    const SizedBox(height: 12),
-                    _metricRow('LATENCY', '24ms', 0.08),
-                  ],
-                ),
-              ),
-
-              // 3. Recent Hosts (Dynamic Grid)
-              _bentoBox(
-                width: 1084, // Full row width
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text('RECENT TERMINALS', style: _t.eyebrow()),
-                        const Spacer(),
-                        Text('VIEW ALL', style: _t.mono(size: 10, color: _t.accent)),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _buildRecentGrid(conns),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
+    return ui.ConnectionListPage(
+      connections: conns,
+      keyCount: _cachedSshKeys.length,
+      timeAgo: _timeAgo,
+      onConnect: _activateConnection,
+      onEdit: (c) => _showAddConnectionDialog(
+          context, db, () { refresh(); setState(() {}); }, existing: c),
+      onSftp: (c) => _openSftpPanel(c),
+      onAddConnection: () =>
+          _showAddConnectionDialog(context, db, () { refresh(); setState(() {}); }),
+      quickConnectBody: ui.QuickConnectHero(
+        sshKeys: _cachedSshKeys,
+        onConnect: (data) async {
+          final transient = {...data, 'id': -DateTime.now().millisecondsSinceEpoch};
+          _activateConnection(transient);
+        },
+        onSaveAs: (data) => _showAddConnectionDialog(
+            context, db, () { refresh(); setState(() {}); }, existing: data),
       ),
     );
   }
 
-  Widget _bentoBox({required double width, required Widget child}) {
-    return Container(
-      width: width,
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: _t.surfaceElevated,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _t.border, width: 1.5),
-      ),
-      child: child,
-    );
-  }
 
-  Widget _metricRow(String label, String value, double percent) {
-    return Column(
-      children: [
-        Row(
-          children: [
-            Text(label, style: _t.mono(size: 10, color: _t.textSecondary)),
-            const Spacer(),
-            Text(value, style: _t.mono(size: 11, weight: FontWeight.w600, color: _t.textPrimary)),
-          ],
-        ),
-        const SizedBox(height: 6),
-        LinearProgressIndicator(
-          value: percent,
-          minHeight: 2,
-          backgroundColor: _t.border,
-          color: _t.accent,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRecentGrid(List<Map<String, dynamic>> conns) {
-    final top = conns.take(4).toList();
-    if (top.isEmpty) return Text('No recent activity.', style: _t.body(color: _t.textTertiary));
-    return GridView.count(
-      shrinkWrap: true,
-      crossAxisCount: 4,
-      crossAxisSpacing: 16,
-      mainAxisSpacing: 16,
-      childAspectRatio: 1.8,
-      physics: const NeverScrollableScrollPhysics(),
-      children: top.map((c) => ui.RecentCard(
-        conn: c,
-        timeAgo: _timeAgo(c['updated_at'] ?? c['created_at']),
-        onTap: () => _activateConnection(c),
-      )).toList(),
+  Widget _buildConnCard(Map<String, dynamic> c, DbService db, VoidCallback refresh) {
+    final type = (c['type'] ?? 'ssh').toString();
+    final isSsh = type == 'ssh';
+    return ui.ConnectionCard(
+      conn: c,
+      timeAgo: _timeAgo(c['updated_at'] ?? c['created_at']),
+      onConnect: () => _activateConnection(c),
+      onEdit: () => _showAddConnectionDialog(
+          context, db, () { refresh(); setState(() {}); }, existing: c),
+      onSftp: isSsh ? () => _openSftpPanel(c) : null,
     );
   }
 
@@ -830,7 +951,6 @@ class _HomeScreenState extends State<HomeScreen> {
       });
     final top = recent.take(5).toList();
     if (top.isEmpty) return const SizedBox.shrink();
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -859,63 +979,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${(diff.inDays / 7).floor()} w';
   }
 
-  /// Single-line mono stats — replaces the three bordered stat boxes.
-  /// VISUAL_DIRECTIVE §6.4.
-  Widget _buildStatsLine(List<Map<String, dynamic>> conns) {
-    final hostN = conns.length;
-    final activeN = _activeConnection == null ? 0 : 1;
-    final keyN = _cachedSshKeys.length;
-    final groupN = _cachedGroups.length;
-    final mono13 = _t.mono(size: 13, color: _t.textSecondary);
-    final monoBright = _t.mono(
-        size: 13, weight: FontWeight.w600, color: _t.textPrimary);
-    final monoDim = _t.mono(size: 13, color: _t.textTertiary);
-    return RichText(
-      text: TextSpan(style: mono13, children: [
-        TextSpan(text: '$hostN', style: monoBright),
-        const TextSpan(text: ' hosts'),
-        TextSpan(text: '  ·  ', style: monoDim),
-        TextSpan(text: '$activeN', style: monoBright),
-        const TextSpan(text: ' active'),
-        TextSpan(text: '  ·  ', style: monoDim),
-        TextSpan(text: '$keyN', style: monoBright),
-        const TextSpan(text: ' keys'),
-        TextSpan(text: '  ·  ', style: monoDim),
-        TextSpan(text: '$groupN', style: monoBright),
-        const TextSpan(text: ' groups'),
-      ]),
-    );
-  }
-
-  /// Card-less onboarding — eyebrow already provided by caller, this is
-  /// just the three mono lines.
-  Widget _buildOnboardingLines() {
-    final mono13 = _t.mono(size: 13, color: _t.textSecondary);
-    final num13 = _t.mono(
-        size: 13, weight: FontWeight.w600, color: _t.textTertiary);
-    Widget step(String n, String text) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(n, style: num13),
-            const SizedBox(width: 12),
-            Expanded(child: Text(text, style: mono13)),
-          ],
-        ),
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        step('1.', 'Paste a host above and press ↵ to connect once.'),
-        step('2.', 'Or press Ctrl+N to save your first connection.'),
-        step('3.', 'Ctrl+K opens the command palette.'),
-      ],
-    );
-  }
-
   // Legacy icon button retained for SSH-key card and other builders that
   // still reference it.
   Widget _iconBtn(IconData icon, VoidCallback onTap) {
@@ -937,262 +1000,19 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showAddConnectionDialog(BuildContext ctx, DbService db, VoidCallback refresh, {Map<String, dynamic>? existing}) async {
     final sshKeys = await db.getSSHKeys();
     final groups = await db.getGroups();
+    final sshConns = (await db.getConnections()).where((c) => c['type'] == 'ssh').toList();
     if (!ctx.mounted) return;
-
-    // 預填已存資料
-    Map<String, dynamic> extra = {};
-    if (existing != null && existing['extra_config'] != null && existing['extra_config'].toString().isNotEmpty) {
-      try { extra = jsonDecode(existing['extra_config']); } catch (_) {}
-    }
-    String name = existing?['name'] ?? '';
-    String host = existing?['host'] ?? '';
-    String username = existing?['username'] ?? '';
-    String password = existing?['password'] ?? '';
-    String type = existing?['type'] ?? 'ssh';
-    String authMode = extra['auth_mode'] ?? 'password';
-    int port = existing?['port'] ?? 22;
-    int? selectedKeyId = extra['ssh_key_id'];
-    int? selectedGroupId = existing?['group_id'];
-
-    fluent.showDialog(context: ctx, builder: (context) {
-      return StatefulBuilder(builder: (context, setD) {
-        // VNC/RDP intentionally removed from the picker — see
-        // docs/SQL_FEATURE_SPEC.md §9. Screen files remain on disk so the
-        // change is reversible.
-        final typeColors = {
-          'ssh': Colors.green,
-          'sql_mysql': const Color(0xFF22D3EE),
-          'sql_postgres': const Color(0xFF22D3EE),
-          'sql_sqlite': const Color(0xFF22D3EE),
-        };
-        final typeIcons = {
-          'ssh': Icons.terminal_rounded,
-          'sql_mysql': Icons.storage_rounded,
-          'sql_postgres': Icons.storage_rounded,
-          'sql_sqlite': Icons.storage_rounded,
-        };
-        final typeLabels = {
-          'ssh': 'SSH',
-          'sql_mysql': 'MySQL',
-          'sql_postgres': 'Postgres',
-          'sql_sqlite': 'SQLite',
-        };
-        final typePorts = {
-          'ssh': 22,
-          'sql_mysql': 3306,
-          'sql_postgres': 5432,
-          'sql_sqlite': 0,
-        };
-        return fluent.ContentDialog(
-          constraints: const BoxConstraints(maxWidth: 380),
-          title: Row(children: [
-            Container(
-              width: 36, height: 36,
-              decoration: BoxDecoration(
-                color: (typeColors[type] ?? Colors.green).withOpacity(0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Icon(typeIcons[type] ?? Icons.terminal_rounded, size: 18, color: typeColors[type] ?? Colors.green),
-            ),
-            const SizedBox(width: 12),
-            const Text('新增連線'),
-          ]),
-          content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            // 連線類型選擇 (圓角按鈕組)
-            Row(children: ['ssh', 'sql_mysql', 'sql_postgres', 'sql_sqlite'].map((t) {
-              final selected = type == t;
-              final color = typeColors[t] ?? Colors.green;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: GestureDetector(
-                  onTap: () => setD(() {
-                    type = t;
-                    port = typePorts[t] ?? 22;
-                  }),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: selected ? color.withOpacity(0.15) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: selected ? color : Colors.grey.shade300),
-                      ),
-                      child: Text(typeLabels[t] ?? t.toUpperCase(), style: TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w600,
-                        color: selected ? color : Colors.grey.shade500,
-                      )),
-                    ),
-                  ),
-                ),
-              );
-            }).toList()),
-            const SizedBox(height: 18),
-            // 表單
-            Text('名稱', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-            const SizedBox(height: 4),
-            fluent.TextBox(placeholder: '例：我的伺服器', controller: TextEditingController(text: name), onChanged: (v) => name = v),
-            if (groups.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Text('群組（選填）', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              const SizedBox(height: 4),
-              fluent.ComboBox<int?>(
-                value: selectedGroupId,
-                placeholder: const Text('無群組'),
-                isExpanded: true,
-                items: [
-                  const fluent.ComboBoxItem(value: null, child: Text('無群組')),
-                  ...groups.map((g) => fluent.ComboBoxItem(value: g['id'] as int, child: Text(g['name'] ?? ''))),
-                ],
-                onChanged: (v) => setD(() => selectedGroupId = v),
-              ),
-            ],
-            const SizedBox(height: 14),
-            Row(children: [
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('主機', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-                const SizedBox(height: 4),
-                fluent.TextBox(placeholder: '192.168.1.100', controller: TextEditingController(text: host), onChanged: (v) => host = v),
-              ])),
-              const SizedBox(width: 12),
-              SizedBox(width: 80, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Port', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-                const SizedBox(height: 4),
-                fluent.TextBox(placeholder: '$port', controller: TextEditingController(text: '$port'), onChanged: (v) { final p = int.tryParse(v); if (p != null) port = p; }),
-              ])),
-            ]),
-            const SizedBox(height: 14),
-            Text('使用者名稱', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-            const SizedBox(height: 4),
-            fluent.TextBox(placeholder: 'root', controller: TextEditingController(text: username), onChanged: (v) => username = v),
-            // SSH 認證方式選擇（僅 SSH 類型顯示）
-            if (type == 'ssh') ...[
-              const SizedBox(height: 14),
-              Text('認證方式', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              const SizedBox(height: 4),
-              Row(children: [
-                GestureDetector(
-                  onTap: () => setD(() => authMode = 'password'),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: authMode == 'password' ? Colors.green.withOpacity(0.15) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: authMode == 'password' ? Colors.green : Colors.grey.shade300),
-                      ),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(Icons.lock_rounded, size: 13, color: authMode == 'password' ? Colors.green : Colors.grey.shade500),
-                        const SizedBox(width: 6),
-                        Text('密碼', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: authMode == 'password' ? Colors.green : Colors.grey.shade500)),
-                      ]),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: () => setD(() => authMode = 'sshkey'),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: authMode == 'sshkey' ? Colors.blue.withOpacity(0.15) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: authMode == 'sshkey' ? Colors.blue : Colors.grey.shade300),
-                      ),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(Icons.vpn_key_rounded, size: 13, color: authMode == 'sshkey' ? Colors.blue : Colors.grey.shade500),
-                        const SizedBox(width: 6),
-                        Text('SSH Key', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: authMode == 'sshkey' ? Colors.blue : Colors.grey.shade500)),
-                      ]),
-                    ),
-                  ),
-                ),
-              ]),
-              const SizedBox(height: 14),
-              if (authMode == 'password') ...[
-                Text('密碼', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-                const SizedBox(height: 4),
-                fluent.TextBox(placeholder: '••••••••', obscureText: true, onChanged: (v) => password = v),
-              ] else ...[
-                Text('選擇 SSH Key', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-                const SizedBox(height: 4),
-                if (sshKeys.isEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.shade50,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.orange.shade200.withOpacity(0.5)),
-                    ),
-                    child: Row(children: [
-                      Icon(Icons.warning_amber_rounded, size: 14, color: Colors.orange.shade600),
-                      const SizedBox(width: 8),
-                      Expanded(child: Text('尚未匯入任何 SSH Key，請先到 SSH 金鑰頁面匯入', style: TextStyle(fontSize: 11, color: Colors.orange.shade700))),
-                    ]),
-                  )
-                else
-                  // SSH Key 選擇列表（用按鈕式）
-                  ...sshKeys.map((k) {
-                    final id = k['id'] as int;
-                    final isSelected = selectedKeyId == id;
-                    final keyType = ((k['key_type'] ?? 'rsa') as String).toUpperCase();
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: GestureDetector(
-                        onTap: () => setD(() => selectedKeyId = id),
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: isSelected ? Colors.blue.withOpacity(0.12) : Colors.transparent,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: isSelected ? Colors.blue : Colors.grey.shade300),
-                            ),
-                            child: Row(children: [
-                              Icon(Icons.vpn_key_rounded, size: 13, color: isSelected ? Colors.blue : Colors.grey.shade500),
-                              const SizedBox(width: 8),
-                              Expanded(child: Text(k['name'] ?? '', style: TextStyle(fontSize: 12, color: isSelected ? Colors.blue : _textColor))),
-                              Text(keyType, style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: isSelected ? Colors.blue : Colors.grey.shade500)),
-                            ]),
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-              ],
-            ] else ...[
-              const SizedBox(height: 14),
-              Text('密碼', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              const SizedBox(height: 4),
-              fluent.TextBox(placeholder: '••••••••', obscureText: true, onChanged: (v) => password = v),
-            ],
-          ])),
-          actions: [
-            fluent.Button(child: const Text('取消'), onPressed: () => Navigator.pop(context)),
-            fluent.FilledButton(child: Text(existing != null ? '更新連線' : '儲存連線'), onPressed: () async {
-              if (name.isEmpty || host.isEmpty) return;
-              final data = {
-                'name': name, 'type': type, 'host': host, 'port': port,
-                'username': username, 'password': password,
-                'group_id': selectedGroupId,
-                'extra_config': jsonEncode({'auth_mode': authMode, 'ssh_key_id': selectedKeyId}),
-              };
-              if (existing != null && existing['id'] != null) {
-                await db.updateConnection(existing['id'], data);
-              } else {
-                await db.insertConnection(data);
-              }
-              Navigator.pop(context);
-              refresh();
-            }),
-          ],
-        );
-      });
-    });
+    showDialog(
+      context: ctx,
+      builder: (_) => _AddConnectionDialog(
+        db: db,
+        existing: existing,
+        sshKeys: sshKeys,
+        groups: groups,
+        sshConns: sshConns,
+        onSaved: () { refresh(); setState(() {}); },
+      ),
+    );
   }
 
   // ===== SSH 金鑰 =====
@@ -1330,6 +1150,12 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(width: 4),
           _rowIconBtn(
+            icon: Icons.download_rounded,
+            tooltip: l10n(context, 'sshkeys.export'),
+            onTap: () => _exportSSHKey(context, k),
+          ),
+          const SizedBox(width: 4),
+          _rowIconBtn(
             icon: Icons.delete_outline_rounded,
             tooltip: l10n(context, 'common.delete'),
             danger: true,
@@ -1359,6 +1185,61 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${trimmed.substring(0, 40)}…';
   }
 
+  Future<void> _exportSSHKey(BuildContext ctx, Map<String, dynamic> k) async {
+    final privateKey = (k['private_key'] ?? '').toString().trim();
+    final publicKey = (k['public_key'] ?? '').toString().trim();
+    final name = (k['name'] ?? '').toString().trim();
+    final keyType = (k['key_type'] ?? 'rsa').toString().toLowerCase();
+
+    if (privateKey.isEmpty) {
+      if (mounted) {
+        ui.showAppToast(ctx, l10n(ctx, 'sshkeys.export_no_private'),
+            kind: ui.StatusKind.warning);
+      }
+      return;
+    }
+
+    // Safe filename: replace spaces/special chars
+    final safeName = name.isEmpty
+        ? 'id_$keyType'
+        : name.replaceAll(RegExp(r'[^\w\-]'), '_');
+
+    // Ask user to pick a save directory
+    final dir = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: l10n(ctx, 'sshkeys.export_dialog_title'),
+    );
+    if (dir == null) return; // user cancelled
+
+    try {
+      // Write private key (no extension, Unix convention)
+      final privFile = File('$dir/$safeName');
+      await privFile.writeAsString(
+        privateKey.endsWith('\n') ? privateKey : '$privateKey\n',
+      );
+
+      // Write public key (.pub)
+      if (publicKey.isNotEmpty) {
+        final pubFile = File('$dir/$safeName.pub');
+        await pubFile.writeAsString(
+          publicKey.endsWith('\n') ? publicKey : '$publicKey\n',
+        );
+      }
+
+      if (mounted) {
+        ui.showAppToast(
+          ctx,
+          '${l10n(ctx, 'sshkeys.export_ok')} → $dir',
+          kind: ui.StatusKind.success,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ui.showAppToast(ctx, '${l10n(ctx, 'sshkeys.export_error')}: $e',
+            kind: ui.StatusKind.danger);
+      }
+    }
+  }
+
   /// Hover-revealed icon button for use inside rows/cards.
   Widget _rowIconBtn({
     required IconData icon,
@@ -1380,7 +1261,6 @@ class _HomeScreenState extends State<HomeScreen> {
   /// trailing CTA. The eyebrow no longer lives here — eyebrows belong to
   /// individual sections via `_eyebrowSection()`.
   Widget _airyHeader({
-    String? eyebrow, // legacy/ignored — kept for transitional callers
     required String title,
     String? subtitle,
     Widget? trailing,
@@ -1419,7 +1299,7 @@ class _HomeScreenState extends State<HomeScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label.toUpperCase(), style: _t.eyebrow()),
+        Text(label, style: _t.label(size: 11, weight: FontWeight.w600, color: _t.textTertiary)),
         const SizedBox(height: 8),
         Container(height: 1, color: _t.border),
         const SizedBox(height: 12),
@@ -1428,169 +1308,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _showSSHKeyDialog(BuildContext ctx, DbService db, VoidCallback refresh) {
-    String keyName = '';
-    String privateKey = '';
-    String publicKey = '';
-    String passphrase = '';
-    String keyType = 'rsa';
-    String mode = 'import'; // 'import' or 'generate'
-    final privateKeyCtrl = TextEditingController();
-
-    fluent.showDialog(context: ctx, builder: (context) {
-      return StatefulBuilder(builder: (context, setD) {
-        final color = mode == 'import' ? Colors.blue : Colors.green;
-        return fluent.ContentDialog(
-          constraints: const BoxConstraints(maxWidth: 420),
-          title: Row(children: [
-            Container(
-              width: 36, height: 36,
-              decoration: BoxDecoration(color: color.withOpacity(0.12), borderRadius: BorderRadius.circular(8)),
-              child: Icon(mode == 'import' ? Icons.file_download_rounded : Icons.auto_fix_high_rounded, size: 18, color: color),
-            ),
-            const SizedBox(width: 12),
-            Text(mode == 'import' ? '匯入金鑰' : '產生新金鑰'),
-          ]),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            // 模式切換
-            Row(children: ['import', 'generate'].map((m) {
-              final selected = mode == m;
-              final c = m == 'import' ? Colors.blue : Colors.green;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: GestureDetector(
-                  onTap: () => setD(() => mode = m),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: selected ? c.withOpacity(0.15) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: selected ? c : Colors.grey.shade300),
-                      ),
-                      child: Text(m == 'import' ? '匯入' : '產生', style: TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w600,
-                        color: selected ? c : Colors.grey.shade500,
-                      )),
-                    ),
-                  ),
-                ),
-              );
-            }).toList()),
-            const SizedBox(height: 18),
-            // 金鑰名稱
-            Text('金鑰名稱', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-            const SizedBox(height: 4),
-            fluent.TextBox(placeholder: '例：my-server-key', onChanged: (v) => keyName = v),
-            const SizedBox(height: 14),
-            if (mode == 'import') ...[
-              // Private Key
-              Row(children: [
-                Text('Private Key', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-                const Spacer(),
-                GestureDetector(
-                  onTap: () async {
-                    final result = await FilePicker.platform.pickFiles(dialogTitle: '選擇 SSH 私鑰檔案');
-                    if (result != null && result.files.isNotEmpty) {
-                      final file = File(result.files.single.path!);
-                      final content = await file.readAsString();
-                      privateKeyCtrl.text = content;
-                      privateKey = content;
-                      if (keyName.isEmpty) keyName = result.files.single.name;
-                      setD(() {});
-                    }
-                  },
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.file_open_rounded, size: 13, color: Colors.blue.shade400),
-                      const SizedBox(width: 4),
-                      Text('匯入檔案', style: TextStyle(fontSize: 11, color: Colors.blue.shade400)),
-                    ]),
-                  ),
-                ),
-              ]),
-              const SizedBox(height: 4),
-              fluent.TextBox(
-                placeholder: '貼上 Private Key 或點擊「匯入檔案」',
-                maxLines: 4,
-                controller: privateKeyCtrl,
-                onChanged: (v) => privateKey = v,
-                style: const TextStyle(fontSize: 11, fontFamily: 'Fira Code'),
-              ),
-              const SizedBox(height: 14),
-              // Public Key
-              Text('Public Key', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              const SizedBox(height: 4),
-              fluent.TextBox(
-                placeholder: '貼上 Public Key（ssh-rsa AAAA... 或 ssh-ed25519 ...）',
-                maxLines: 3,
-                onChanged: (v) => publicKey = v,
-                style: const TextStyle(fontSize: 11, fontFamily: 'Fira Code'),
-              ),
-              const SizedBox(height: 14),
-              // Passphrase
-              Text('密碼短語（選填）', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              const SizedBox(height: 4),
-              fluent.TextBox(placeholder: '若金鑰有加密，請輸入密碼短語', obscureText: true, onChanged: (v) => passphrase = v),
-            ] else ...[
-              // Generate mode
-              Text('金鑰類型', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              const SizedBox(height: 4),
-              Row(children: ['rsa', 'ed25519'].map((t) {
-                final selected = keyType == t;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: GestureDetector(
-                    onTap: () => setD(() => keyType = t),
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: selected ? Colors.green.withOpacity(0.15) : Colors.transparent,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: selected ? Colors.green : Colors.grey.shade300),
-                        ),
-                        child: Text(t.toUpperCase(), style: TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.w600,
-                          color: selected ? Colors.green : Colors.grey.shade500,
-                        )),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList()),
-            ],
-          ]),
-          actions: [
-            fluent.Button(child: const Text('取消'), onPressed: () => Navigator.pop(context)),
-            fluent.FilledButton(child: Text(mode == 'import' ? '匯入' : '產生'), onPressed: () async {
-              if (keyName.isEmpty) return;
-              if (mode == 'import') {
-                if (privateKey.isEmpty) return;
-                await db.insertSSHKey({
-                  'name': keyName, 'private_key': privateKey, 'public_key': publicKey,
-                  'passphrase': passphrase, 'key_type': privateKey.contains('ED25519') || privateKey.contains('ed25519') ? 'ed25519' : 'rsa',
-                });
-              } else {
-                final dir = await Directory.systemTemp.createTemp('sshkey');
-                final keyPath = '${dir.path}/$keyName';
-                final result = await Process.run('ssh-keygen', ['-t', keyType, '-b', keyType == 'rsa' ? '4096' : '256', '-f', keyPath, '-N', '', '-q']);
-                if (result.exitCode == 0) {
-                  final privKey = await File(keyPath).readAsString();
-                  final pubKey = await File('$keyPath.pub').readAsString();
-                  await db.insertSSHKey({'name': keyName, 'private_key': privKey, 'public_key': pubKey, 'key_type': keyType});
-                }
-                await dir.delete(recursive: true);
-              }
-              Navigator.pop(context);
-              refresh();
-            }),
-          ],
-        );
-      });
-    });
+    showDialog(
+      context: ctx,
+      builder: (_) => _SSHKeyDialog(db: db, existing: null, onSaved: refresh),
+    );
   }
 
   // ===== Git Helper =====
@@ -1612,11 +1333,10 @@ class _HomeScreenState extends State<HomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _airyHeader(
-                  title: 'Git accounts',
-                  subtitle:
-                      'Tokens stay on this laptop. Tiprow pipes them through the active SSH session — the remote never stores them.',
+                  title: l10n(context, 'git.title'),
+                  subtitle: l10n(context, 'git.page.subtitle'),
                   trailing: ui.AppButton.primary(
-                    label: 'Add account',
+                    label: l10n(context, 'git.add_account'),
                     icon: Icons.add,
                     shortcut: 'N',
                     onPressed: () => _showAddGitCredDialog(
@@ -1624,7 +1344,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 const SizedBox(height: 28),
-                _eyebrowSection('ACCOUNTS · ${accounts.length}'),
+                _eyebrowSection('${l10n(context, 'git.section.accounts')} · ${accounts.length}'),
                 Expanded(
                   child: accounts.isEmpty
                       ? _buildGitEmptyState(() => setLocal(() {}))
@@ -1660,19 +1380,19 @@ class _HomeScreenState extends State<HomeScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'No accounts yet — add a personal access token to begin.',
+            l10n(context, 'git.empty.line1'),
             style: _t.body(color: _t.textSecondary),
           ),
           const SizedBox(height: 4),
           Text(
-            'Tiprow will never write it to a remote machine.',
+            l10n(context, 'git.empty.line2'),
             style: _t.body(color: _t.textSecondary),
           ),
           const SizedBox(height: 20),
           Align(
             alignment: Alignment.centerLeft,
             child: ui.AppButton.primary(
-              label: 'Add your first token',
+              label: l10n(context, 'git.add_first'),
               icon: Icons.add_rounded,
               size: ui.AppButtonSize.lg,
               onPressed: () => _showAddGitCredDialog(context, refresh),
@@ -1687,7 +1407,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Spec: `docs/GIT_HELPER_SPEC.md` §3.2.
   Widget _gitAccountRow(GitAccount a, VoidCallback refresh) {
     final pillKind = _providerPillKind(a.provider);
-    final statusPhrase = _statusPhrase(a);
+    final statusPhrase = _statusPhrase(a, context);
 
     return _CardlessRow(
       onTap: () => _showEditGitCredDialog(context, a, refresh),
@@ -1703,7 +1423,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ? a.label!
                       : (a.username.isNotEmpty
                           ? a.username
-                          : '(unnamed)'),
+                          : l10n(context, 'git.account.unnamed')),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: _t.label(size: 13, weight: FontWeight.w500),
@@ -1752,22 +1472,28 @@ class _HomeScreenState extends State<HomeScreen> {
           ui.AppButton.ghost(
             label: a.status == ValidationStatus.expired ||
                     a.status == ValidationStatus.unauthorized
-                ? 'Refresh'
-                : 'Test',
+                ? l10n(context, 'git.action.refresh')
+                : l10n(context, 'git.action.test'),
             size: ui.AppButtonSize.sm,
             onPressed: () => _testGitAccount(a, refresh),
           ),
           const SizedBox(width: 4),
           _rowIconBtn(
+            icon: Icons.folder_open_rounded,
+            tooltip: 'Repo 管理',
+            onTap: () => _showGitRepoDialog(context, a),
+          ),
+          const SizedBox(width: 2),
+          _rowIconBtn(
             icon: Icons.edit_outlined,
-            tooltip: 'Edit',
+            tooltip: l10n(context, 'git.action.edit'),
             onTap: () =>
                 _showEditGitCredDialog(context, a, refresh),
           ),
           const SizedBox(width: 2),
           _rowIconBtn(
             icon: Icons.delete_outline,
-            tooltip: 'Remove',
+            tooltip: l10n(context, 'git.action.remove'),
             danger: true,
             onTap: () async {
               if (a.id == null) return;
@@ -1775,7 +1501,7 @@ class _HomeScreenState extends State<HomeScreen> {
               refresh();
               if (mounted) {
                 ui.showAppToast(
-                    context, 'Removed ${a.username.isEmpty ? a.provider : a.username}',
+                    context, '${l10n(context, 'git.toast.removed')} ${a.username.isEmpty ? a.provider : a.username}',
                     kind: ui.StatusKind.neutral);
               }
             },
@@ -1801,18 +1527,18 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  String _statusPhrase(GitAccount a) {
+  String _statusPhrase(GitAccount a, BuildContext ctx) {
     switch (a.status) {
       case ValidationStatus.valid:
-        return 'valid${_agoSuffix(a.validatedAt)}';
+        return '${l10n(ctx, 'git.status.valid')}${_agoSuffix(a.validatedAt, ctx)}';
       case ValidationStatus.expired:
-        return 'EXPIRED';
+        return l10n(ctx, 'git.status.expired');
       case ValidationStatus.unauthorized:
-        return 'REJECTED';
+        return l10n(ctx, 'git.status.rejected');
       case ValidationStatus.networkError:
-        return 'network error';
+        return l10n(ctx, 'git.status.network_error');
       case ValidationStatus.unknown:
-        return 'untested';
+        return l10n(ctx, 'git.status.untested');
     }
   }
 
@@ -1830,13 +1556,16 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  String _agoSuffix(DateTime? at) {
+  String _agoSuffix(DateTime? at, BuildContext ctx) {
     if (at == null) return '';
     final delta = DateTime.now().difference(at);
-    if (delta.inSeconds < 60) return ' ${delta.inSeconds}s ago';
-    if (delta.inMinutes < 60) return ' ${delta.inMinutes}m ago';
-    if (delta.inHours < 24) return ' ${delta.inHours}h ago';
-    return ' ${delta.inDays}d ago';
+    String tpl;
+    int n;
+    if (delta.inSeconds < 60) { tpl = l10n(ctx, 'git.time.seconds'); n = delta.inSeconds; }
+    else if (delta.inMinutes < 60) { tpl = l10n(ctx, 'git.time.minutes'); n = delta.inMinutes; }
+    else if (delta.inHours < 24) { tpl = l10n(ctx, 'git.time.hours'); n = delta.inHours; }
+    else { tpl = l10n(ctx, 'git.time.days'); n = delta.inDays; }
+    return '（${tpl.replaceAll('{n}', '$n')}）';
   }
 
   Future<void> _testGitAccount(GitAccount a, VoidCallback refresh) async {
@@ -1846,8 +1575,8 @@ class _HomeScreenState extends State<HomeScreen> {
     ui.showAppToast(
       context,
       persisted.status == ValidationStatus.valid
-          ? 'Token OK for ${persisted.username}'
-          : 'Token check: ${_statusPhrase(persisted)}',
+          ? '${l10n(context, 'git.toast.token_ok')}（${persisted.username}）'
+          : '${l10n(context, 'git.toast.token_status')}：${_statusPhrase(persisted, context)}',
       kind: persisted.status == ValidationStatus.valid
           ? ui.StatusKind.success
           : ui.StatusKind.warning,
@@ -1878,34 +1607,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<String?> _buildSSHCommand(Map<String, dynamic> conn) async {
-    final host = conn['host'] ?? '';
-    final port = conn['port'] ?? 22;
-    final username = conn['username'] ?? '';
-    Map<String, dynamic> extra = {};
-    if (conn['extra_config'] != null && conn['extra_config'].toString().isNotEmpty) {
-      try { extra = jsonDecode(conn['extra_config']); } catch (_) {}
-    }
-    final authMode = extra['auth_mode'] ?? 'password';
-    final sshKeyId = extra['ssh_key_id'];
-
-    if (authMode == 'sshkey' && sshKeyId != null) {
-      // 取得 SSH Key 並寫入臨時檔案
-      final db = DbService();
-      final keys = await db.getSSHKeys();
-      final key = keys.firstWhere((k) => k['id'] == sshKeyId, orElse: () => {});
-      if (key.isNotEmpty && key['private_key'] != null) {
-        final dir = await Directory.systemTemp.createTemp('ssh_conn');
-        final keyFile = File('${dir.path}/id_key');
-        await keyFile.writeAsString(key['private_key']);
-        // 設定檔案權限（Unix only）
-        if (!Platform.isWindows) {
-          await Process.run('chmod', ['600', keyFile.path]);
-        }
-        return 'ssh -i "${keyFile.path}" $username@$host -p $port -o StrictHostKeyChecking=no';
-      }
-    }
-    return 'ssh $username@$host -p $port';
+  void _showGitRepoDialog(BuildContext ctx, GitAccount account) {
+    showDialog(
+      context: ctx,
+      builder: (_) => _GitRepoDialog(account: account, db: DbService()),
+    );
   }
 
   /// SQL connection types (`sql_mysql`, `sql_postgres`, `sql_sqlite`) route
@@ -1957,7 +1663,7 @@ class _HomeScreenState extends State<HomeScreen> {
           height: 42,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
-            color: _isDark ? const Color(0xFF12121A) : const Color(0xFFF5F5FA),
+            color: _t.titleBarBackground,
             border: Border(bottom: BorderSide(color: _borderColor.withOpacity(0.4))),
           ),
           child: Row(
@@ -1981,7 +1687,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: Row(children: [
                       Icon(Icons.arrow_back_rounded, size: 14, color: _subtextColor),
                       const SizedBox(width: 5),
-                      Text('返回', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: _subtextColor)),
+                      Text(l10n(context, 'terminal.back'), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: _subtextColor)),
                     ]),
                   ),
                 ),
@@ -1992,9 +1698,9 @@ class _HomeScreenState extends State<HomeScreen> {
               // 連線狀態燈
               Container(
                 width: 8, height: 8,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: Color(0xFF10B981),
+                  color: _t.success,
                 ),
               ),              const SizedBox(width: 10),
               Text(
@@ -2010,12 +1716,12 @@ class _HomeScreenState extends State<HomeScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: (type == 'ssh' ? const Color(0xFF10B981) : type == 'vnc' ? const Color(0xFF3B82F6) : const Color(0xFFF59E0B)).withOpacity(0.1),
+                  color: (type == 'ssh' ? _t.success : _t.warning).withOpacity(0.1),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(type.toString().toUpperCase(), style: TextStyle(
                   fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 0.5,
-                  color: type == 'ssh' ? const Color(0xFF10B981) : type == 'vnc' ? const Color(0xFF3B82F6) : const Color(0xFFF59E0B),
+                  color: type == 'ssh' ? _t.success : _t.warning,
                 )),
               ),
             ],
@@ -2057,6 +1763,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   right: 16, top: 0, bottom: 0,
                   child: Center(
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      _floatingFab(Icons.folder_open_outlined, 'SFTP', const Color(0xFF26A69A), () => _openSftpPanel(conn)),
+                      const SizedBox(height: 10),
                       _floatingFab(Icons.code_rounded, 'Git 工具', const Color(0xFF9C27B0), () => setState(() => _gitPanelExpanded = true)),
                       if (!_aiPanelOpen) ...[
                         const SizedBox(height: 10),
@@ -2091,9 +1799,18 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  GlobalKey? get _activeTerminalKey {
+    if (_activeSessionId != null) {
+      try {
+        return _sessions.firstWhere((s) => s.id == _activeSessionId).terminalKey;
+      } catch (_) {}
+    }
+    return _terminalKey; // fallback for SQL/legacy
+  }
+
   String _readTerminalScreen() {
     try {
-      final state = _terminalKey.currentState;
+      final state = _activeTerminalKey?.currentState;
       if (state != null) {
         final s = (state as dynamic).getScreenText();
         if (s is String) return s;
@@ -2104,7 +1821,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _stageAiCommand(String command, {bool execute = true}) {
     try {
-      final state = _terminalKey.currentState;
+      final state = _activeTerminalKey?.currentState;
       if (state != null) {
         (state as dynamic).sendCommand(command, execute: execute);
       }
@@ -2113,11 +1830,25 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  // ── Session tab state ─────────────────────────────────────────────
+  final List<_SessionTab> _sessions = [];
+  String? _activeSessionId; // null = home tab
+
+  void _closeSessionTab(String tabId) {
+    setState(() {
+      _sessions.removeWhere((s) => s.id == tabId);
+      if (_activeSessionId == tabId) {
+        _activeSessionId = _sessions.isNotEmpty ? _sessions.last.id : null;
+      }
+    });
+  }
+
   bool _gitPanelExpanded = false;
   bool _aiPanelOpen = false;
   bool _aiProcessing = false;
   bool _openSftpOnConnect = false;
   String _sftpLocalPath = '';
+  String _sqlitePath = '';
   final _aiInputController = TextEditingController();
 
   // SFTP 面板狀態
@@ -2171,7 +1902,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('ACCOUNT', style: _t.eyebrow()),
+                      Text(l10n(context, 'git.account'), style: _t.eyebrow()),
                       const SizedBox(height: 8),
                       _GitAccountSelector(
                         accounts: accounts,
@@ -2182,8 +1913,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       const SizedBox(height: 8),
                       Text(
                         selected == null
-                            ? 'Add a token on the Git tab first.'
-                            : 'Use this account for the next git command.',
+                            ? l10n(context, 'git.no_token_hint')
+                            : l10n(context, 'git.account_hint'),
                         style: _t.caption(color: _t.textSecondary),
                       ),
                     ],
@@ -2195,30 +1926,30 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding:
                       const EdgeInsets.fromLTRB(16, 12, 16, 4),
                   child:
-                      Text('ACTIONS', style: _t.eyebrow()),
+                      Text(l10n(context, 'git.actions'), style: _t.eyebrow()),
                 ),
-                _gitPanelAction(Icons.download_rounded, 'Clone a repo…',
+                _gitPanelAction(Icons.download_rounded, l10n(context, 'git.action.clone'),
                     () => _execGitCommand(conn, 'clone')),
-                _gitPanelAction(Icons.sync_rounded, 'Pull',
+                _gitPanelAction(Icons.sync_rounded, l10n(context, 'git.action.pull'),
                     () => _execGitCommand(conn, 'pull')),
-                _gitPanelAction(Icons.upload_rounded, 'Push',
+                _gitPanelAction(Icons.upload_rounded, l10n(context, 'git.action.push'),
                     () => _execGitCommand(conn, 'push')),
-                _gitPanelAction(Icons.check_circle_outline, 'Status',
+                _gitPanelAction(Icons.check_circle_outline, l10n(context, 'git.action.status'),
                     () => _execGitCommand(conn, 'status')),
-                _gitPanelAction(Icons.history_rounded, 'Log (last 20)',
+                _gitPanelAction(Icons.history_rounded, l10n(context, 'git.action.log'),
                     () => _execGitCommand(conn, 'log')),
-                _gitPanelAction(Icons.commit_rounded, 'Commit…',
+                _gitPanelAction(Icons.commit_rounded, l10n(context, 'git.action.commit'),
                     () => _execGitCommand(conn, 'commit')),
-                _gitPanelAction(Icons.difference_rounded, 'Diff',
+                _gitPanelAction(Icons.difference_rounded, l10n(context, 'git.action.diff'),
                     () => _execGitCommand(conn, 'diff')),
-                _gitPanelAction(Icons.account_tree_rounded, 'Branches',
+                _gitPanelAction(Icons.account_tree_rounded, l10n(context, 'git.action.branches'),
                     () => _execGitCommand(conn, 'branch')),
                 Container(height: 1, color: _t.borderSubtle),
                 Padding(
                   padding:
                       const EdgeInsets.fromLTRB(16, 10, 16, 14),
                   child: Text(
-                    'Token injected just-in-time.\nNothing is written on the remote.',
+                    l10n(context, 'git.token_note'),
                     style:
                         _t.caption(color: _t.textTertiary),
                   ),
@@ -2322,7 +2053,7 @@ class _HomeScreenState extends State<HomeScreen> {
           decoration: BoxDecoration(
             color: (_isDark ? const Color(0xFF1E1E1E) : Colors.white).withOpacity(0.97),
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: _aiProcessing ? Colors.blue.withOpacity(0.4) : Colors.blue.withOpacity(0.12)),
+            border: Border.all(color: _aiProcessing ? _t.info.withOpacity(0.4) : _t.info.withOpacity(0.12)),
           ),
           child: Row(children: [
             // Loading / icon
@@ -2353,7 +2084,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: Material(
-                color: _aiProcessing ? Colors.grey : const Color(0xFF42A5F5),
+                color: _aiProcessing ? _t.textTertiary : _t.info,
                 borderRadius: BorderRadius.circular(18),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(18),
@@ -2503,26 +2234,26 @@ class _HomeScreenState extends State<HomeScreen> {
               constraints: const BoxConstraints(maxHeight: 160),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: dark ? const Color(0xFF1C3A2A) : const Color(0xFFE8F5E9),
+                color: _t.accentSubtle,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.green.withOpacity(0.3)),
+                border: Border.all(color: _t.success.withOpacity(0.3)),
               ),              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                 Row(children: [
-                  Icon(Icons.check_circle_rounded, size: 15, color: Colors.green.shade400),
+                  Icon(Icons.check_circle_rounded, size: 15, color: _t.success),
                   const SizedBox(width: 6),
-                  Expanded(child: Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: dark ? Colors.green.shade200 : Colors.green.shade800))),
+                  Expanded(child: Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _t.textPrimary))),
                   // 複製按鈕
                   InkWell(
                     onTap: () { Clipboard.setData(ClipboardData(text: detail)); },
-                    child: Icon(Icons.copy_rounded, size: 14, color: Colors.green.shade400),
+                    child: Icon(Icons.copy_rounded, size: 14, color: _t.success),
                   ),
                   const SizedBox(width: 6),
                   InkWell(onTap: () => entry.remove(),
-                    child: Icon(Icons.close_rounded, size: 14, color: Colors.green.shade400)),
+                    child: Icon(Icons.close_rounded, size: 14, color: _t.success)),
                 ]),
                 const SizedBox(height: 6),
                 Flexible(child: SingleChildScrollView(
-                  child: SelectableText(detail, style: TextStyle(fontSize: 13, color: dark ? Colors.green.shade300 : Colors.green.shade900, fontFamily: 'Fira Code')),
+                  child: SelectableText(detail, style: TextStyle(fontSize: 13, color: _t.textSecondary, fontFamily: 'Fira Code')),
                 )),
               ]),
             ),
@@ -2577,7 +2308,7 @@ class _HomeScreenState extends State<HomeScreen> {
           return fluent.ContentDialog(
             constraints: const BoxConstraints(maxWidth: 380),
             title: Row(children: [
-              Icon(Icons.download_rounded, size: 16, color: Colors.blue),
+              Icon(Icons.download_rounded, size: 16, color: _t.info),
               const SizedBox(width: 8),
               const Text('Git Clone', style: TextStyle(fontSize: 14)),
             ]),
@@ -2604,7 +2335,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                         child: Row(children: [
-                          Icon(Icons.folder_rounded, size: 15, color: Colors.blue.shade300),
+                          Icon(Icons.folder_rounded, size: 15, color: _t.info),
                           const SizedBox(width: 10),
                           Expanded(child: Text(repo['name'] ?? '', style: TextStyle(fontSize: 12, color: _textColor), overflow: TextOverflow.ellipsis)),
                         ]),
@@ -2667,7 +2398,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _sendCommandToTerminal(String command) {
     try {
-      final state = _terminalKey.currentState;
+      final state = _activeTerminalKey?.currentState;
       if (state != null) {
         (state as dynamic).sendCommand(command);
       }
@@ -2680,33 +2411,10 @@ class _HomeScreenState extends State<HomeScreen> {
   // dialog) and is implemented by `_GitAccountDialog`.
 
   void _editSSHKey(BuildContext ctx, DbService db, Map<String, dynamic> key, VoidCallback refresh) {
-    String name = key['name'] ?? '';
-    String passphrase = key['passphrase'] ?? '';
-    fluent.showDialog(context: ctx, builder: (context) {
-      return fluent.ContentDialog(
-        title: const Text('編輯金鑰'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          fluent.TextBox(placeholder: '金鑰名稱', controller: TextEditingController(text: name), onChanged: (v) => name = v),
-          const SizedBox(height: 10),
-          fluent.TextBox(placeholder: '密碼短語（選填）', obscureText: true, controller: TextEditingController(text: passphrase), onChanged: (v) => passphrase = v),
-          const SizedBox(height: 10),
-          if (key['public_key'] != null)
-            Container(
-              width: double.infinity, padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(color: _cardColor, borderRadius: BorderRadius.circular(4)),
-              child: SelectableText(key['public_key'], style: TextStyle(fontSize: 10, color: _subtextColor)),
-            ),
-        ]),
-        actions: [
-          fluent.Button(child: const Text('取消'), onPressed: () => Navigator.pop(context)),
-          fluent.FilledButton(child: const Text('儲存'), onPressed: () async {
-            await db.updateSSHKey(key['id'], {'name': name, 'passphrase': passphrase});
-            Navigator.pop(context);
-            refresh();
-          }),
-        ],
-      );
-    });
+    showDialog(
+      context: ctx,
+      builder: (_) => _SSHKeyDialog(db: db, existing: key, onSaved: refresh),
+    );
   }
 
   Future<void> _ensureDefaultConnection(DbService db) async {
@@ -2738,9 +2446,8 @@ class _HomeScreenState extends State<HomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _airyHeader(
-              title: 'AI provider',
-              subtitle:
-                  "Route Tiprow's inline AI to a provider of your choice. Keys live in your OS keychain.",
+              title: l10n(context, 'ai.settings.title'),
+              subtitle: l10n(context, 'ai.settings.subtitle'),
             ),
             const SizedBox(height: 28),
             Expanded(
@@ -2748,10 +2455,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _eyebrowSection('PROVIDER'),
+                    _eyebrowSection(l10n(context, 'ai.section.provider')),
                     _twoColRow(
-                      'AI engine',
-                      'Route Tiprow\'s inline AI to a provider of your choice.',
+                      l10n(context, 'ai.engine.label'),
+                      l10n(context, 'ai.engine.description'),
                       ui.Segmented<AIProvider>(
                         options: providerOptions
                             .map((o) => o.$1)
@@ -2771,10 +2478,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
                     // Auth method + key (non-Ollama)
                     if (!isOllama) ...[
-                      _eyebrowSection('CREDENTIALS'),
+                      _eyebrowSection(l10n(context, 'ai.section.credentials')),
                       _twoColRow(
-                        'Authentication',
-                        'Choose how you want to authenticate with the provider.',
+                        l10n(context, 'ai.auth.label'),
+                        l10n(context, 'ai.auth.description'),
                         ui.Segmented<AuthMethod>(
                           options: AuthMethod.values,
                           labels: AuthMethod.values
@@ -2792,11 +2499,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       const SizedBox(height: 16),
                       _twoColRow(
                         apiKeyService.authMethod == AuthMethod.apiKey
-                            ? 'API key'
-                            : 'Setup token',
+                            ? l10n(context, 'ai.api_key.label')
+                            : l10n(context, 'ai.setup_token.label'),
                         apiKeyService.authMethod == AuthMethod.apiKey
-                            ? 'Saved to your OS keychain — never written to disk in plaintext.'
-                            : 'Run `claude setup-token` and paste the result here.',
+                            ? l10n(context, 'ai.api_key.description')
+                            : l10n(context, 'ai.setup_token.description'),
                         fluent.TextBox(
                           placeholder: apiKeyService.authMethod == AuthMethod.apiKey
                               ? _getApiKeyHint(apiKeyService.currentProvider)
@@ -2818,8 +2525,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       if (apiKeyService.authMethod == AuthMethod.setupToken) ...[
                         const SizedBox(height: 16),
                         _twoColRow(
-                          'Claude proxy URL',
-                          'Setup tokens require a local proxy (claude-max-api-proxy).',
+                          l10n(context, 'ai.proxy_url.label'),
+                          l10n(context, 'ai.proxy_url.description'),
                           fluent.TextBox(
                             placeholder: 'http://localhost:3456',
                             controller: TextEditingController(
@@ -2835,7 +2542,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         Row(children: [
                           Expanded(
                             child: ui.AppButton(
-                              label: 'Install proxy',
+                              label: l10n(context, 'ai.install_proxy.button'),
                               icon: Icons.download_rounded,
                               expand: true,
                               onPressed: () async {
@@ -2851,7 +2558,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   _showSaved();
                                 } catch (e) {
                                   _showAiResult(
-                                      'Install failed', '$e');
+                                      l10n(context, 'ai.install_proxy.error'), '$e');
                                 }
                               },
                             ),
@@ -2859,7 +2566,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: ui.AppButton.primary(
-                              label: 'Start proxy',
+                              label: l10n(context, 'ai.start_proxy.button'),
                               icon: Icons.play_arrow_rounded,
                               expand: true,
                               onPressed: () async {
@@ -2867,11 +2574,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                   Process.start(
                                       'claude-max-api', [],
                                       runInShell: true);
-                                  _showAiResult('Proxy starting',
+                                  _showAiResult(l10n(context, 'ai.start_proxy.toast'),
                                       'http://localhost:3456');
                                 } catch (e) {
                                   _showAiResult(
-                                      'Start failed', '$e');
+                                      l10n(context, 'ai.start_proxy.error'), '$e');
                                 }
                               },
                             ),
@@ -2883,12 +2590,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
                     // Ollama config
                     if (isOllama) ...[
-                      _eyebrowSection('CREDENTIALS'),
+                      _eyebrowSection(l10n(context, 'ai.section.credentials')),
                       ui.AppTextField(
-                        label: 'Ollama endpoint',
+                        label: l10n(context, 'ai.ollama.endpoint'),
                         hint: 'http://localhost:11434',
-                        helper:
-                            'Local mode needs no API key. For Ollama Cloud, add one below.',
+                        helper: l10n(context, 'ai.ollama.endpoint.helper'),
                         mono: true,
                         prefixIcon: Icons.dns_outlined,
                         controller: TextEditingController(
@@ -2900,8 +2606,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       const SizedBox(height: 16),
                       ui.AppTextField(
-                        label: 'Ollama Cloud API key (optional)',
-                        hint: 'Leave empty for local mode',
+                        label: l10n(context, 'ai.ollama.cloud_key'),
+                        hint: l10n(context, 'ai.ollama.cloud_key.hint'),
                         mono: true,
                         obscure: true,
                         prefixIcon: Icons.key_outlined,
@@ -2917,7 +2623,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
 
                     // Model section
-                    _eyebrowSection('MODEL'),
+                    _eyebrowSection(l10n(context, 'ai.section.model')),
                     FutureBuilder<List<String>>(
                       future: isOllama
                           ? apiKeyService.getOllamaModels()
@@ -2931,7 +2637,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             crossAxisAlignment:
                                 CrossAxisAlignment.start,
                             children: [
-                              Text('Model', style: _t.label()),
+                              Text(l10n(context, 'ai.model.label'), style: _t.label()),
                               const SizedBox(height: 8),
                               Container(
                                 height: 34,
@@ -2947,7 +2653,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                                 alignment:
                                     Alignment.centerLeft,
-                                child: Text('No models available',
+                                child: Text(l10n(context, 'ai.model.none'),
                                     style: _t.body(
                                         size: 13,
                                         color: _t.textTertiary)),
@@ -2960,7 +2666,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ? apiKeyService.modelName
                                 : models.first;
                         return _AppDropdown<String>(
-                          label: 'Model',
+                          label: l10n(context, 'ai.model.label'),
                           prefixIcon: Icons.auto_awesome_outlined,
                           mono: true,
                           value: current,
@@ -2978,8 +2684,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 16),
                     ui.StatusPill(
                       label: apiKeyService.hasApiKey
-                          ? 'AI READY'
-                          : 'NOT CONFIGURED',
+                          ? l10n(context, 'ai.status.ready')
+                          : l10n(context, 'ai.status.not_configured'),
                       kind: apiKeyService.hasApiKey
                           ? ui.StatusKind.success
                           : ui.StatusKind.warning,
@@ -2991,11 +2697,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 32),
 
                     // Card-less agent permissions register
-                    _eyebrowSection('AGENT PERMISSIONS'),
+                    _eyebrowSection(l10n(context, 'ai.section.permissions')),
                     _CardlessRow(
                       child: _twoColRow(
-                        'Run commands',
-                        'Allow the agent to execute shell commands in your terminal.',
+                        l10n(context, 'ai.perm.run_commands'),
+                        l10n(context, 'ai.perm.run_commands.desc'),
                         ui.AppSwitch(value: true,
                             onChanged: (_) => _showSaved()),
                       ),
@@ -3003,8 +2709,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     Container(height: 1, color: _t.borderSubtle),
                     _CardlessRow(
                       child: _twoColRow(
-                        'Read files',
-                        'Allow the agent to read file contents from the current session.',
+                        l10n(context, 'ai.perm.read_files'),
+                        l10n(context, 'ai.perm.read_files.desc'),
                         ui.AppSwitch(value: true,
                             onChanged: (_) => _showSaved()),
                       ),
@@ -3012,8 +2718,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     Container(height: 1, color: _t.borderSubtle),
                     _CardlessRow(
                       child: _twoColRow(
-                        'Modify files',
-                        'Allow the agent to write changes back to disk.',
+                        l10n(context, 'ai.perm.modify_files'),
+                        l10n(context, 'ai.perm.modify_files.desc'),
                         ui.AppSwitch(value: true,
                             onChanged: (_) => _showSaved()),
                       ),
@@ -3021,8 +2727,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     Container(height: 1, color: _t.borderSubtle),
                     _CardlessRow(
                       child: _twoColRow(
-                        'Require confirmation',
-                        'Prompt before destructive or high-risk actions (rm, force push, sudo).',
+                        l10n(context, 'ai.perm.require_confirm'),
+                        l10n(context, 'ai.perm.require_confirm.desc'),
                         ui.AppSwitch(value: true,
                             onChanged: (_) => _showSaved()),
                       ),
@@ -3068,23 +2774,33 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildThemeSettingsPage() {
     return StatefulBuilder(builder: (context, setLocalState) {
       const themePalette = <String, (Color, Color)>{
-        'Classic Light': (Color(0xFFFFFFFF), Color(0xFF000000)),
-        'Solarized Light': (Color(0xFFFDF6E3), Color(0xFF657B83)),
-        'Dracula': (Color(0xFF282A36), Color(0xFFF8F8F2)),
-        'Nord': (Color(0xFF2E3440), Color(0xFFD8DEE9)),
-        'One Dark': (Color(0xFF282C34), Color(0xFFABB2BF)),
-        'Tokyo Night': (Color(0xFF1A1B26), Color(0xFFA9B1D6)),
-        'GitHub Dark': (Color(0xFF0D1117), Color(0xFFC9D1D9)),
-        'Monokai Pro': (Color(0xFF272822), Color(0xFFF8F8F2)),
+        // ── Light ──
+        'Classic Light':    (Color(0xFFF6F1E3), Color(0xFF2A2A2A)),
+        'Solarized Light':  (Color(0xFFFDF6E3), Color(0xFF657B83)),
+        'Gruvbox Light':    (Color(0xFFFBF1C7), Color(0xFF3C3836)),
+        'Catppuccin Latte': (Color(0xFFEFF1F5), Color(0xFF4C4F69)),
+        // ── Dark ──
+        'Dracula':          (Color(0xFF282A36), Color(0xFFF8F8F2)),
+        'Nord':             (Color(0xFF2E3440), Color(0xFFD8DEE9)),
+        'One Dark':         (Color(0xFF282C34), Color(0xFFABB2BF)),
+        'Tokyo Night':      (Color(0xFF1A1B26), Color(0xFFA9B1D6)),
+        'GitHub Dark':      (Color(0xFF0D1117), Color(0xFFC9D1D9)),
+        'Monokai Pro':      (Color(0xFF272822), Color(0xFFF8F8F2)),
         'Catppuccin Mocha': (Color(0xFF1E1E2E), Color(0xFFCDD6F4)),
-        'Solarized Dark': (Color(0xFF002B36), Color(0xFF839496)),
-        'Gruvbox Dark': (Color(0xFF282828), Color(0xFFEBDBB2)),
-        'Ayu Dark': (Color(0xFF0A0E14), Color(0xFFB3B1AD)),
-        'Material Dark': (Color(0xFF263238), Color(0xFFEEFFFF)),
-        'Night Owl': (Color(0xFF011627), Color(0xFFD6DEEB)),
-        'Everforest': (Color(0xFF2D353B), Color(0xFFD3C6AA)),
-        'Palenight': (Color(0xFF292D3E), Color(0xFFA6ACCD)),
-        'VGA': (Color(0xFF000000), Color(0xFFAAAAAA)),
+        'Solarized Dark':   (Color(0xFF002B36), Color(0xFF839496)),
+        'Gruvbox Dark':     (Color(0xFF282828), Color(0xFFEBDBB2)),
+        'Ayu Dark':         (Color(0xFF0A0E14), Color(0xFFB3B1AD)),
+        'Material Dark':    (Color(0xFF263238), Color(0xFFEEFFFF)),
+        'Night Owl':        (Color(0xFF011627), Color(0xFFD6DEEB)),
+        'Everforest':       (Color(0xFF2D353B), Color(0xFFD3C6AA)),
+        'Palenight':        (Color(0xFF292D3E), Color(0xFFA6ACCD)),
+        'Rosé Pine':        (Color(0xFF191724), Color(0xFFE0DEF4)),
+        'Kanagawa':         (Color(0xFF1F1F28), Color(0xFFDCD7BA)),
+        'Iceberg':          (Color(0xFF161821), Color(0xFFD2D4DE)),
+        'Poimandres':       (Color(0xFF1B1E28), Color(0xFFA6ACCD)),
+        'Horizon':          (Color(0xFF1C1E26), Color(0xFFE9E9F4)),
+        'Cyberpunk':        (Color(0xFF0A0A0A), Color(0xFF00FF9F)),
+        'VGA':              (Color(0xFF000000), Color(0xFFAAAAAA)),
       };
       const fontFamilies = [
         'Fira Code', 'JetBrains Mono', 'Consolas', 'Courier New',
@@ -3104,9 +2820,8 @@ class _HomeScreenState extends State<HomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _airyHeader(
-              title: 'Appearance',
-              subtitle:
-                  'Typography, palette, and shell defaults applied to every new session.',
+              title: l10n(context, 'settings.theme.title'),
+              subtitle: l10n(context, 'settings.theme.subtitle'),
             ),
             const SizedBox(height: 28),
             Expanded(
@@ -3115,10 +2830,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     // ── Typography ──────────────────────────
-                    _eyebrowSection('TYPOGRAPHY'),
+                    _eyebrowSection(l10n(context, 'settings.section.typography')),
                     Row(children: [
                       Expanded(
-                          child: Text('Font size',
+                          child: Text(l10n(context, 'settings.font_size'),
                               style: _t.label(size: 13))),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -3167,7 +2882,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     _AppDropdown<String>(
-                      label: 'Font family',
+                      label: l10n(context, 'settings.font_family'),
                       prefixIcon: Icons.text_fields_rounded,
                       value: fontFamilies
                               .contains(_fontFamily)
@@ -3185,7 +2900,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                     // ── Terminal theme ──────────────────────
                     _eyebrowSection(
-                        'TERMINAL THEME · ${themePalette.length}'),
+                        '${l10n(context, 'settings.section.terminal_theme')} · ${themePalette.length}'),
                     LayoutBuilder(builder: (context, c) {
                       const minCardW = 150.0;
                       const spacing = 12.0;
@@ -3213,9 +2928,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 32),
 
                     // ── Shell ───────────────────────────────
-                    _eyebrowSection('SHELL'),
+                    _eyebrowSection(l10n(context, 'settings.section.shell')),
                     _AppDropdown<String>(
-                      label: 'Default shell',
+                      label: l10n(context, 'settings.default_shell'),
                       prefixIcon: Icons.terminal_rounded,
                       mono: true,
                       value: shellOptions.contains(_shellPath)
@@ -3251,295 +2966,410 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (context, snap) {
           final pinEnabled = snap.data?[0] ?? false;
           final bioEnabled = snap.data?[1] ?? false;
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(32, 28, 32, 28),
+          final isDark = _isDark;
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _airyHeader(
-                  title: 'App settings',
-                  subtitle:
-                      'Language, security, and update preferences for Tiprow Personal.',
+                Text(l10n(context, 'app.settings.title'),
+                    style: _t.heading(size: 22, weight: FontWeight.w700)
+                        .copyWith(letterSpacing: -0.02 * 22)),
+                const SizedBox(height: 2),
+                Text(
+                  l10n(context, 'app.settings.subtitle'),
+                  style: _t.body(size: 13, color: _t.textSecondary),
                 ),
-                const SizedBox(height: 28),
-                Expanded(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment:
-                          CrossAxisAlignment.stretch,
-                      children: [
-                        // ── Security ────────────────────────
-                        _eyebrowSection('SECURITY'),
-                        _CardlessRow(
-                          child: _twoColRow(
-                            'PIN lock',
-                            'Require a 6-digit PIN every time Tiprow launches.',
-                            ui.AppSwitch(
-                              value: pinEnabled,
-                              onChanged: (v) async {
-                                if (v) {
-                                  _showSetPinDialog(
-                                      context,
-                                      securityService, () {
-                                    setLocal(() {});
-                                    _showSaved();
-                                  });
-                                } else {
-                                  String verifyPin = '';
-                                  fluent.showDialog(
-                                    context: context,
-                                    builder: (c) =>
-                                        fluent.ContentDialog(
-                                      title: const Text(
-                                          'Verify PIN'),
-                                      content: Column(
-                                          mainAxisSize:
-                                              MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                                'Enter your current PIN to disable lock',
-                                                style: _t.body(
-                                                    size: 13,
-                                                    color: _t
-                                                        .textSecondary)),
-                                            const SizedBox(
-                                                height: 12),
-                                            fluent.TextBox(
-                                                placeholder:
-                                                    '••••••',
-                                                obscureText: true,
-                                                maxLength: 6,
-                                                onChanged: (v) =>
-                                                    verifyPin = v),
-                                          ]),
-                                      actions: [
-                                        fluent.Button(
-                                            child: const Text(
-                                                'Cancel'),
-                                            onPressed: () =>
-                                                Navigator.pop(c)),
-                                        fluent.FilledButton(
-                                            child: const Text(
-                                                'Disable'),
-                                            onPressed: () async {
-                                              final ok =
-                                                  await securityService
-                                                      .verifyPin(
-                                                          verifyPin);
-                                              if (ok) {
-                                                await securityService
-                                                    .disableSecurity();
-                                                Navigator.pop(c);
-                                                setLocal(() {});
-                                                _showSaved();
-                                              }
-                                            }),
-                                      ],
-                                    ),
-                                  );
-                                }
+
+                // ── Appearance ────────────────────────────────
+                _settingsGroupLabel('Appearance'),
+                _settingsGroup([
+                  _settingsRowTile(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF8a8f99), Color(0xFF5c6270)],
+                    ),
+                    icon: Icons.palette_outlined,
+                    title: l10n(context, 'settings.theme.label'),
+                    description: l10n(context, 'settings.theme.description'),
+                    control: _SettingsSeg(
+                      labels: const ['Light', 'Dark'],
+                      selected: isDark ? 1 : 0,
+                      onSelect: (_) => context
+                          .findAncestorStateOfType<TiprowAppState>()
+                          ?.toggleTheme(),
+                    ),
+                  ),
+                ]),
+
+                // ── Security ──────────────────────────────────
+                _settingsGroupLabel(l10n(context, 'settings.section.security')),
+                _settingsGroup([
+                  _settingsRowTile(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF5e8dff), Color(0xFF3766d6)],
+                    ),
+                    icon: Icons.lock_outline_rounded,
+                    title: l10n(context, 'settings.pin.label'),
+                    description: l10n(context, 'settings.pin.description'),
+                    control: ui.AppSwitch(
+                      value: pinEnabled,
+                      onChanged: (v) async {
+                        if (v) {
+                          _showSetPinDialog(context, securityService, () {
+                            setLocal(() {});
+                            _showSaved();
+                          });
+                        } else {
+                          String verifyPin = '';
+                          fluent.showDialog(
+                            context: context,
+                            builder: (c) => fluent.ContentDialog(
+                              title: const Text('Verify PIN'),
+                              content: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('Enter your current PIN to disable lock',
+                                      style: _t.body(size: 13, color: _t.textSecondary)),
+                                  const SizedBox(height: 12),
+                                  fluent.TextBox(
+                                      placeholder: '••••••',
+                                      obscureText: true,
+                                      maxLength: 6,
+                                      onChanged: (v) => verifyPin = v),
+                                ],
+                              ),
+                              actions: [
+                                fluent.Button(
+                                    child: const Text('Cancel'),
+                                    onPressed: () => Navigator.pop(c)),
+                                fluent.FilledButton(
+                                    child: const Text('Disable'),
+                                    onPressed: () async {
+                                      final ok = await securityService.verifyPin(verifyPin);
+                                      if (ok) {
+                                        await securityService.disableSecurity();
+                                        Navigator.pop(c);
+                                        setLocal(() {});
+                                        _showSaved();
+                                      }
+                                    }),
+                              ],
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    isLast: false,
+                  ),
+                  _settingsRowTile(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFffb140), Color(0xFFf97316)],
+                    ),
+                    icon: Icons.fingerprint_rounded,
+                    title: l10n(context, 'settings.winhello.label'),
+                    description: l10n(context, 'settings.winhello.description'),
+                    control: ui.AppSwitch(
+                      value: bioEnabled,
+                      onChanged: (v) async {
+                        final localAuth = LocalAuthentication();
+                        final supported = await localAuth.isDeviceSupported();
+                        if (!supported) {
+                          if (mounted) {
+                            _showAiResult('Cannot use Windows Hello',
+                                l10n(context, 'settings.winhello.not_configured'));
+                          }
+                          return;
+                        }
+                        try {
+                          final reason = v
+                              ? 'Verify to enable Windows Hello'
+                              : 'Verify to disable Windows Hello';
+                          final ok = await localAuth.authenticate(
+                            localizedReason: reason,
+                            options: const AuthenticationOptions(
+                                biometricOnly: false, stickyAuth: true),
+                          );
+                          if (!ok) return;
+                        } catch (e) {
+                          if (mounted) _showAiResult('Verification failed', '$e');
+                          return;
+                        }
+                        await securityService.setBiometricEnabled(v);
+                        setLocal(() {});
+                        _showSaved();
+                      },
+                    ),
+                    isLast: true,
+                  ),
+                ]),
+
+                // ── Language ──────────────────────────────────
+                _settingsGroupLabel(l10n(context, 'settings.language.label')),
+                _settingsGroup([
+                  _settingsRowTile(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF5ac8fa), Color(0xFF0a84ff)],
+                    ),
+                    icon: Icons.language_rounded,
+                    title: l10n(context, 'settings.language.label'),
+                    description: l10n(context, 'settings.language.description'),
+                    control: SizedBox(
+                      width: 160,
+                      child: _AppDropdown<String>(
+                        value: LocaleController.instance.code,
+                        items: const [
+                          ('zh-TW', '繁體中文'),
+                          ('en', 'English'),
+                          ('ja', '日本語'),
+                        ],
+                        onChanged: (v) async {
+                          await LocaleController.instance.set(v);
+                          if (mounted) setState(() => _language = v);
+                          _showSaved();
+                        },
+                      ),
+                    ),
+                    isLast: true,
+                  ),
+                ]),
+
+                // ── SFTP ──────────────────────────────────────
+                _settingsGroupLabel('SFTP'),
+                _settingsGroup([
+                  _settingsRowTile(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFa084e8), Color(0xFF7a5cf0)],
+                    ),
+                    icon: Icons.folder_outlined,
+                    title: l10n(context, 'settings.sftp.path.label'),
+                    description: l10n(context, 'settings.sftp.path.description'),
+                    control: SizedBox(
+                      width: 280,
+                      child: Row(children: [
+                        Expanded(
+                          child: Container(
+                            height: 32,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            decoration: BoxDecoration(
+                              color: _t.surfaceSunken,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: _t.border),
+                            ),
+                            child: TextField(
+                              controller: TextEditingController(text: _sftpLocalPath),
+                              style: _t.mono(size: 11, color: _t.textPrimary),
+                              cursorColor: _t.accent,
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.symmetric(vertical: 8),
+                              ),
+                              onChanged: (v) {
+                                _sftpLocalPath = v;
+                                _debouncedSave(() => _saveSetting('sftp_local_path', v));
                               },
                             ),
                           ),
                         ),
-                        Container(height: 1, color: _t.borderSubtle),
-                        _CardlessRow(
-                          child: _twoColRow(
-                            'Windows Hello',
-                            'Unlock with fingerprint, face, or PIN via Windows Hello.',
-                            ui.AppSwitch(
-                              value: bioEnabled,
-                              onChanged: (v) async {
-                                if (v) {
-                                  final localAuth =
-                                      LocalAuthentication();
-                                  final canCheck =
-                                      await localAuth
-                                          .canCheckBiometrics;
-                                  final supported =
-                                      await localAuth
-                                          .isDeviceSupported();
-                                  if (!canCheck || !supported) {
-                                    if (mounted) {
-                                      _showAiResult('Cannot enable',
-                                          'Please configure Windows Hello in system settings first.');
-                                    }
-                                    return;
-                                  }
-                                  try {
-                                    final ok = await localAuth
-                                        .authenticate(
-                                      localizedReason:
-                                          'Verify to enable biometrics',
-                                      options:
-                                          const AuthenticationOptions(
-                                        biometricOnly: false,
-                                        stickyAuth: true,
-                                      ),
-                                    );
-                                    if (!ok) return;
-                                  } catch (e) {
-                                    if (mounted) {
-                                      _showAiResult(
-                                          'Verification failed', '$e');
-                                    }
-                                    return;
-                                  }
-                                }
-                                await securityService
-                                    .setBiometricEnabled(v);
-                                setLocal(() {});
-                                _showSaved();
-                              },
-                            ),
+                        const SizedBox(width: 6),
+                        _rowIconBtn(
+                          icon: Icons.folder_open_rounded,
+                          tooltip: l10n(context, 'settings.sftp.browse'),
+                          onTap: () async {
+                            final result = await FilePicker.platform
+                                .getDirectoryPath(dialogTitle: l10n(context, 'settings.sftp.pick_folder'));
+                            if (result != null) {
+                              setState(() => _sftpLocalPath = result);
+                              _saveSetting('sftp_local_path', result);
+                            }
+                          },
+                        ),
+                      ]),
+                    ),
+                    isLast: true,
+                  ),
+                ]),
+
+                // ── Database ──────────────────────────────────
+                _settingsGroupLabel('Database'),
+                _settingsGroup([
+                  _settingsRowTile(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF30b0c7), Color(0xFF1a7fa8)],
+                    ),
+                    icon: Icons.storage_rounded,
+                    title: l10n(context, 'settings.db.label'),
+                    description: l10n(context, 'settings.db.description'),
+                    control: SizedBox(
+                      width: 280,
+                      child: Row(children: [
+                        Expanded(
+                          child: Text(
+                            _sqlitePath.isEmpty ? l10n(context, 'settings.db.loading') : _sqlitePath,
+                            style: _t.mono(size: 10, color: _t.textSecondary),
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-
-                        const SizedBox(height: 32),
-
-                        // ── Language ────────────────────────
-                        _eyebrowSection(l10n(context, 'settings.language.section')),
-                        _AppDropdown<String>(
-                          label: l10n(context, 'settings.language.label'),
-                          prefixIcon: Icons.language_rounded,
-                          // The stored code is normalised to 'en' / 'zh-TW' / 'ja'
-                          // by LocaleController; legacy 'zh_TW' is handled on
-                          // load(). We surface the normalised code here so the
-                          // dropdown value always matches one of the items.
-                          value: LocaleController.instance.code,
-                          items: const [
-                            ('en', 'English'),
-                            ('zh-TW', '繁體中文'),
-                            ('ja', '日本語'),
-                          ],
-                          onChanged: (v) async {
-                            // LocaleController writes-through to DbService
-                            // and notifies StringsScope, which rebuilds the
-                            // whole tree in the new language live.
-                            await LocaleController.instance.set(v);
-                            if (mounted) setState(() => _language = v);
+                        const SizedBox(width: 6),
+                        _rowIconBtn(
+                          icon: Icons.copy_rounded,
+                          tooltip: l10n(context, 'settings.db.copy_path'),
+                          onTap: () {
+                            Clipboard.setData(ClipboardData(text: _sqlitePath));
                             _showSaved();
                           },
                         ),
-
-                        const SizedBox(height: 32),
-
-                        // ── SFTP ────────────────────────────
-                        _eyebrowSection(l10n(context, 'settings.sftp.section')),
-                        ui.AppTextField(
-                          label: l10n(context, 'settings.sftp.local_path'),
-                          hint: r'C:\Users\you\Downloads',
-                          helper: l10n(
-                              context, 'settings.sftp.local_path.helper'),
-                          mono: true,
-                          prefixIcon: Icons.folder_outlined,
-                          controller: TextEditingController(
-                              text: _sftpLocalPath),
-                          onChanged: (v) {
-                            _sftpLocalPath = v;
-                            _debouncedSave(() => _saveSetting(
-                                'sftp_local_path', v));
+                        _rowIconBtn(
+                          icon: Icons.folder_open_rounded,
+                          tooltip: l10n(context, 'settings.db.open_folder'),
+                          onTap: () {
+                            Process.run('explorer', [
+                              '/select,',
+                              _sqlitePath.replaceAll('/', '\\'),
+                            ]);
                           },
-                          suffix: Padding(
-                            padding: const EdgeInsets.only(
-                                right: 4),
-                            child: _rowIconBtn(
-                              icon: Icons.folder_open_rounded,
-                              tooltip: l10n(context, 'common.browse'),
-                              onTap: () async {
-                                final result = await FilePicker
-                                    .platform
-                                    .getDirectoryPath(
-                                        dialogTitle:
-                                            'Pick SFTP download folder');
-                                if (result != null) {
-                                  setState(() =>
-                                      _sftpLocalPath = result);
-                                  _saveSetting(
-                                      'sftp_local_path',
-                                      result);
-                                }
-                              },
-                            ),
-                          ),
                         ),
-
-                        const SizedBox(height: 32),
-
-                        // ── Updates ─────────────────────────
-                        _eyebrowSection('UPDATES'),
-                        _CardlessRow(
-                          child: _twoColRow(
-                            'Check for updates',
-                            'Pulls release metadata from the Tiprow update server.',
-                            _checkingUpdate
-                                ? SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child:
-                                        CircularProgressIndicator(
-                                            strokeWidth: 1.4,
-                                            color: _t.accent),
-                                  )
-                                : ui.AppButton(
-                                    label: l10n(context, 'settings.update.check_now'),
-                                    size: ui.AppButtonSize.sm,
-                                    onPressed: _checkUpdates,
-                                  ),
-                          ),
-                        ),
-
-                        const SizedBox(height: 32),
-
-                        // ── About ───────────────────────────
-                        _eyebrowSection('ABOUT'),
-                        _CardlessRow(
-                          child: Row(children: [
-                            Expanded(
-                              child: Text(
-                                'tiprow · v1.0.0 · personal',
-                                style: _t.mono(
-                                    size: 13,
-                                    color: _t.textSecondary),
-                              ),
-                            ),
-                            const ui.StatusPill(
-                                label: 'PERSONAL',
-                                kind: ui.StatusKind.accent),
-                          ]),
-                        ),
-                        Container(height: 1, color: _t.borderSubtle),
-                        _CardlessRow(
-                          child: _twoColRow(
-                            'Signed in as',
-                            widget.user.email,
-                            const SizedBox.shrink(),
-                          ),
-                        ),
-                        Container(height: 1, color: _t.borderSubtle),
-                        _CardlessRow(
-                          child: FutureBuilder<String>(
-                            future: _getDbPath(),
-                            builder: (context, snap) => _twoColRow(
-                              'Database',
-                              snap.data ?? 'loading…',
-                              const ui.StatusPill.compact(
-                                  label: 'ENCRYPTED',
-                                  kind: ui.StatusKind.success),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                      ],
+                      ]),
                     ),
+                    isLast: true,
                   ),
-                ),
+                ]),
+
+                // ── Updates ───────────────────────────────────
+                _settingsGroupLabel(l10n(context, 'settings.section.updates')),
+                _settingsGroup([
+                  _settingsRowTile(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF30d158), Color(0xFF0a9a3b)],
+                    ),
+                    icon: Icons.download_rounded,
+                    title: l10n(context, 'settings.updates.label'),
+                    description: l10n(context, 'settings.updates.description'),
+                    control: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text('v1.0.0 — up to date',
+                          style: _t.body(size: 11, color: _t.textTertiary)),
+                      const SizedBox(width: 10),
+                      if (_checkingUpdate)
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 1.4, color: _t.accent),
+                        )
+                      else
+                        ui.AppButton(
+                          label: l10n(context, 'settings.updates.check_now'),
+                          size: ui.AppButtonSize.sm,
+                          onPressed: _checkUpdates,
+                        ),
+                    ]),
+                    isLast: true,
+                  ),
+                ]),
+
+                const SizedBox(height: 8),
               ],
             ),
           );
         },
       );
     });
+  }
+
+  // ─── Settings page helper widgets ───────────────────────────────────────
+
+  Widget _settingsGroupLabel(String label) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 22, 0, 8),
+      child: Text(
+        label.toUpperCase(),
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.05 * 10.5,
+          color: _t.textTertiary,
+        ),
+      ),
+    );
+  }
+
+  Widget _settingsGroup(List<Widget> rows) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _t.surfaceElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _t.border),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: rows,
+      ),
+    );
+  }
+
+  Widget _settingsRowTile({
+    required Gradient gradient,
+    required IconData icon,
+    required String title,
+    required String description,
+    required Widget control,
+    bool isLast = true,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              // Icon tile
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  gradient: gradient,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Icon(icon, size: 15, color: Colors.white),
+              ),
+              const SizedBox(width: 14),
+              // Text
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(title,
+                        style: _t.body(size: 13, weight: FontWeight.w500)),
+                    const SizedBox(height: 1),
+                    Text(description,
+                        style: _t.body(size: 12, color: _t.textSecondary)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              // Control
+              control,
+            ],
+          ),
+        ),
+        if (!isLast) Container(height: 1, color: _t.borderSubtle),
+      ],
+    );
   }
 
   Future<void> _checkUpdates() async {
@@ -3564,6 +3394,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   : 'Update available',
               subtitle:
                   'v${info.latestVersion} · ${info.fileSize} · ${info.releaseDate}',
+              actions: [
+                if (!info.forceUpdate)
+                  ui.AppButton.ghost(
+                      label: l10n(context, 'settings.update.later'),
+                      onPressed: () =>
+                          Navigator.pop(ctx, false)),
+                ui.AppButton.primary(
+                    label: l10n(context, 'settings.update.install_now'),
+                    onPressed: () => Navigator.pop(ctx, true)),
+              ],
               child: Container(
                 padding:
                     const EdgeInsets.all(ui.AppTheme.space3),
@@ -3579,16 +3419,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       t.mono(size: 11, color: t.textSecondary),
                 ),
               ),
-              actions: [
-                if (!info.forceUpdate)
-                  ui.AppButton.ghost(
-                      label: l10n(context, 'settings.update.later'),
-                      onPressed: () =>
-                          Navigator.pop(ctx, false)),
-                ui.AppButton.primary(
-                    label: l10n(context, 'settings.update.install_now'),
-                    onPressed: () => Navigator.pop(ctx, true)),
-              ],
             );
           },
         );
@@ -3599,13 +3429,13 @@ class _HomeScreenState extends State<HomeScreen> {
       } else {
         if (mounted) {
           ui.showAppToast(context,
-              "You're on the latest version",
+              l10n(context, 'settings.updates.latest'),
               kind: ui.StatusKind.success);
         }
       }
     } catch (e) {
       if (mounted) {
-        ui.showAppToast(context, 'Update check failed: $e',
+        ui.showAppToast(context, '${l10n(context, 'settings.updates.check_failed')}: $e',
             kind: ui.StatusKind.danger);
       }
     } finally {
@@ -3622,13 +3452,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
     fluent.showDialog(context: ctx, builder: (context) {
       return StatefulBuilder(builder: (context, setD) {
+        final th = ui.AppTheme.of(context);
         return fluent.ContentDialog(
           constraints: const BoxConstraints(maxWidth: 380),
           title: Row(children: [
             Container(
               width: 32, height: 32,
-              decoration: BoxDecoration(color: Colors.blue.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
-              child: Icon(step == 1 ? Icons.pin_rounded : Icons.password_rounded, size: 16, color: Colors.blue),
+              decoration: BoxDecoration(color: th.info.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
+              child: Icon(step == 1 ? Icons.pin_rounded : Icons.password_rounded, size: 16, color: th.info),
             ),
             const SizedBox(width: 10),
             Text(step == 1 ? '步驟 1/2：設定 PIN 碼' : '步驟 2/2：設定備用密碼', style: const TextStyle(fontSize: 14)),
@@ -3660,7 +3491,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: List.generate(5, (i) => Expanded(child: Container(
                       height: 4, margin: const EdgeInsets.symmetric(horizontal: 1),
-                      decoration: BoxDecoration(color: i < s ? clr : (_isDark ? Colors.white.withOpacity(0.08) : Colors.grey.shade200), borderRadius: BorderRadius.circular(2)),
+                      decoration: BoxDecoration(color: i < s ? clr : th.borderSubtle, borderRadius: BorderRadius.circular(2)),
                     )))),
                     const SizedBox(height: 4),
                     Row(children: [
@@ -3686,7 +3517,7 @@ class _HomeScreenState extends State<HomeScreen> {
             // 進度
             Row(children: List.generate(2, (i) => Expanded(child: Container(
               height: 3, margin: const EdgeInsets.symmetric(horizontal: 2),
-              decoration: BoxDecoration(color: i < step ? Colors.blue : (_isDark ? Colors.white.withOpacity(0.1) : Colors.grey.shade200), borderRadius: BorderRadius.circular(2)),
+              decoration: BoxDecoration(color: i < step ? th.info : th.borderSubtle, borderRadius: BorderRadius.circular(2)),
             )))),
           ]),
           actions: [
@@ -3712,15 +3543,53 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _openSftpPanel(Map<String, dynamic> conn) async {
     final host = conn['host'] ?? '';
-    final port = conn['port'] ?? 22;
+    final port = conn['port'] is int ? conn['port'] as int : int.tryParse(conn['port']?.toString() ?? '') ?? 22;
     final username = conn['username'] ?? '';
     final password = conn['password'] ?? '';
+
+    Map<String, dynamic> extra = {};
+    try { extra = jsonDecode(conn['extra_config'] ?? '{}'); } catch (_) {}
+    final authMode = extra['auth_mode'] ?? 'password';
+    // Normalise to int — JSON may decode as int or String
+    final sshKeyId = extra['ssh_key_id'] is int
+        ? extra['ssh_key_id'] as int
+        : int.tryParse(extra['ssh_key_id']?.toString() ?? '');
 
     setState(() { _sftpPanelOpen = true; _sftpLoading = true; _sftpError = null; _sftpConn = conn; _sftpFiles = []; _sftpSelected = null; });
 
     try {
-      final socket = await SSHSocket.connect(host, port is int ? port : int.parse(port.toString()));
-      _sftpClient = SSHClient(socket, username: username, onPasswordRequest: () => password, onVerifyHostKey: (_, __) => true);
+      // Mirror terminal _connectSSH: always try all available keys so servers
+      // with PasswordAuthentication disabled can still authenticate via key.
+      // When authMode==sshkey, prefer the pinned key; fall back to all keys.
+      final allDbKeys = await DbService().getSSHKeys();
+      final List<SSHKeyPair> identities = [];
+
+      List<Map<String, dynamic>> keysToTry;
+      if (authMode == 'sshkey' && sshKeyId != null) {
+        final pinned = allDbKeys.where((k) => k['id'] == sshKeyId).toList();
+        keysToTry = pinned.isNotEmpty ? pinned : allDbKeys;
+      } else {
+        keysToTry = allDbKeys;
+      }
+
+      for (final keyRow in keysToTry) {
+        final pem = keyRow['private_key'] as String? ?? '';
+        final pass = (keyRow['passphrase'] as String?)?.isNotEmpty == true
+            ? keyRow['passphrase'] as String
+            : null;
+        if (pem.isNotEmpty) {
+          try { identities.addAll(SSHKeyPair.fromPem(pem, pass)); } catch (_) {}
+        }
+      }
+
+      final socket = await SSHSocket.connect(host, port, timeout: const Duration(seconds: 15));
+      _sftpClient = SSHClient(
+        socket,
+        username: username,
+        onPasswordRequest: () => password.isNotEmpty ? password : null,
+        onVerifyHostKey: (_, _) => true,
+        identities: identities.isNotEmpty ? identities : null,
+      );
       await _sftpClient!.authenticated;
       _sftpSftp = await _sftpClient!.sftp();
       _sftpCurrentPath = '/home/$username';
@@ -3756,130 +3625,112 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _sftpDownloadFile(String remotePath) async {
+    if (_sftpSftp == null) return;
+    try {
+      final name = remotePath.split('/').last;
+      final remote = await _sftpSftp!.open(remotePath, mode: SftpFileOpenMode.read);
+      final data = await remote.readBytes();
+      await remote.close();
+      await File('$_sftpLocalPath/$name').writeAsBytes(data);
+      if (mounted) _showSaved();
+    } catch (e) {
+      if (mounted) setState(() => _sftpError = '下載失敗: $e');
+    }
+  }
+
+  Future<void> _sftpDownloadDir(String remotePath, String dirName) async {
+    if (_sftpSftp == null) return;
+    try {
+      final localDir = Directory('$_sftpLocalPath/$dirName');
+      await localDir.create(recursive: true);
+      await _sftpDownloadDirRecursive(remotePath, localDir.path);
+      if (mounted) _showSaved();
+    } catch (e) {
+      if (mounted) setState(() => _sftpError = '下載失敗: $e');
+    }
+  }
+
+  Future<void> _sftpDownloadDirRecursive(String remotePath, String localPath) async {
+    final items = await _sftpSftp!.listdir(remotePath);
+    for (final item in items) {
+      if (item.filename == '.' || item.filename == '..') continue;
+      final childRemote = remotePath == '/' ? '/${item.filename}' : '$remotePath/${item.filename}';
+      final childLocal = '$localPath/${item.filename}';
+      if (item.attr.isDirectory == true) {
+        await Directory(childLocal).create(recursive: true);
+        await _sftpDownloadDirRecursive(childRemote, childLocal);
+      } else {
+        final remote = await _sftpSftp!.open(childRemote, mode: SftpFileOpenMode.read);
+        final data = await remote.readBytes();
+        await remote.close();
+        await File(childLocal).writeAsBytes(data);
+      }
+    }
+  }
+
   Widget _buildSftpPanel() {
-    return Material(
-      color: Colors.transparent,
-      child: SizedBox(
-        width: 320,
-        child: Container(
-        decoration: BoxDecoration(
-          color: _isDark ? const Color(0xFF2A2A2A) : const Color(0xFFF5F5F5),
-          border: Border(left: BorderSide(color: _borderColor)),
-        ),
-        child: Column(children: [
-          // Header
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            color: _isDark ? const Color(0xFF333333) : const Color(0xFFEEEEEE),
-            child: Row(children: [
-              const Icon(Icons.folder_rounded, size: 15, color: Colors.cyan),
-              const SizedBox(width: 6),
-              Expanded(child: Text(_sftpConn?['name'] ?? 'SFTP', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _textColor), overflow: TextOverflow.ellipsis)),
-              // 上傳
-              _iconBtn(Icons.upload_rounded, () async {
-                final result = await FilePicker.platform.pickFiles();
-                if (result == null || result.files.isEmpty) return;
-                final file = File(result.files.single.path!);
-                final data = await file.readAsBytes();
-                try {
-                  final remote = await _sftpSftp!.open('$_sftpCurrentPath/${result.files.single.name}', mode: SftpFileOpenMode.create | SftpFileOpenMode.write);
-                  await remote.writeBytes(data);
-                  await remote.close();
-                  _showSaved();
-                  _sftpLoadDir(_sftpCurrentPath);
-                } catch (e) { setState(() => _sftpError = '上傳失敗: $e'); }
-              }),
-              _iconBtn(Icons.close_rounded, _closeSftpPanel),
-            ]),
-          ),
-          // 路徑列
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: _borderColor))),
-            child: Row(children: [
-              _iconBtn(Icons.arrow_upward_rounded, _sftpCurrentPath == '/' ? () {} : () {
-                final parent = _sftpCurrentPath.substring(0, _sftpCurrentPath.lastIndexOf('/'));
-                _sftpLoadDir(parent.isEmpty ? '/' : parent);
-              }),
-              _iconBtn(Icons.refresh_rounded, () => _sftpLoadDir(_sftpCurrentPath)),
-              const SizedBox(width: 4),
-              Expanded(child: TextField(
-                controller: _sftpPathCtrl,
-                style: TextStyle(fontSize: 10, fontFamily: 'Fira Code', color: _textColor),
-                decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.zero, border: InputBorder.none),
-                onSubmitted: (p) { if (p.isNotEmpty) _sftpLoadDir(p); },
-              )),
-            ]),
-          ),
-          // 檔案列表
-          Expanded(child: _sftpLoading
-            ? const Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
-            : _sftpError != null
-              ? Center(child: Padding(padding: const EdgeInsets.all(12), child: Text(_sftpError!, style: TextStyle(fontSize: 11, color: Colors.red), textAlign: TextAlign.center)))
-              : _sftpFiles.isEmpty
-                ? Center(child: Text('空目錄', style: TextStyle(fontSize: 11, color: _subtextColor)))
-                : ListView.builder(itemCount: _sftpFiles.length, itemBuilder: (_, i) {
-                    final f = _sftpFiles[i];
-                    final isDir = f['isDir'] as bool;
-                    final isSel = _sftpSelected == f['path'];
-                    return InkWell(
-                      onTap: () { if (isDir) _sftpLoadDir(f['path']); else setState(() => _sftpSelected = f['path']); },
-                      onDoubleTap: () async {
-                        if (!isDir) {
-                          try {
-                            final remote = await _sftpSftp!.open(f['path'], mode: SftpFileOpenMode.read);
-                            final data = await remote.readBytes();
-                            await remote.close();
-                            await File('$_sftpLocalPath/${f['name']}').writeAsBytes(data);
-                            _showSaved();
-                          } catch (e) { setState(() => _sftpError = '下載失敗: $e'); }
-                        }
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                        color: isSel ? Colors.cyan.withOpacity(0.1) : Colors.transparent,
-                        child: Row(children: [
-                          Icon(isDir ? Icons.folder_rounded : Icons.insert_drive_file_rounded, size: 14,
-                            color: isDir ? Colors.amber.shade300 : _subtextColor),
-                          const SizedBox(width: 6),
-                          Expanded(child: Text(f['name'], style: TextStyle(fontSize: 11, color: _textColor), overflow: TextOverflow.ellipsis)),
-                          if (!isDir) Text(_formatSize(f['size'] as int), style: TextStyle(fontSize: 9, color: _subtextColor)),
-                        ]),
-                      ),
-                    );
-                  }),
-          ),
-          // 底部
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            color: _isDark ? const Color(0xFF333333) : const Color(0xFFEEEEEE),
-            child: Row(children: [
-              Icon(Icons.save_rounded, size: 11, color: _subtextColor),
-              const SizedBox(width: 4),
-              Expanded(child: Text(_sftpLocalPath, style: TextStyle(fontSize: 9, color: _subtextColor), overflow: TextOverflow.ellipsis)),
-              if (_sftpSelected != null)
-                Material(color: Colors.green.withOpacity(0.12), borderRadius: BorderRadius.circular(6),
-                  child: InkWell(borderRadius: BorderRadius.circular(6), onTap: () async {
-                    try {
-                      final remote = await _sftpSftp!.open(_sftpSelected!, mode: SftpFileOpenMode.read);
-                      final data = await remote.readBytes();
-                      await remote.close();
-                      final name = _sftpSelected!.split('/').last;
-                      await File('$_sftpLocalPath/$name').writeAsBytes(data);
-                      _showSaved();
-                    } catch (e) { setState(() => _sftpError = '下載失敗: $e'); }
-                  }, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.download_rounded, size: 12, color: Colors.green),
-                      const SizedBox(width: 3),
-                      Text('下載', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.green)),
-                    ]),
-                  )),
-                ),
-            ]),
-          ),
-        ]),
-      )),
+    final host = _sftpConn?['host'] ?? '';
+    final user = _sftpConn?['username'] ?? _sftpConn?['user'] ?? '';
+    final hostInfo = (user.isNotEmpty || host.isNotEmpty)
+        ? '${user.isNotEmpty ? '$user@' : ''}$host'
+        : null;
+    return ui.SftpPanel(
+      connName: _sftpConn?['name'] ?? '',
+      hostInfo: hostInfo,
+      currentPath: _sftpCurrentPath,
+      files: _sftpFiles,
+      loading: _sftpLoading,
+      error: _sftpError,
+      selectedPath: _sftpSelected,
+      localDownloadPath: _sftpLocalPath,
+      pathController: _sftpPathCtrl,
+      onClose: _closeSftpPanel,
+      onUpload: () async {
+        final result = await FilePicker.platform.pickFiles();
+        if (result == null || result.files.isEmpty) return;
+        final file = File(result.files.single.path!);
+        final data = await file.readAsBytes();
+        try {
+          final remote = await _sftpSftp!.open(
+            '$_sftpCurrentPath/${result.files.single.name}',
+            mode: SftpFileOpenMode.create | SftpFileOpenMode.write,
+          );
+          await remote.writeBytes(data);
+          await remote.close();
+          _showSaved();
+          _sftpLoadDir(_sftpCurrentPath);
+        } catch (e) {
+          setState(() => _sftpError = '上傳失敗: $e');
+        }
+      },
+      onNavigate: _sftpLoadDir,
+      onNavigateUp: () {
+        final parent = _sftpCurrentPath.substring(
+            0, _sftpCurrentPath.lastIndexOf('/'));
+        _sftpLoadDir(parent.isEmpty ? '/' : parent);
+      },
+      onRefresh: () => _sftpLoadDir(_sftpCurrentPath),
+      onPathSubmit: _sftpLoadDir,
+      onFileTap: (f) {
+        final isDir = f['isDir'] as bool;
+        if (isDir) {
+          _sftpLoadDir(f['path'] as String);
+        } else {
+          setState(() => _sftpSelected = f['path'] as String);
+        }
+      },
+      onDownloadSelected: _sftpSelected == null
+          ? null
+          : () => _sftpDownloadFile(_sftpSelected!),
+      onDownloadFile: (f) {
+        final isDir = f['isDir'] as bool;
+        if (isDir) {
+          _sftpDownloadDir(f['path'] as String, f['name'] as String);
+        } else {
+          _sftpDownloadFile(f['path'] as String);
+        }
+      },
     );
   }
 
@@ -3894,8 +3745,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final appDir = await getApplicationSupportDirectory();
     return '${appDir.path}/tiprow_personal.db';
   }
-
-  // _settingsRow + _buildPlaceholderPage deleted per VISUAL_DIRECTIVE §8.15.
 
   // ========== 儲存提示 ==========
 
@@ -3960,8 +3809,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // ========== 共用元件 ==========
-
-  // _pageHeader + _headerBtn + _card deleted per VISUAL_DIRECTIVE §8.5 / §11.
 
   Widget _themePreview(String name, Color bg, Color fg,
       {double? width}) {
@@ -4182,90 +4029,8 @@ class _SideNavItemState extends State<_SideNavItem> {
   @override
   Widget build(BuildContext context) {
     final t = ui.AppTheme.of(context);
-    final color = widget.active ? t.accent : t.textSecondary;
-    return Tooltip(
-      message: widget.tooltip,
-      preferBelow: false,
-      waitDuration: const Duration(milliseconds: 500),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: SizedBox(
-            height: 40,
-            width: 48,
-            child: Stack(children: [
-              // left indicator — solid violet 3 px industrial style
-              AnimatedPositioned(
-                duration: ui.AppTheme.motionBase,
-                curve: ui.AppTheme.motionEase,
-                left: 0,
-                top: widget.active ? 10 : 16,
-                bottom: widget.active ? 10 : 16,
-                child: AnimatedContainer(
-                  duration: ui.AppTheme.motionBase,
-                  width: widget.active ? 3 : 0,
-                  decoration: BoxDecoration(
-                    color: t.accent,
-                    borderRadius: const BorderRadius.only(
-                      topRight: Radius.circular(3),
-                      bottomRight: Radius.circular(3),
-                    ),
-                  ),
-                ),
-              ),
-              Center(
-                child: AnimatedContainer(
-                  duration: ui.AppTheme.motionFast,
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: widget.active
-                        ? t.accent.withOpacity(0.18) // Orange Neon Fill
-                        : (_hover ? Colors.white.withOpacity(0.06) : Colors.transparent),
-                    borderRadius: BorderRadius.circular(8),
-                    border: widget.active 
-                        ? Border.all(color: t.accent.withOpacity(0.5), width: 1.5)
-                        : null,
-                    boxShadow: widget.active ? [
-                      BoxShadow(color: t.accent.withOpacity(0.25), blurRadius: 12, spreadRadius: 1)
-                    ] : null,
-                  ),
-                  child: Center(
-                    child: widget.fallbackIcon != null
-                        ? Icon(widget.fallbackIcon, size: 16, color: color)
-                        : widget.iconBuilder(color),
-                  ),
-                ),
-              ),
-            ]),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ConnHoverCard extends StatefulWidget {
-  final ui.AppTheme theme;
-  final VoidCallback onTap;
-  final Widget child;
-  const _ConnHoverCard({
-    required this.theme,
-    required this.onTap,
-    required this.child,
-  });
-  @override
-  State<_ConnHoverCard> createState() => _ConnHoverCardState();
-}
-
-class _ConnHoverCardState extends State<_ConnHoverCard> {
-  bool _hover = false;
-  @override
-  Widget build(BuildContext context) {
-    final t = widget.theme;
+    final iconColor = widget.active ? t.accent : (_hover ? t.textPrimary : t.textSecondary);
+    final labelColor = widget.active ? t.accent : (_hover ? t.textPrimary : t.textSecondary);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
@@ -4274,60 +4039,49 @@ class _ConnHoverCardState extends State<_ConnHoverCard> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: ui.AppTheme.motionFast,
-          curve: ui.AppTheme.motionEase,
-          padding: const EdgeInsets.all(ui.AppTheme.space3),
+          height: 40,
           decoration: BoxDecoration(
-            color: _hover ? t.surfaceElevated : t.surface,
-            borderRadius: BorderRadius.circular(ui.AppTheme.radiusLg),
-            border: Border.all(
-              color: _hover ? t.borderStrong : t.border,
-              width: 1,
+            color: widget.active
+                ? t.accentSubtle
+                : (_hover ? t.rowHover : Colors.transparent),
+          ),
+          child: Row(children: [
+            // left active indicator bar
+            AnimatedContainer(
+              duration: ui.AppTheme.motionBase,
+              curve: ui.AppTheme.motionEase,
+              width: 3,
+              margin: EdgeInsets.symmetric(vertical: widget.active ? 10 : 16),
+              decoration: BoxDecoration(
+                color: widget.active ? t.accent : Colors.transparent,
+                borderRadius: const BorderRadius.only(
+                  topRight: Radius.circular(3),
+                  bottomRight: Radius.circular(3),
+                ),
+              ),
             ),
-          ),
-          child: widget.child,
-        ),
-      ),
-    );
-  }
-}
-
-class _SftpChip extends StatefulWidget {
-  final ui.AppTheme theme;
-  final VoidCallback onTap;
-  const _SftpChip({required this.theme, required this.onTap});
-  @override
-  State<_SftpChip> createState() => _SftpChipState();
-}
-
-class _SftpChipState extends State<_SftpChip> {
-  bool _hover = false;
-  @override
-  Widget build(BuildContext context) {
-    final t = widget.theme;
-    final accent = t.info;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: ui.AppTheme.motionFast,
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-          decoration: BoxDecoration(
-            color: _hover ? accent.withOpacity(0.12) : Colors.transparent,
-            borderRadius: BorderRadius.circular(ui.AppTheme.radiusSm),
-            border: Border.all(color: accent.withOpacity(_hover ? 0.4 : 0.25)),
-          ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.folder_outlined, size: 10, color: accent),
-            const SizedBox(width: 3),
-            Text(
-              'SFTP',
-              style: t.mono(
-                size: 9,
-                weight: FontWeight.w700,
-                color: accent,
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: Center(
+                child: widget.fallbackIcon != null
+                    ? Icon(widget.fallbackIcon, size: 16, color: iconColor)
+                    : widget.iconBuilder(iconColor),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                widget.tooltip,
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: labelColor,
+                  letterSpacing: 0.1,
+                ),
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ]),
@@ -4336,6 +4090,9 @@ class _SftpChipState extends State<_SftpChip> {
     );
   }
 }
+
+// _ConnCardHover removed — replaced by ui.ConnectionCard (connection_card.dart)
+
 
 /// Flat FAB — replacement for the deleted _GlowFab + _RingPainter (no
 /// rotating gradient ring, no glow shadow, no inner gradient fill). Per
@@ -4393,7 +4150,7 @@ class _CardlessRow extends StatefulWidget {
   const _CardlessRow({
     required this.child,
     this.onTap,
-    this.height = 56,
+    this.height = 48,
   });
   @override
   State<_CardlessRow> createState() => _CardlessRowState();
@@ -4710,7 +4467,7 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
   Future<void> _save() async {
     final a = _collect();
     if (a.username.isEmpty) {
-      setState(() => _tokenError = 'Username required');
+      setState(() => _tokenError = l10n(context, 'git.error.username_required'));
       return;
     }
     if (a.token.isEmpty) {
@@ -4718,7 +4475,7 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
       return;
     }
     if (a.provider == 'Custom' && a.host.isEmpty) {
-      setState(() => _tokenError = 'Host required for custom providers');
+      setState(() => _tokenError = l10n(context, 'git.error.host_required'));
       return;
     }
     setState(() => _saving = true);
@@ -4735,19 +4492,19 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
   @override
   Widget build(BuildContext context) {
     final t = ui.AppTheme.of(context);
+    String loc(String k) => l10n(context, k);
     final isEdit = widget.existing != null;
     return ui.AppDialog(
-      title: isEdit ? 'Edit Git account' : 'Add Git account',
-      subtitle:
-          'Tokens stay local. Tiprow pipes them through SSH when you run git.',
+      title: isEdit ? loc('git.dialog.edit_title') : loc('git.dialog.add_title'),
+      subtitle: loc('git.dialog.subtitle'),
       maxWidth: 520,
       actions: [
         ui.AppButton(
-          label: 'Cancel',
+          label: l10n(context, 'common.cancel'),
           onPressed: () => Navigator.of(context).pop(),
         ),
         ui.AppButton.primary(
-          label: isEdit ? 'Save' : 'Add account',
+          label: isEdit ? l10n(context, 'common.save') : loc('git.dialog.add_account'),
           loading: _saving,
           onPressed: _save,
         ),
@@ -4759,7 +4516,7 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             // PROVIDER ------------------------------------------------
-            Text('PROVIDER', style: t.eyebrow()),
+            Text(loc('git.dialog.provider'), style: t.eyebrow()),
             const SizedBox(height: 8),
             Container(height: 1, color: t.border),
             const SizedBox(height: 12),
@@ -4773,38 +4530,38 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
               const SizedBox(height: 12),
               ui.AppTextField(
                 controller: _hostCtrl,
-                label: 'Host',
+                label: loc('git.dialog.host'),
                 hint: 'git.example.com',
                 mono: true,
               ),
             ],
             const SizedBox(height: 24),
             // IDENTITY ------------------------------------------------
-            Text('IDENTITY', style: t.eyebrow()),
+            Text(loc('git.dialog.identity'), style: t.eyebrow()),
             const SizedBox(height: 8),
             Container(height: 1, color: t.border),
             const SizedBox(height: 12),
             ui.AppTextField(
               controller: _userCtrl,
-              label: 'Username',
+              label: loc('git.dialog.username'),
               hint: 'dean-chen',
               mono: true,
             ),
             const SizedBox(height: 12),
             ui.AppTextField(
               controller: _labelCtrl,
-              label: 'Label (optional)',
+              label: loc('git.dialog.label_optional'),
               hint: 'work, personal…',
             ),
             const SizedBox(height: 24),
             // TOKEN ---------------------------------------------------
-            Text('TOKEN', style: t.eyebrow()),
+            Text(loc('git.dialog.token'), style: t.eyebrow()),
             const SizedBox(height: 8),
             Container(height: 1, color: t.border),
             const SizedBox(height: 12),
             ui.AppTextField(
               controller: _tokenCtrl,
-              label: 'Access token',
+              label: loc('git.dialog.access_token'),
               hint: 'ghp_… / glpat-… / ATB…',
               mono: true,
               obscure: !_tokenVisible,
@@ -4818,7 +4575,7 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    tooltip: _tokenVisible ? 'Hide' : 'Show',
+                    tooltip: _tokenVisible ? loc('git.dialog.hide') : loc('git.dialog.show'),
                     onPressed: () =>
                         setState(() => _tokenVisible = !_tokenVisible),
                     icon: Icon(
@@ -4831,7 +4588,7 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
                     splashRadius: 16,
                   ),
                   IconButton(
-                    tooltip: 'Paste from clipboard',
+                    tooltip: loc('git.dialog.paste'),
                     onPressed: _pasteToken,
                     icon: Icon(Icons.content_paste_go_rounded,
                         size: 16, color: t.textTertiary),
@@ -4861,7 +4618,7 @@ class _GitAccountDialogState extends State<_GitAccountDialog> {
             Row(
               children: [
                 ui.AppButton(
-                  label: 'Validate',
+                  label: loc('git.dialog.validate'),
                   icon: Icons.check_circle_outline,
                   size: ui.AppButtonSize.sm,
                   loading: _validating,
@@ -4955,6 +4712,1320 @@ class _GitAccountSelector extends StatelessWidget {
           Icon(Icons.expand_more_rounded,
               size: 14, color: t.textTertiary),
         ]),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Git Repo management dialog
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _GitRepoDialog extends StatefulWidget {
+  final GitAccount account;
+  final DbService db;
+  const _GitRepoDialog({required this.account, required this.db});
+  @override
+  State<_GitRepoDialog> createState() => _GitRepoDialogState();
+}
+
+class _GitRepoDialogState extends State<_GitRepoDialog> {
+  List<Map<String, dynamic>> _repos = [];
+  bool _loading = true;
+  bool _fetching = false;
+  String? _fetchError;
+  final TextEditingController _urlCtrl = TextEditingController();
+  final TextEditingController _nameCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final repos = await widget.db.getGitRepos(credentialId: widget.account.id);
+    if (mounted) setState(() { _repos = repos; _loading = false; });
+  }
+
+  Future<void> _addManual() async {
+    final url = _urlCtrl.text.trim();
+    if (url.isEmpty) return;
+    final name = _nameCtrl.text.trim().isNotEmpty
+        ? _nameCtrl.text.trim()
+        : url.split('/').last.replaceAll('.git', '');
+    await widget.db.insertGitRepo({
+      'credential_id': widget.account.id,
+      'name': name,
+      'url': url,
+    });
+    _urlCtrl.clear();
+    _nameCtrl.clear();
+    _load();
+  }
+
+  Future<void> _fetchFromProvider() async {
+    setState(() { _fetching = true; _fetchError = null; });
+    try {
+      final host = widget.account.host.isNotEmpty
+          ? widget.account.host
+          : GitAccount.hostForProvider(widget.account.provider);
+      final isGitHub = widget.account.provider == 'GitHub' || host.contains('github');
+      final isGitLab = widget.account.provider == 'GitLab' || host.contains('gitlab');
+
+      List<Map<String, String>> fetched = [];
+
+      if (isGitHub) {
+        final res = await http.get(
+          Uri.parse('https://api.github.com/user/repos?per_page=100&type=all'),
+          headers: {
+            'Authorization': 'token ${widget.account.token}',
+            'Accept': 'application/vnd.github.v3+json',
+          },
+        );
+        if (res.statusCode == 200) {
+          final list = jsonDecode(res.body) as List;
+          fetched = list.map((r) => {
+            'name': (r['name'] ?? '').toString(),
+            'url': (r['clone_url'] ?? r['html_url'] ?? '').toString(),
+          }).toList();
+        } else {
+          setState(() { _fetchError = 'GitHub API 錯誤 ${res.statusCode}'; _fetching = false; });
+          return;
+        }
+      } else if (isGitLab) {
+        final base = host.startsWith('http') ? host : 'https://$host';
+        final res = await http.get(
+          Uri.parse('$base/api/v4/projects?membership=true&per_page=100'),
+          headers: {'PRIVATE-TOKEN': widget.account.token},
+        );
+        if (res.statusCode == 200) {
+          final list = jsonDecode(res.body) as List;
+          fetched = list.map((r) => {
+            'name': (r['name'] ?? '').toString(),
+            'url': (r['http_url_to_repo'] ?? '').toString(),
+          }).toList();
+        } else {
+          setState(() { _fetchError = 'GitLab API 錯誤 ${res.statusCode}'; _fetching = false; });
+          return;
+        }
+      } else {
+        setState(() { _fetchError = '目前僅支援 GitHub / GitLab 自動載入'; _fetching = false; });
+        return;
+      }
+
+      // Merge: skip repos whose URL already exists
+      final existingUrls = _repos.map((r) => r['url'] as String).toSet();
+      int added = 0;
+      for (final r in fetched) {
+        if (!existingUrls.contains(r['url'])) {
+          await widget.db.insertGitRepo({
+            'credential_id': widget.account.id,
+            'name': r['name']!,
+            'url': r['url']!,
+          });
+          added++;
+        }
+      }
+      await _load();
+      if (mounted) {
+        setState(() { _fetching = false; });
+        ui.showAppToast(context, '已載入 ${fetched.length} 個 Repo，新增 $added 個',
+            kind: ui.StatusKind.success);
+      }
+    } catch (e) {
+      if (mounted) setState(() { _fetchError = '載入失敗: $e'; _fetching = false; });
+    }
+  }
+
+  Future<void> _delete(int id) async {
+    await widget.db.deleteGitRepo(id);
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    final accountName = widget.account.label?.isNotEmpty == true
+        ? widget.account.label!
+        : widget.account.username.isNotEmpty
+            ? widget.account.username
+            : widget.account.provider;
+
+    return ui.AppDialog(
+      title: 'Repo 管理',
+      subtitle: accountName,
+      maxWidth: 520,
+      actions: [
+        ui.AppButton(
+          label: '關閉',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // ── Fetch from provider ──────────────────────────────────────
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '已儲存 ${_repos.length} 個 Repo',
+                  style: t.label(size: 12, color: t.textSecondary),
+                ),
+              ),
+              if (_fetching)
+                const SizedBox(
+                  width: 14, height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 1.6),
+                )
+              else
+                ui.AppButton.ghost(
+                  label: '從 ${widget.account.provider} 載入',
+                  icon: Icons.cloud_download_outlined,
+                  size: ui.AppButtonSize.sm,
+                  onPressed: _fetchFromProvider,
+                ),
+            ],
+          ),
+          if (_fetchError != null) ...[
+            const SizedBox(height: 6),
+            Text(_fetchError!, style: t.label(size: 11, color: t.danger)),
+          ],
+          const SizedBox(height: 12),
+          Container(height: 1, color: t.border),
+          const SizedBox(height: 8),
+
+          // ── Repo list ───────────────────────────────────────────────
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 1.6)),
+            )
+          else if (_repos.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Text('尚無 Repo — 點擊上方按鈕從 ${widget.account.provider} 載入，或手動輸入 URL',
+                  style: t.body(size: 12, color: t.textTertiary),
+                  textAlign: TextAlign.center),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: _repos.length,
+                itemBuilder: (_, i) {
+                  final r = _repos[i];
+                  return Container(
+                    height: 44,
+                    decoration: BoxDecoration(
+                      border: Border(bottom: BorderSide(color: t.borderSubtle)),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: [
+                        Icon(Icons.source_rounded, size: 14, color: t.textTertiary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(r['name'] ?? '', style: t.label(size: 12, weight: FontWeight.w500),
+                                  overflow: TextOverflow.ellipsis),
+                              Text(r['url'] ?? '', style: t.mono(size: 10, color: t.textTertiary),
+                                  overflow: TextOverflow.ellipsis),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.delete_outline, size: 15, color: t.danger),
+                          onPressed: () => _delete(r['id'] as int),
+                          tooltip: '移除',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+
+          const SizedBox(height: 12),
+          Container(height: 1, color: t.border),
+          const SizedBox(height: 12),
+
+          // ── Manual add ──────────────────────────────────────────────
+          Text('手動新增', style: t.label(size: 11, weight: FontWeight.w600, color: t.textTertiary)),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+              flex: 3,
+              child: ui.AppTextField(
+                controller: _urlCtrl,
+                label: 'Clone URL',
+                hint: 'https://github.com/user/repo.git',
+                mono: true,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 2,
+              child: ui.AppTextField(
+                controller: _nameCtrl,
+                label: '名稱（選填）',
+                hint: 'my-repo',
+              ),
+            ),
+            const SizedBox(width: 8),
+            Padding(
+              padding: const EdgeInsets.only(top: 18),
+              child: ui.AppButton.primary(
+                label: '新增',
+                icon: Icons.add_rounded,
+                size: ui.AppButtonSize.sm,
+                onPressed: _addManual,
+              ),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Add / Edit Connection dialog
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _AddConnectionDialog extends StatefulWidget {
+  final DbService db;
+  final Map<String, dynamic>? existing;
+  final List<Map<String, dynamic>> sshKeys;
+  final List<Map<String, dynamic>> groups;
+  final List<Map<String, dynamic>> sshConns;
+  final VoidCallback onSaved;
+  const _AddConnectionDialog({
+    required this.db,
+    required this.existing,
+    required this.sshKeys,
+    required this.groups,
+    required this.sshConns,
+    required this.onSaved,
+  });
+  @override
+  State<_AddConnectionDialog> createState() => _AddConnectionDialogState();
+}
+
+class _AddConnectionDialogState extends State<_AddConnectionDialog> {
+  static const _typeValues = ['ssh', 'sql_mysql', 'sql_postgres', 'sql_sqlite', 'serial', 'proxy'];
+  static const _typeLabels = ['SSH', 'MySQL', 'Postgres', 'SQLite', 'Serial', 'Proxy'];
+  static const _typePorts = {'ssh': 22, 'sql_mysql': 3306, 'sql_postgres': 5432, 'sql_sqlite': 0, 'serial': 0, 'proxy': 1080};
+
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _hostCtrl;
+  late final TextEditingController _portCtrl;
+  late final TextEditingController _userCtrl;
+  late final TextEditingController _passCtrl;
+  late final TextEditingController _dbNameCtrl;
+
+  late String _type;
+  late String _authMode;
+  int? _selectedKeyId;
+  int? _selectedGroupId;
+  bool _viaSsh = false;
+  int? _sshConnId;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    Map<String, dynamic> extra = {};
+    if (e != null && e['extra_config'] != null && e['extra_config'].toString().isNotEmpty) {
+      try { extra = jsonDecode(e['extra_config']); } catch (_) {}
+    }
+    _type = e?['type'] ?? 'ssh';
+    _authMode = extra['auth_mode'] ?? 'password';
+    _selectedKeyId = extra['ssh_key_id'];
+    _selectedGroupId = e?['group_id'];
+    _viaSsh = extra['via_ssh'] == true;
+    _sshConnId = extra['ssh_conn_id'] is int
+        ? extra['ssh_conn_id']
+        : int.tryParse(extra['ssh_conn_id']?.toString() ?? '');
+    _nameCtrl = TextEditingController(text: e?['name'] ?? '');
+    _hostCtrl = TextEditingController(text: e?['host'] ?? '');
+    _portCtrl = TextEditingController(text: (e?['port'] ?? _typePorts[_type] ?? 22).toString());
+    _userCtrl = TextEditingController(text: e?['username'] ?? '');
+    _passCtrl = TextEditingController(text: e?['password'] ?? '');
+    _dbNameCtrl = TextEditingController(text: extra['database_name'] ?? '');
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _hostCtrl.dispose();
+    _portCtrl.dispose();
+    _userCtrl.dispose();
+    _passCtrl.dispose();
+    _dbNameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_nameCtrl.text.trim().isEmpty || _hostCtrl.text.trim().isEmpty) return;
+    setState(() => _saving = true);
+    final isSql = _type.startsWith('sql_');
+    final isSerial = _type == 'serial';
+    final isProxy = _type == 'proxy';
+    final port = isSerial ? 0 : (int.tryParse(_portCtrl.text) ?? _typePorts[_type] ?? 22);
+    final data = {
+      'name': _nameCtrl.text.trim(),
+      'type': _type,
+      'host': _hostCtrl.text.trim(),
+      'port': port,
+      'username': isSerial ? '' : _userCtrl.text.trim(),
+      'password': isSerial ? '' : _passCtrl.text,
+      'group_id': _selectedGroupId,
+      'extra_config': jsonEncode(isSql ? {
+        'database_name': _dbNameCtrl.text.trim(),
+        'via_ssh': _viaSsh,
+        if (_viaSsh && _sshConnId != null) 'ssh_conn_id': _sshConnId,
+      } : isSerial ? {} : isProxy ? {
+        'auth_mode': 'password',
+      } : {
+        'auth_mode': _authMode,
+        'ssh_key_id': _selectedKeyId,
+        if (_selectedKeyId != null)
+          'ssh_key_name': (widget.sshKeys.firstWhere((k) => k['id'] == _selectedKeyId, orElse: () => {})['name'] ?? '').toString(),
+      }),
+    };
+    final existing = widget.existing;
+    if (existing != null && existing['id'] != null) {
+      await widget.db.updateConnection(existing['id'], data);
+    } else {
+      await widget.db.insertConnection(data);
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    widget.onSaved();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    final isEdit = widget.existing != null;
+    final isSql = _type.startsWith('sql_');
+    final isSsh = _type == 'ssh';
+    final isSerial = _type == 'serial';
+    final isProxy = _type == 'proxy';
+    return ui.AppDialog(
+      title: isEdit ? l10n(context, 'conn.dialog.edit_title') : l10n(context, 'conn.dialog.add_title'),
+      subtitle: l10n(context, 'conn.dialog.subtitle'),
+      maxWidth: 480,
+      actions: [
+        ui.AppButton(label: l10n(context, 'common.cancel'), onPressed: () => Navigator.of(context).pop()),
+        ui.AppButton.primary(
+          label: isEdit ? l10n(context, 'common.save') : l10n(context, 'conn.dialog.add_title'),
+          loading: _saving,
+          onPressed: _save,
+        ),
+      ],
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.only(top: 8, bottom: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(l10n(context, 'conn.dialog.section.type').toUpperCase(), style: t.eyebrow()),
+            const SizedBox(height: 8),
+            Container(height: 1, color: t.border),
+            const SizedBox(height: 12),
+            // Wrap-based type picker supports 6 types without overflow
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (int i = 0; i < _typeValues.length; i++)
+                  _TypeChip(
+                    label: _typeLabels[i],
+                    active: _type == _typeValues[i],
+                    onTap: () => setState(() {
+                      _type = _typeValues[i];
+                      _portCtrl.text = (_typePorts[_typeValues[i]] ?? 22).toString();
+                    }),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Text(l10n(context, 'conn.dialog.section.connection').toUpperCase(), style: t.eyebrow()),
+            const SizedBox(height: 8),
+            Container(height: 1, color: t.border),
+            const SizedBox(height: 12),
+            ui.AppTextField(
+              controller: _nameCtrl,
+              label: l10n(context, 'conn.dialog.name.label'),
+              hint: l10n(context, 'conn.dialog.name.hint'),
+              autofocus: true,
+            ),
+            const SizedBox(height: 12),
+            if (isSerial)
+              ui.AppTextField(
+                controller: _hostCtrl,
+                label: '裝置路徑',
+                hint: 'COM3  或  /dev/ttyUSB0',
+                mono: true,
+              )
+            else
+              Row(children: [
+                Expanded(
+                  child: ui.AppTextField(
+                    controller: _hostCtrl,
+                    label: l10n(context, 'form.host'),
+                    hint: '192.168.1.100',
+                    mono: true,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                SizedBox(
+                  width: 90,
+                  child: ui.AppTextField(
+                    controller: _portCtrl,
+                    label: l10n(context, 'form.port'),
+                    mono: true,
+                    keyboardType: TextInputType.number,
+                  ),
+                ),
+              ]),
+            if (!isSerial) ...[
+              const SizedBox(height: 12),
+              ui.AppTextField(
+                controller: _userCtrl,
+                label: l10n(context, 'form.username'),
+                hint: 'root',
+                mono: true,
+              ),
+            ],
+            if (widget.groups.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(l10n(context, 'conn.dialog.group.label'), style: t.label()),
+              const SizedBox(height: 6),
+              _ConnDropdown<int?>(
+                value: _selectedGroupId,
+                hint: l10n(context, 'conn.dialog.group.none'),
+                items: [
+                  DropdownMenuItem<int?>(value: null, child: Text(l10n(context, 'conn.dialog.group.none'))),
+                  ...widget.groups.map((g) => DropdownMenuItem<int?>(
+                    value: g['id'] as int,
+                    child: Text(g['name'] ?? ''),
+                  )),
+                ],
+                onChanged: (v) => setState(() => _selectedGroupId = v),
+              ),
+            ],
+            const SizedBox(height: 24),
+            if (isSsh || isProxy) ...[
+              Text(l10n(context, 'conn.dialog.section.auth').toUpperCase(), style: t.eyebrow()),
+              const SizedBox(height: 8),
+              Container(height: 1, color: t.border),
+              const SizedBox(height: 12),
+              if (isSsh) ...[
+                ui.Segmented<String>(
+                  options: const ['password', 'sshkey'],
+                  labels: [l10n(context, 'conn.dialog.auth.password'), l10n(context, 'conn.dialog.auth.ssh_key')],
+                  value: _authMode,
+                  onChange: (v) => setState(() => _authMode = v),
+                ),
+                const SizedBox(height: 12),
+                if (_authMode == 'password')
+                  ui.AppTextField(
+                    controller: _passCtrl,
+                    label: l10n(context, 'form.password'),
+                    hint: '••••••••',
+                    obscure: true,
+                  )
+                else if (widget.sshKeys.isEmpty)
+                  _WarningBanner(message: l10n(context, 'conn.dialog.no_ssh_keys'))
+                else
+                  _KeyPickerList(
+                    keys: widget.sshKeys,
+                    selectedId: _selectedKeyId,
+                    onChange: (id) => setState(() => _selectedKeyId = id),
+                  ),
+              ],
+              if (isProxy)
+                ui.AppTextField(
+                  controller: _passCtrl,
+                  label: l10n(context, 'form.password'),
+                  hint: '••••••••',
+                  obscure: true,
+                ),
+            ],
+            if (isSql) ...[
+              Text(l10n(context, 'conn.dialog.section.credentials').toUpperCase(), style: t.eyebrow()),
+              const SizedBox(height: 8),
+              Container(height: 1, color: t.border),
+              const SizedBox(height: 12),
+              ui.AppTextField(
+                controller: _passCtrl,
+                label: l10n(context, 'form.password'),
+                hint: '••••••••',
+                obscure: true,
+              ),
+              const SizedBox(height: 12),
+              ui.AppTextField(
+                controller: _dbNameCtrl,
+                label: l10n(context, 'conn.dialog.database.label'),
+                hint: 'mydb',
+                mono: true,
+              ),
+              const SizedBox(height: 24),
+              Text(l10n(context, 'conn.dialog.section.tunnel').toUpperCase(), style: t.eyebrow()),
+              const SizedBox(height: 8),
+              Container(height: 1, color: t.border),
+              const SizedBox(height: 12),
+              _SshTunnelToggleRow(
+                enabled: _viaSsh,
+                onToggle: () => setState(() => _viaSsh = !_viaSsh),
+              ),
+              if (_viaSsh) ...[
+                const SizedBox(height: 12),
+                if (widget.sshConns.isEmpty)
+                  _WarningBanner(
+                      message: l10n(context, 'conn.dialog.no_ssh_connections'))
+                else ...[
+                  Text(l10n(context, 'conn.dialog.ssh_connection'), style: t.label()),
+                  const SizedBox(height: 6),
+                  _ConnDropdown<int?>(
+                    value: _sshConnId,
+                    hint: l10n(context, 'conn.dialog.select_ssh'),
+                    items: widget.sshConns.map((c) => DropdownMenuItem<int?>(
+                      value: c['id'] as int,
+                      child: Text(
+                        '${c['name'] ?? ''} (${c['host'] ?? ''})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    )).toList(),
+                    onChanged: (v) => setState(() => _sshConnId = v),
+                    mono: true,
+                  ),
+                ],
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Add / Import / Generate / Edit SSH Key dialog
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _SSHKeyDialog extends StatefulWidget {
+  final DbService db;
+  final Map<String, dynamic>? existing;
+  final VoidCallback onSaved;
+  const _SSHKeyDialog({
+    required this.db,
+    required this.existing,
+    required this.onSaved,
+  });
+  @override
+  State<_SSHKeyDialog> createState() => _SSHKeyDialogState();
+}
+
+class _SSHKeyDialogState extends State<_SSHKeyDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _passCtrl;
+  final TextEditingController _privateKeyCtrl = TextEditingController();
+  final TextEditingController _publicKeyCtrl = TextEditingController();
+
+  String _mode = 'import';
+  String _keyType = 'ed25519';
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.existing?['name'] ?? '');
+    _passCtrl = TextEditingController(text: widget.existing?['passphrase'] ?? '');
+    _publicKeyCtrl.text = widget.existing?['public_key'] ?? '';
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _passCtrl.dispose();
+    _privateKeyCtrl.dispose();
+    _publicKeyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_nameCtrl.text.trim().isEmpty) return;
+    setState(() => _saving = true);
+    final existing = widget.existing;
+    if (existing != null) {
+      await widget.db.updateSSHKey(existing['id'], {
+        'name': _nameCtrl.text.trim(),
+        'passphrase': _passCtrl.text,
+      });
+    } else if (_mode == 'import') {
+      final pk = _privateKeyCtrl.text.trim();
+      if (pk.isEmpty) { setState(() => _saving = false); return; }
+      final ktype = (pk.contains('ED25519') || pk.contains('ed25519')) ? 'ed25519' : 'rsa';
+      await widget.db.insertSSHKey({
+        'name': _nameCtrl.text.trim(),
+        'private_key': pk,
+        'public_key': _publicKeyCtrl.text.trim(),
+        'passphrase': _passCtrl.text,
+        'key_type': ktype,
+      });
+    } else {
+      final dir = await Directory.systemTemp.createTemp('sshkey');
+      final keyPath = '${dir.path}/${_nameCtrl.text.trim()}';
+      final result = await Process.run('ssh-keygen', [
+        '-t', _keyType, '-b', _keyType == 'rsa' ? '4096' : '256',
+        '-f', keyPath, '-N', '', '-q',
+      ]);
+      if (result.exitCode == 0) {
+        final privKey = await File(keyPath).readAsString();
+        final pubKey = await File('$keyPath.pub').readAsString();
+        await widget.db.insertSSHKey({
+          'name': _nameCtrl.text.trim(),
+          'private_key': privKey,
+          'public_key': pubKey,
+          'key_type': _keyType,
+        });
+      }
+      await dir.delete(recursive: true);
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    widget.onSaved();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    final isEdit = widget.existing != null;
+    final String title;
+    final String subtitle;
+    if (isEdit) {
+      title = l10n(context, 'sshkey.dialog.edit_title');
+      subtitle = l10n(context, 'sshkey.dialog.edit_subtitle');
+    } else if (_mode == 'import') {
+      title = l10n(context, 'sshkey.dialog.import_title');
+      subtitle = l10n(context, 'sshkey.dialog.import_subtitle');
+    } else {
+      title = l10n(context, 'sshkey.dialog.gen_title');
+      subtitle = l10n(context, 'sshkey.dialog.gen_subtitle');
+    }
+    return ui.AppDialog(
+      title: title,
+      subtitle: subtitle,
+      maxWidth: 480,
+      actions: [
+        ui.AppButton(label: l10n(context, 'common.cancel'), onPressed: () => Navigator.of(context).pop()),
+        ui.AppButton.primary(
+          label: isEdit ? l10n(context, 'common.save') : (_mode == 'import' ? l10n(context, 'sshkey.dialog.import_button') : l10n(context, 'sshkey.dialog.generate_button')),
+          loading: _saving,
+          onPressed: _save,
+        ),
+      ],
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.only(top: 8, bottom: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!isEdit) ...[
+              Text(l10n(context, 'sshkey.dialog.section.mode').toUpperCase(), style: t.eyebrow()),
+              const SizedBox(height: 8),
+              Container(height: 1, color: t.border),
+              const SizedBox(height: 12),
+              ui.Segmented<String>(
+                options: const ['import', 'generate'],
+                labels: const ['Import key', 'Generate new'],
+                value: _mode,
+                onChange: (v) => setState(() => _mode = v),
+              ),
+              const SizedBox(height: 24),
+            ],
+            Text(l10n(context, 'sshkey.dialog.section.identity').toUpperCase(), style: t.eyebrow()),
+            const SizedBox(height: 8),
+            Container(height: 1, color: t.border),
+            const SizedBox(height: 12),
+            ui.AppTextField(
+              controller: _nameCtrl,
+              label: l10n(context, 'sshkey.dialog.key_name'),
+              hint: 'my-server-key',
+              autofocus: true,
+            ),
+            if (isEdit) ...[
+              const SizedBox(height: 12),
+              ui.AppTextField(
+                controller: _passCtrl,
+                label: 'Passphrase (optional)',
+                hint: '••••••••',
+                obscure: true,
+              ),
+              if (_publicKeyCtrl.text.isNotEmpty) ...[
+                const SizedBox(height: 24),
+                Text(l10n(context, 'sshkey.dialog.section.public_key').toUpperCase(), style: t.eyebrow()),
+                const SizedBox(height: 8),
+                Container(height: 1, color: t.border),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: t.surfaceSunken,
+                    borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+                    border: Border.all(color: t.border),
+                  ),
+                  child: SelectableText(
+                    _publicKeyCtrl.text,
+                    style: t.mono(size: 10, color: t.textSecondary),
+                  ),
+                ),
+              ],
+            ] else if (_mode == 'import') ...[
+              const SizedBox(height: 24),
+              Text(l10n(context, 'sshkey.dialog.section.key_material').toUpperCase(), style: t.eyebrow()),
+              const SizedBox(height: 8),
+              Container(height: 1, color: t.border),
+              const SizedBox(height: 12),
+              _PrivateKeyImportField(
+                controller: _privateKeyCtrl,
+                onNameSuggested: (name) {
+                  if (_nameCtrl.text.isEmpty) setState(() => _nameCtrl.text = name);
+                },
+              ),
+              const SizedBox(height: 12),
+              ui.AppTextField(
+                controller: _publicKeyCtrl,
+                label: 'Public key (optional)',
+                hint: 'ssh-rsa AAAA… or ssh-ed25519 …',
+                mono: true,
+                maxLines: 3,
+              ),
+              const SizedBox(height: 12),
+              ui.AppTextField(
+                controller: _passCtrl,
+                label: 'Passphrase (optional)',
+                hint: '••••••••',
+                obscure: true,
+              ),
+            ] else ...[
+              const SizedBox(height: 24),
+              Text(l10n(context, 'sshkey.dialog.section.algorithm').toUpperCase(), style: t.eyebrow()),
+              const SizedBox(height: 8),
+              Container(height: 1, color: t.border),
+              const SizedBox(height: 12),
+              ui.Segmented<String>(
+                options: const ['ed25519', 'rsa'],
+                labels: const ['Ed25519 (recommended)', 'RSA 4096'],
+                value: _keyType,
+                onChange: (v) => setState(() => _keyType = v),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Dialog helper widgets
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _TypeChip extends StatefulWidget {
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  const _TypeChip({required this.label, required this.active, required this.onTap});
+  @override
+  State<_TypeChip> createState() => _TypeChipState();
+}
+
+class _TypeChipState extends State<_TypeChip> {
+  bool _hover = false;
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: widget.active
+                ? t.accent.withValues(alpha: 0.12)
+                : (_hover ? t.surfaceElevated : t.surfaceSunken),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: widget.active ? t.accent.withValues(alpha: 0.5) : t.border,
+            ),
+          ),
+          child: Text(
+            widget.label,
+            style: t.label(
+              size: 12,
+              weight: FontWeight.w600,
+              color: widget.active ? t.accent : t.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnDropdown<T> extends StatelessWidget {
+  final T value;
+  final String hint;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?> onChanged;
+  final bool mono;
+  const _ConnDropdown({
+    required this.value,
+    required this.hint,
+    required this.items,
+    required this.onChanged,
+    this.mono = false,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+        border: Border.all(color: t.border),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          isDense: true,
+          isExpanded: true,
+          hint: Text(hint, style: t.body(size: 13, color: t.textTertiary)),
+          icon: Icon(Icons.expand_more, size: 14, color: t.textSecondary),
+          dropdownColor: t.surfaceElevated,
+          borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+          style: mono ? t.mono(size: 12, color: t.textPrimary) : t.body(size: 13, color: t.textPrimary),
+          items: items,
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+}
+
+class _KeyPickerList extends StatelessWidget {
+  final List<Map<String, dynamic>> keys;
+  final int? selectedId;
+  final ValueChanged<int?> onChange;
+  const _KeyPickerList({required this.keys, required this.selectedId, required this.onChange});
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    return Column(
+      children: keys.map((k) {
+        final id = k['id'] as int;
+        final isSelected = selectedId == id;
+        final pill = ((k['key_type'] ?? 'rsa') as String).toUpperCase();
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: GestureDetector(
+            onTap: () => onChange(id),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: AnimatedContainer(
+                duration: ui.AppTheme.motionFast,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: isSelected ? t.accentSubtle : t.surfaceSunken,
+                  borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+                  border: Border.all(color: isSelected ? t.accent : t.border),
+                ),
+                child: Row(children: [
+                  Icon(Icons.vpn_key_rounded, size: 13,
+                      color: isSelected ? t.accent : t.textTertiary),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(k['name'] ?? '',
+                      style: t.body(size: 12.5, color: isSelected ? t.textPrimary : t.textSecondary))),
+                  Text(pill, style: t.mono(size: 9, color: isSelected ? t.accent : t.textTertiary)
+                      .copyWith(fontWeight: FontWeight.w700)),
+                ]),
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+class _SshTunnelToggleRow extends StatelessWidget {
+  final bool enabled;
+  final VoidCallback onToggle;
+  const _SshTunnelToggleRow({required this.enabled, required this.onToggle});
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    return GestureDetector(
+      onTap: onToggle,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: AnimatedContainer(
+          duration: ui.AppTheme.motionFast,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: enabled ? t.accentSubtle : t.surfaceSunken,
+            borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+            border: Border.all(color: enabled ? t.accent : t.border),
+          ),
+          child: Row(children: [
+            Icon(Icons.vpn_lock_rounded, size: 14, color: enabled ? t.accent : t.textTertiary),
+            const SizedBox(width: 10),
+            Expanded(child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Connect via SSH tunnel',
+                    style: t.body(size: 13, color: enabled ? t.textPrimary : t.textSecondary)),
+                Text('Forward a local port through the SSH server.',
+                    style: t.caption(color: t.textTertiary)),
+              ],
+            )),
+            ui.AppSwitch(value: enabled, onChanged: (_) => onToggle()),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _WarningBanner extends StatelessWidget {
+  final String message;
+  const _WarningBanner({required this.message});
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: t.warning.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+        border: Border.all(color: t.warning.withOpacity(0.3)),
+      ),
+      child: Row(children: [
+        Icon(Icons.warning_amber_rounded, size: 14, color: t.warning),
+        const SizedBox(width: 8),
+        Expanded(child: Text(message, style: t.caption(color: t.warning))),
+      ]),
+    );
+  }
+}
+
+class _PrivateKeyImportField extends StatelessWidget {
+  final TextEditingController controller;
+  final ValueChanged<String>? onNameSuggested;
+  const _PrivateKeyImportField({required this.controller, this.onNameSuggested});
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Text('Private key', style: t.label()),
+          const Spacer(),
+          GestureDetector(
+            onTap: () async {
+              final result = await FilePicker.platform.pickFiles(
+                  dialogTitle: 'Select SSH private key');
+              if (result != null && result.files.isNotEmpty) {
+                final file = File(result.files.single.path!);
+                final content = await file.readAsString();
+                controller.text = content;
+                onNameSuggested?.call(result.files.single.name);
+              }
+            },
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.file_open_rounded, size: 13, color: t.accent),
+                const SizedBox(width: 4),
+                Text('Browse file', style: t.caption(color: t.accent)),
+              ]),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 6),
+        TextFormField(
+          controller: controller,
+          maxLines: 5,
+          style: t.mono(size: 11),
+          decoration: InputDecoration(
+            isDense: true,
+            filled: true,
+            fillColor: t.surfaceSunken,
+            hintText: '-----BEGIN OPENSSH PRIVATE KEY-----',
+            hintStyle: t.mono(size: 11, color: t.textTertiary),
+            contentPadding: const EdgeInsets.all(10),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+              borderSide: BorderSide(color: t.border),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+              borderSide: BorderSide(color: t.border),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(ui.AppTheme.radiusMd),
+              borderSide: BorderSide(color: t.accent, width: 1.4),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// _SessionTab — data class for an open SSH session tab
+// ═══════════════════════════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════════════════════════
+// _SettingsSeg — compact segmented control for settings rows
+// ═══════════════════════════════════════════════════════════════════
+
+class _SettingsSeg extends StatelessWidget {
+  final List<String> labels;
+  final int selected;
+  final void Function(int) onSelect;
+
+  const _SettingsSeg({
+    required this.labels,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+    return Container(
+      height: 28,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: t.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: labels.asMap().entries.map((e) {
+          final i = e.key;
+          final label = e.value;
+          final isOn = i == selected;
+          return MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => onSelect(i),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 110),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                height: 24,
+                decoration: BoxDecoration(
+                  color: isOn ? t.surfaceElevated : Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                  boxShadow: isOn
+                      ? [BoxShadow(color: Colors.black.withValues(alpha: 0.10), blurRadius: 2, offset: const Offset(0, 1))]
+                      : [],
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: isOn ? FontWeight.w600 : FontWeight.w500,
+                    color: isOn ? t.textPrimary : t.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+class _SessionTab {
+  final String id;
+  final String name;
+  final String type; // 'ssh' or 'sql_*'
+  final Map<String, dynamic> conn;
+  final GlobalKey terminalKey;
+  bool isLive;
+
+  _SessionTab({
+    required this.id,
+    required this.name,
+    required this.type,
+    required this.conn,
+  })  : terminalKey = GlobalKey(),
+        isLive = false;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// _SessionTabItem — individual tab pill in the session tab bar
+// ═══════════════════════════════════════════════════════════════════
+
+class _SessionTabItem extends StatefulWidget {
+  final String label;
+  final bool isActive;
+  final bool isLive;
+  final bool isHome;
+  final VoidCallback onSelect;
+  final VoidCallback? onClose;
+
+  const _SessionTabItem({
+    required this.label,
+    required this.isActive,
+    this.isLive = false,
+    this.isHome = false,
+    required this.onSelect,
+    this.onClose,
+  });
+
+  @override
+  State<_SessionTabItem> createState() => _SessionTabItemState();
+}
+
+class _SessionTabItemState extends State<_SessionTabItem> {
+  bool _hover = false;
+  bool _closeHover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = ui.AppTheme.of(context);
+
+    // Active: surface fill. Hover: subtle elevated fill. Else: transparent.
+    final bgColor = widget.isActive
+        ? t.surfaceElevated
+        : _hover
+            ? t.surfaceElevated.withValues(alpha: 0.55)
+            : Colors.transparent;
+
+    final textColor = widget.isActive
+        ? t.textPrimary
+        : t.textSecondary;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() {
+        _hover = false;
+        _closeHover = false;
+      }),
+      child: GestureDetector(
+        onTap: widget.onSelect,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          constraints: const BoxConstraints(minWidth: 72, maxWidth: 160),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Status dot (connection tabs only)
+              if (!widget.isHome) ...[
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: widget.isLive
+                        ? const Color(0xFF30D158)
+                        : t.textTertiary.withValues(alpha: 0.45),
+                    shape: BoxShape.circle,
+                    boxShadow: widget.isLive
+                        ? [BoxShadow(color: const Color(0xFF30D158).withValues(alpha: 0.45), blurRadius: 5)]
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              // Label
+              Flexible(
+                child: Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: widget.isActive ? FontWeight.w500 : FontWeight.w400,
+                    color: textColor,
+                    height: 1.0,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                ),
+              ),
+              // Close × (always visible, home tab included)
+              const SizedBox(width: 5),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _closeHover = true),
+                onExit: (_) => setState(() => _closeHover = false),
+                child: GestureDetector(
+                  onTap: widget.onClose,
+                  behavior: HitTestBehavior.opaque,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 80),
+                    width: 14,
+                    height: 14,
+                    decoration: BoxDecoration(
+                      color: _closeHover
+                          ? t.borderStrong.withValues(alpha: 0.5)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 10,
+                      color: _closeHover
+                          ? t.textPrimary
+                          : t.textTertiary.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -38,8 +38,8 @@ class WindowsTerminalWrapper extends StatefulWidget {
 class _WindowsTerminalWrapperState extends State<WindowsTerminalWrapper> {
   late FocusNode _inputFocusNode;
   late TextEditingController _inputController;
-  bool _isComposing = false;
-  String _composingText = '';
+  final bool _isComposing = false;
+  final String _composingText = '';
 
   @override
   void initState() {

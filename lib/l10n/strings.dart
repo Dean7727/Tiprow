@@ -342,6 +342,139 @@ const Map<String, Map<String, String>> _catalog = {
     'ja': 'Ctrl+N で最初のホストを追加します。',
   },
 
+  // ─── Sidebar nav labels ───────────────────────────────────────────────
+  'nav.connections': {
+    'en': 'Connections',
+    'zh-TW': '連線',
+    'ja': '接続',
+  },
+  'nav.sshkeys': {
+    'en': 'Keys',
+    'zh-TW': '金鑰',
+    'ja': '鍵',
+  },
+  'nav.ai': {
+    'en': 'AI',
+    'zh-TW': 'AI整合',
+    'ja': 'AI統合',
+  },
+  'nav.git': {
+    'en': 'Git Repo',
+    'zh-TW': 'Git Repo',
+    'ja': 'Git Repo',
+  },
+  'nav.theme': {
+    'en': 'Theme',
+    'zh-TW': '主題',
+    'ja': 'テーマ',
+  },
+
+  // ─── Sidebar tree ─────────────────────────────────────────────────────
+  'sidebar.servers': {
+    'en': 'Servers',
+    'zh-TW': '伺服器',
+    'ja': 'サーバー',
+  },
+  'sidebar.no_connections': {
+    'en': 'No connections — Ctrl+N to create',
+    'zh-TW': '尚無連線 — Ctrl+N 新增',
+    'ja': '接続なし — Ctrl+N で作成',
+  },
+  'sidebar.no_matches': {
+    'en': 'No matches',
+    'zh-TW': '無符合結果',
+    'ja': '一致なし',
+  },
+
+  // ─── Status bar ───────────────────────────────────────────────────────
+  'statusbar.connections': {
+    'en': 'connections · {n} groups',
+    'zh-TW': '連線 · {n} 組',
+    'ja': '接続 · {n} グループ',
+  },
+  'statusbar.keys': {
+    'en': 'keys · {n} stored',
+    'zh-TW': '金鑰 · {n} 組',
+    'ja': 'キー · {n} 個',
+  },
+  'statusbar.ai': {
+    'en': 'ai · settings',
+    'zh-TW': 'AI · 設定',
+    'ja': 'AI · 設定',
+  },
+  'statusbar.git': {
+    'en': 'git · integration',
+    'zh-TW': 'Git · 整合',
+    'ja': 'Git · 連携',
+  },
+  'statusbar.theme': {
+    'en': 'theme',
+    'zh-TW': '主題',
+    'ja': 'テーマ',
+  },
+  'statusbar.settings': {
+    'en': 'settings',
+    'zh-TW': '設定',
+    'ja': '設定',
+  },
+
+  // ─── Dashboard (ConnectionListPage) ──────────────────────────────────
+  'dashboard.title': {
+    'en': 'Connections',
+    'zh-TW': '連線',
+    'ja': '接続',
+  },
+  'dashboard.subtitle.empty': {
+    'en': 'No connections yet — add a server to get started',
+    'zh-TW': '尚無連線 — 新增一台伺服器開始使用',
+    'ja': 'まだ接続がありません — サーバーを追加してください',
+  },
+  'dashboard.subtitle': {
+    'en': '{count} servers · {keys} keys',
+    'zh-TW': '{count} 台伺服器 · {keys} 組金鑰',
+    'ja': '{count} サーバー · {keys} キー',
+  },
+  'dashboard.add': {
+    'en': 'New connection',
+    'zh-TW': '新增連線',
+    'ja': '新規接続',
+  },
+  'dashboard.recent': {
+    'en': 'Recent',
+    'zh-TW': '最近連線',
+    'ja': '最近の接続',
+  },
+  'dashboard.count': {
+    'en': '{n}',
+    'zh-TW': '{n} 台',
+    'ja': '{n} 台',
+  },
+  'dashboard.filter.all': {
+    'en': 'All',
+    'zh-TW': '全部',
+    'ja': 'すべて',
+  },
+  'dashboard.empty.title': {
+    'en': 'No connections yet',
+    'zh-TW': '尚無連線',
+    'ja': 'まだ接続がありません',
+  },
+  'dashboard.empty.subtitle': {
+    'en': 'Click "New connection" to add your first server',
+    'zh-TW': '點擊「新增連線」加入第一台伺服器',
+    'ja': '「新規接続」をクリックして最初のサーバーを追加',
+  },
+  'sftp.refresh': {
+    'en': 'Refresh',
+    'zh-TW': '重新整理',
+    'ja': '更新',
+  },
+  'home.tab': {
+    'en': 'Home',
+    'zh-TW': '主頁',
+    'ja': 'ホーム',
+  },
+
   // ─── Add / edit connection dialog ─────────────────────────────────────
   'conn.dialog.new': {
     'en': 'New connection',
@@ -480,6 +613,31 @@ const Map<String, Map<String, String>> _catalog = {
     'zh-TW': '已保護',
     'ja': '保護',
   },
+  'sshkeys.export': {
+    'en': 'Export key files',
+    'zh-TW': '匯出金鑰檔案',
+    'ja': '鍵ファイルをエクスポート',
+  },
+  'sshkeys.export_dialog_title': {
+    'en': 'Choose export folder',
+    'zh-TW': '選擇匯出資料夾',
+    'ja': 'エクスポート先フォルダを選択',
+  },
+  'sshkeys.export_ok': {
+    'en': 'Key exported',
+    'zh-TW': '金鑰已匯出',
+    'ja': '鍵をエクスポートしました',
+  },
+  'sshkeys.export_error': {
+    'en': 'Export failed',
+    'zh-TW': '匯出失敗',
+    'ja': 'エクスポート失敗',
+  },
+  'sshkeys.export_no_private': {
+    'en': 'No private key stored for this entry',
+    'zh-TW': '此金鑰沒有儲存私鑰',
+    'ja': 'このエントリには秘密鍵が保存されていません',
+  },
 
   // ─── Git accounts ─────────────────────────────────────────────────────
   'git.title': {
@@ -586,10 +744,20 @@ const Map<String, Map<String, String>> _catalog = {
   },
 
   // ─── Settings / app ───────────────────────────────────────────────────
+  'home.settings': {
+    'en': 'Settings',
+    'zh-TW': '設定',
+    'ja': '設定',
+  },
   'settings.appearance': {
     'en': 'Appearance',
     'zh-TW': '外觀',
     'ja': '外観',
+  },
+  'settings.font_size': {
+    'en': 'Font size',
+    'zh-TW': '字型大小',
+    'ja': 'フォントサイズ',
   },
   'settings.font_family': {
     'en': 'Font family',
@@ -605,6 +773,31 @@ const Map<String, Map<String, String>> _catalog = {
     'en': 'App settings',
     'zh-TW': '應用程式設定',
     'ja': 'アプリ設定',
+  },
+  'settings.theme.title': {
+    'en': 'Appearance',
+    'zh-TW': '外觀',
+    'ja': '外観',
+  },
+  'settings.theme.subtitle': {
+    'en': 'Typography, palette, and shell defaults applied to every new session.',
+    'zh-TW': '字型、色彩配置與預設殼層，套用至每個新工作階段。',
+    'ja': 'タイポグラフィ、カラーパレット、シェルのデフォルトを各新規セッションに適用します。',
+  },
+  'settings.section.typography': {
+    'en': 'TYPOGRAPHY',
+    'zh-TW': '字型',
+    'ja': 'タイポグラフィ',
+  },
+  'settings.section.terminal_theme': {
+    'en': 'TERMINAL THEME',
+    'zh-TW': '終端機主題',
+    'ja': 'ターミナルテーマ',
+  },
+  'settings.section.shell': {
+    'en': 'SHELL',
+    'zh-TW': '殼層',
+    'ja': 'シェル',
   },
   'settings.language.section': {
     'en': 'LANGUAGE',
@@ -834,5 +1027,788 @@ const Map<String, Map<String, String>> _catalog = {
     'en': 'Scrollback cleared',
     'zh-TW': '滾動緩衝區已清除',
     'ja': 'スクロールバッファをクリアしました',
+  },
+
+  // ─── Git panel (floating in-terminal panel) ───────────────────────────
+  'git.account': {
+    'en': 'ACCOUNT',
+    'zh-TW': '帳號',
+    'ja': 'アカウント',
+  },
+  'git.no_token_hint': {
+    'en': 'Add a token on the Git tab first.',
+    'zh-TW': '請先在 Git 分頁新增 Token。',
+    'ja': 'Gitタブでトークンを追加してください。',
+  },
+  'git.account_hint': {
+    'en': 'Use this account for the next git command.',
+    'zh-TW': '此帳號將用於下一個 Git 指令。',
+    'ja': '次のgitコマンドにこのアカウントを使用します。',
+  },
+  'git.actions': {
+    'en': 'ACTIONS',
+    'zh-TW': '動作',
+    'ja': 'アクション',
+  },
+  'git.action.clone': {
+    'en': 'Clone a repo…',
+    'zh-TW': 'Clone 儲存庫…',
+    'ja': 'リポジトリをClone…',
+  },
+  'git.action.pull': {
+    'en': 'Pull',
+    'zh-TW': 'Pull',
+    'ja': 'Pull',
+  },
+  'git.action.push': {
+    'en': 'Push',
+    'zh-TW': 'Push',
+    'ja': 'Push',
+  },
+  'git.action.status': {
+    'en': 'Status',
+    'zh-TW': '狀態',
+    'ja': 'ステータス',
+  },
+  'git.action.log': {
+    'en': 'Log (last 20)',
+    'zh-TW': '日誌（最新 20 筆）',
+    'ja': 'ログ（最新20件）',
+  },
+  'git.action.commit': {
+    'en': 'Commit…',
+    'zh-TW': 'Commit…',
+    'ja': 'Commit…',
+  },
+  'git.action.diff': {
+    'en': 'Diff',
+    'zh-TW': '差異',
+    'ja': 'Diff',
+  },
+  'git.action.branches': {
+    'en': 'Branches',
+    'zh-TW': '分支',
+    'ja': 'ブランチ',
+  },
+  'git.token_note': {
+    'en': 'Token injected just-in-time.\nNothing is written on the remote.',
+    'zh-TW': 'Token 即時注入。\n不會寫入遠端。',
+    'ja': 'トークンはジャストインタイムで注入。\nリモートには書き込みません。',
+  },
+
+  // ─── Git account dialog ───────────────────────────────────────────────
+  'git.dialog.add_title': {
+    'en': 'Add Git account',
+    'zh-TW': '新增 Git 帳號',
+    'ja': 'Gitアカウントを追加',
+  },
+  'git.dialog.edit_title': {
+    'en': 'Edit Git account',
+    'zh-TW': '編輯 Git 帳號',
+    'ja': 'Gitアカウントを編集',
+  },
+  'git.dialog.subtitle': {
+    'en': 'Tokens stay local. Tiprow pipes them through SSH when you run git.',
+    'zh-TW': 'Token 儲存於本機。執行 git 時，Tiprow 透過 SSH 傳遞。',
+    'ja': 'トークンはローカルに保存。git実行時、TiprowがSSH経由で送信します。',
+  },
+  'git.dialog.add_account': {
+    'en': 'Add account',
+    'zh-TW': '新增帳號',
+    'ja': 'アカウントを追加',
+  },
+  'git.dialog.provider': {
+    'en': 'PROVIDER',
+    'zh-TW': '提供者',
+    'ja': 'プロバイダー',
+  },
+  'git.dialog.identity': {
+    'en': 'IDENTITY',
+    'zh-TW': '身分',
+    'ja': 'アイデンティティ',
+  },
+  'git.dialog.token': {
+    'en': 'TOKEN',
+    'zh-TW': 'TOKEN',
+    'ja': 'トークン',
+  },
+  'git.dialog.host': {
+    'en': 'Host',
+    'zh-TW': '主機',
+    'ja': 'ホスト',
+  },
+  'git.dialog.username': {
+    'en': 'Username',
+    'zh-TW': '使用者名稱',
+    'ja': 'ユーザー名',
+  },
+  'git.dialog.label_optional': {
+    'en': 'Label (optional)',
+    'zh-TW': '標籤（選填）',
+    'ja': 'ラベル（任意）',
+  },
+  'git.dialog.access_token': {
+    'en': 'Access token',
+    'zh-TW': '存取 Token',
+    'ja': 'アクセストークン',
+  },
+  'git.dialog.validate': {
+    'en': 'Validate',
+    'zh-TW': '驗證',
+    'ja': '検証',
+  },
+  'git.dialog.hide': {
+    'en': 'Hide',
+    'zh-TW': '隱藏',
+    'ja': '非表示',
+  },
+  'git.dialog.show': {
+    'en': 'Show',
+    'zh-TW': '顯示',
+    'ja': '表示',
+  },
+  'git.dialog.paste': {
+    'en': 'Paste from clipboard',
+    'zh-TW': '從剪貼簿貼上',
+    'ja': 'クリップボードから貼り付け',
+  },
+
+  // ─── AI panel (home screen right panel) ──────────────────────────────
+  'ai.no_models': {
+    'en': 'No models available',
+    'zh-TW': '沒有可用的模型',
+    'ja': '使用可能なモデルがありません',
+  },
+  'ai.font_size': {
+    'en': 'Font size',
+    'zh-TW': '字型大小',
+    'ja': 'フォントサイズ',
+  },
+
+  // ─── AI settings page ─────────────────────────────────────────────────
+  'ai.settings.title': {
+    'en': 'AI provider',
+    'zh-TW': 'AI 服務商',
+    'ja': 'AI プロバイダー',
+  },
+  'ai.settings.subtitle': {
+    'en': "Choose which AI provider powers Tiprow's inline AI. Keys are stored in your OS keychain.",
+    'zh-TW': '選擇 Tiprow AI 功能使用的服務商，API 金鑰儲存在作業系統金鑰圈中。',
+    'ja': 'TiprowのインラインAIに使用するプロバイダーを選択してください。キーはOSキーチェーンに保存されます。',
+  },
+  'ai.section.provider': {
+    'en': 'Provider',
+    'zh-TW': '服務商',
+    'ja': 'プロバイダー',
+  },
+  'ai.engine.label': {
+    'en': 'AI engine',
+    'zh-TW': 'AI 引擎',
+    'ja': 'AIエンジン',
+  },
+  'ai.engine.description': {
+    'en': 'Choose which AI provider to use.',
+    'zh-TW': '選擇 AI 服務商。',
+    'ja': '使用するAIプロバイダーを選択します。',
+  },
+  'ai.section.credentials': {
+    'en': 'Credentials',
+    'zh-TW': '憑證',
+    'ja': '認証情報',
+  },
+  'ai.auth.label': {
+    'en': 'Authentication',
+    'zh-TW': '驗證方式',
+    'ja': '認証方法',
+  },
+  'ai.auth.description': {
+    'en': 'Choose how you want to authenticate with the provider.',
+    'zh-TW': '選擇與服務商的驗證方式。',
+    'ja': 'プロバイダーとの認証方法を選択してください。',
+  },
+  'ai.api_key.label': {
+    'en': 'API key',
+    'zh-TW': 'API 金鑰',
+    'ja': 'APIキー',
+  },
+  'ai.api_key.description': {
+    'en': 'Saved to your OS keychain — never written to disk in plaintext.',
+    'zh-TW': '已儲存至作業系統金鑰圈，不會以明文寫入磁碟。',
+    'ja': 'OSキーチェーンに保存。平文でディスクに書き込まれることはありません。',
+  },
+  'ai.setup_token.label': {
+    'en': 'Setup token',
+    'zh-TW': '設定 Token',
+    'ja': 'セットアップトークン',
+  },
+  'ai.setup_token.description': {
+    'en': 'Run `claude setup-token` and paste the result here.',
+    'zh-TW': '執行 `claude setup-token` 並將結果貼於此。',
+    'ja': '`claude setup-token` を実行して結果をここに貼り付けてください。',
+  },
+  'ai.proxy_url.label': {
+    'en': 'Claude proxy URL',
+    'zh-TW': 'Claude Proxy 網址',
+    'ja': 'ClaudeプロキシURL',
+  },
+  'ai.proxy_url.description': {
+    'en': 'Setup tokens require a local proxy (claude-max-api-proxy).',
+    'zh-TW': '設定 Token 需要本機 Proxy（claude-max-api-proxy）。',
+    'ja': 'セットアップトークンにはローカルプロキシ（claude-max-api-proxy）が必要です。',
+  },
+  'ai.install_proxy.button': {
+    'en': 'Install proxy',
+    'zh-TW': '安裝 Proxy',
+    'ja': 'プロキシをインストール',
+  },
+  'ai.install_proxy.error': {
+    'en': 'Install failed',
+    'zh-TW': '安裝失敗',
+    'ja': 'インストール失敗',
+  },
+  'ai.start_proxy.button': {
+    'en': 'Start proxy',
+    'zh-TW': '啟動 Proxy',
+    'ja': 'プロキシを起動',
+  },
+  'ai.start_proxy.toast': {
+    'en': 'Proxy starting',
+    'zh-TW': 'Proxy 啟動中',
+    'ja': 'プロキシ起動中',
+  },
+  'ai.start_proxy.error': {
+    'en': 'Start failed',
+    'zh-TW': '啟動失敗',
+    'ja': '起動失敗',
+  },
+  'ai.ollama.endpoint.helper': {
+    'en': 'Local mode needs no API key. For Ollama Cloud, add one below.',
+    'zh-TW': '本機模式不需要 API 金鑰。Ollama Cloud 請在下方填入。',
+    'ja': 'ローカルモードはAPIキー不要。Ollama Cloudの場合は下に追加してください。',
+  },
+  'ai.ollama.cloud_key.hint': {
+    'en': 'Leave empty for local mode',
+    'zh-TW': '本機模式請留空',
+    'ja': 'ローカルモードの場合は空欄',
+  },
+  'ai.section.model': {
+    'en': 'Model',
+    'zh-TW': '模型',
+    'ja': 'モデル',
+  },
+  'ai.model.label': {
+    'en': 'Model',
+    'zh-TW': '模型',
+    'ja': 'モデル',
+  },
+  'ai.model.none': {
+    'en': 'No models available',
+    'zh-TW': '找不到可用模型',
+    'ja': '利用可能なモデルがありません',
+  },
+  'ai.status.ready': {
+    'en': 'AI READY',
+    'zh-TW': 'AI 已就緒',
+    'ja': 'AI 準備完了',
+  },
+  'ai.status.not_configured': {
+    'en': 'NOT CONFIGURED',
+    'zh-TW': '尚未設定',
+    'ja': '未設定',
+  },
+  'ai.section.permissions': {
+    'en': 'Agent permissions',
+    'zh-TW': '助理權限',
+    'ja': 'エージェント権限',
+  },
+  'ai.perm.run_commands': {
+    'en': 'Run commands',
+    'zh-TW': '執行指令',
+    'ja': 'コマンドを実行',
+  },
+  'ai.perm.run_commands.desc': {
+    'en': 'Allow the agent to execute shell commands in your terminal.',
+    'zh-TW': '允許 AI 助理在你的終端機執行 Shell 指令。',
+    'ja': 'エージェントがターミナルでシェルコマンドを実行することを許可します。',
+  },
+  'ai.perm.read_files': {
+    'en': 'Read files',
+    'zh-TW': '讀取檔案',
+    'ja': 'ファイルを読む',
+  },
+  'ai.perm.read_files.desc': {
+    'en': 'Allow the agent to read file contents from the current session.',
+    'zh-TW': '允許 AI 助理讀取目前連線的檔案內容。',
+    'ja': '現在のセッションのファイル内容の読み取りを許可します。',
+  },
+  'ai.perm.modify_files': {
+    'en': 'Modify files',
+    'zh-TW': '修改檔案',
+    'ja': 'ファイルを変更',
+  },
+  'ai.perm.modify_files.desc': {
+    'en': 'Allow the agent to write changes back to disk.',
+    'zh-TW': '允許 AI 助理將變更寫入磁碟。',
+    'ja': 'エージェントがディスクに変更を書き込むことを許可します。',
+  },
+  'ai.perm.require_confirm': {
+    'en': 'Require confirmation',
+    'zh-TW': '需要確認',
+    'ja': '確認を要求',
+  },
+  'ai.perm.require_confirm.desc': {
+    'en': 'Prompt before destructive or high-risk actions (rm, force push, sudo).',
+    'zh-TW': '執行高風險操作（rm、force push、sudo）前先詢問確認。',
+    'ja': '破壊的または高リスクな操作（rm、force push、sudo）の前に確認を促します。',
+  },
+
+  // ─── Git page ──────────────────────────────────────────────────────────
+  'git.page.subtitle': {
+    'en': 'Tokens stay local. Tiprow pipes them through SSH when you run git. Nothing is stored on the remote.',
+    'zh-TW': 'Token 儲存於本機。執行 git 時，Tiprow 透過 SSH 傳遞，遠端不會保留任何憑證。',
+    'ja': 'トークンはローカルに保存。git実行時、TiprowがSSH経由で送信します。リモートには保存されません。',
+  },
+  'git.section.accounts': {
+    'en': 'Accounts',
+    'zh-TW': '帳號',
+    'ja': 'アカウント',
+  },
+  'git.empty.line1': {
+    'en': 'No accounts yet — add a personal access token to begin.',
+    'zh-TW': '尚無帳號 — 新增 Personal Access Token 即可開始。',
+    'ja': 'アカウントなし — パーソナルアクセストークンを追加して開始してください。',
+  },
+  'git.empty.line2': {
+    'en': 'Tiprow will never write it to a remote machine.',
+    'zh-TW': 'Token 只會留在本機，Tiprow 不會寫入任何遠端機器。',
+    'ja': 'Tiprowはリモートマシンに書き込みません。',
+  },
+  'git.account.unnamed': {
+    'en': '(unnamed)',
+    'zh-TW': '（未命名）',
+    'ja': '（未命名）',
+  },
+  'git.action.test': {
+    'en': 'Test',
+    'zh-TW': '測試',
+    'ja': 'テスト',
+  },
+  'git.action.refresh': {
+    'en': 'Refresh',
+    'zh-TW': '重新整理',
+    'ja': '更新',
+  },
+  'git.action.edit': {
+    'en': 'Edit',
+    'zh-TW': '編輯',
+    'ja': '編集',
+  },
+  'git.action.remove': {
+    'en': 'Remove',
+    'zh-TW': '移除',
+    'ja': '削除',
+  },
+  'git.toast.removed': {
+    'en': 'Removed',
+    'zh-TW': '已移除',
+    'ja': '削除しました',
+  },
+  'git.toast.token_ok': {
+    'en': 'Token valid',
+    'zh-TW': 'Token 有效',
+    'ja': 'トークン有効',
+  },
+  'git.toast.token_status': {
+    'en': 'Token status',
+    'zh-TW': 'Token 狀態',
+    'ja': 'トークン状態',
+  },
+  'git.status.valid': {
+    'en': 'valid',
+    'zh-TW': '有效',
+    'ja': '有効',
+  },
+  'git.status.expired': {
+    'en': 'EXPIRED',
+    'zh-TW': '已過期',
+    'ja': '期限切れ',
+  },
+  'git.status.rejected': {
+    'en': 'REJECTED',
+    'zh-TW': '已拒絕',
+    'ja': '拒否',
+  },
+  'git.status.network_error': {
+    'en': 'network error',
+    'zh-TW': '網路錯誤',
+    'ja': 'ネットワークエラー',
+  },
+  'git.status.untested': {
+    'en': 'untested',
+    'zh-TW': '未驗證',
+    'ja': '未検証',
+  },
+  'git.time.seconds': {
+    'en': '{n}s ago',
+    'zh-TW': '{n} 秒前',
+    'ja': '{n}秒前',
+  },
+  'git.time.minutes': {
+    'en': '{n}m ago',
+    'zh-TW': '{n} 分鐘前',
+    'ja': '{n}分前',
+  },
+  'git.time.hours': {
+    'en': '{n}h ago',
+    'zh-TW': '{n} 小時前',
+    'ja': '{n}時間前',
+  },
+  'git.time.days': {
+    'en': '{n}d ago',
+    'zh-TW': '{n} 天前',
+    'ja': '{n}日前',
+  },
+  'git.error.username_required': {
+    'en': 'Username required',
+    'zh-TW': '請填入使用者名稱',
+    'ja': 'ユーザー名が必要です',
+  },
+  'git.error.host_required': {
+    'en': 'Host required for custom providers',
+    'zh-TW': '自訂服務商需要填入主機名稱',
+    'ja': 'カスタムプロバイダーにはホストが必要です',
+  },
+
+  // ─── App settings page ────────────────────────────────────────────────
+  'app.settings.title': {
+    'en': 'App settings',
+    'zh-TW': '應用程式設定',
+    'ja': 'アプリ設定',
+  },
+  'app.settings.subtitle': {
+    'en': 'Language, security, and update preferences.',
+    'zh-TW': '語言、安全性及更新偏好設定。',
+    'ja': '言語、セキュリティ、アップデートの設定。',
+  },
+  'settings.section.security': {
+    'en': 'Security',
+    'zh-TW': '安全性',
+    'ja': 'セキュリティ',
+  },
+  'settings.pin.label': {
+    'en': 'PIN lock',
+    'zh-TW': 'PIN 鎖定',
+    'ja': 'PINロック',
+  },
+  'settings.pin.description': {
+    'en': 'Require a 6-digit PIN every time Tiprow launches.',
+    'zh-TW': '每次啟動 Tiprow 時都要求輸入 6 位數 PIN 碼。',
+    'ja': 'Tiprow起動時に6桁のPINを要求します。',
+  },
+  'settings.pin.verify_title': {
+    'en': 'Verify PIN',
+    'zh-TW': '驗證 PIN 碼',
+    'ja': 'PIN確認',
+  },
+  'settings.pin.verify_prompt': {
+    'en': 'Enter your current PIN to disable lock',
+    'zh-TW': '輸入目前的 PIN 碼以關閉鎖定',
+    'ja': 'ロックを無効にするため現在のPINを入力してください',
+  },
+  'settings.pin.disable': {
+    'en': 'Disable',
+    'zh-TW': '關閉',
+    'ja': '無効にする',
+  },
+  'settings.winhello.label': {
+    'en': 'Windows Hello',
+    'zh-TW': 'Windows Hello',
+    'ja': 'Windows Hello',
+  },
+  'settings.winhello.description': {
+    'en': 'Unlock with fingerprint, face, or PIN via Windows Hello.',
+    'zh-TW': '使用 Windows Hello 指紋、臉部或 PIN 解鎖。',
+    'ja': 'Windows Helloで指紋、顔認証、またはPINでロック解除します。',
+  },
+  'settings.winhello.not_configured': {
+    'en': 'Please configure Windows Hello in system settings first.',
+    'zh-TW': '請先在系統設定中設定 Windows Hello。',
+    'ja': 'まずシステム設定でWindows Helloを設定してください。',
+  },
+  'settings.sftp.path.label': {
+    'en': 'Local download path',
+    'zh-TW': '本機下載路徑',
+    'ja': 'ローカルダウンロードパス',
+  },
+  'settings.sftp.path.description': {
+    'en': 'Where SFTP downloads are saved on this machine.',
+    'zh-TW': '此機器上 SFTP 下載的儲存位置。',
+    'ja': 'このマシンにSFTPダウンロードを保存する場所。',
+  },
+  'settings.sftp.browse': {
+    'en': 'Browse',
+    'zh-TW': '瀏覽',
+    'ja': '参照',
+  },
+  'settings.sftp.pick_folder': {
+    'en': 'Pick SFTP download folder',
+    'zh-TW': '選擇 SFTP 下載資料夾',
+    'ja': 'SFTPダウンロードフォルダーを選択',
+  },
+  'settings.db.label': {
+    'en': 'SQLite database',
+    'zh-TW': 'SQLite 資料庫',
+    'ja': 'SQLiteデータベース',
+  },
+  'settings.db.description': {
+    'en': 'The database file that stores all connections, keys, and settings.',
+    'zh-TW': '本機儲存所有連線、金鑰、設定的資料庫檔案。',
+    'ja': 'すべての接続、キー、設定を保存するデータベースファイル。',
+  },
+  'settings.db.loading': {
+    'en': 'Loading…',
+    'zh-TW': '載入中…',
+    'ja': '読み込み中…',
+  },
+  'settings.db.copy_path': {
+    'en': 'Copy path',
+    'zh-TW': '複製路徑',
+    'ja': 'パスをコピー',
+  },
+  'settings.db.open_folder': {
+    'en': 'Open folder',
+    'zh-TW': '開啟資料夾',
+    'ja': 'フォルダーを開く',
+  },
+  'settings.section.updates': {
+    'en': 'Updates',
+    'zh-TW': '更新',
+    'ja': 'アップデート',
+  },
+  'settings.updates.label': {
+    'en': 'Check for updates',
+    'zh-TW': '檢查更新',
+    'ja': 'アップデートを確認',
+  },
+  'settings.updates.description': {
+    'en': 'Pulls release metadata from the Tiprow update server.',
+    'zh-TW': '從 Tiprow 更新伺服器取得版本資訊。',
+    'ja': 'TiprowアップデートサーバーからリリースメタデータをCHECKします。',
+  },
+  'settings.updates.up_to_date': {
+    'en': 'Up to date',
+    'zh-TW': '已是最新版本',
+    'ja': '最新版です',
+  },
+  'settings.updates.check_now': {
+    'en': 'Check now',
+    'zh-TW': '立即檢查',
+    'ja': '今すぐ確認',
+  },
+  'settings.updates.latest': {
+    'en': "You're on the latest version",
+    'zh-TW': '已是最新版本',
+    'ja': '最新バージョンを使用中です',
+  },
+  'settings.updates.check_failed': {
+    'en': 'Update check failed',
+    'zh-TW': '檢查更新失敗',
+    'ja': 'アップデート確認に失敗しました',
+  },
+  'settings.theme.label': {
+    'en': 'Theme mode',
+    'zh-TW': '主題模式',
+    'ja': 'テーマモード',
+  },
+  'settings.theme.description': {
+    'en': 'Switch between light and dark mode.',
+    'zh-TW': '切換深淺模式。',
+    'ja': 'ライト/ダークモードを切り替えます。',
+  },
+  'settings.language.description': {
+    'en': 'Switch the interface language.',
+    'zh-TW': '切換 Tiprow 介面語言。',
+    'ja': 'Tiprowのインターフェース言語を切り替えます。',
+  },
+
+  // ─── Add/Edit connection dialog ───────────────────────────────────────
+  'conn.dialog.add_title': {
+    'en': 'Add connection',
+    'zh-TW': '新增連線',
+    'ja': '接続を追加',
+  },
+  'conn.dialog.edit_title': {
+    'en': 'Edit connection',
+    'zh-TW': '編輯連線',
+    'ja': '接続を編集',
+  },
+  'conn.dialog.subtitle': {
+    'en': 'Credentials are encrypted and stay on this device.',
+    'zh-TW': '憑證經過加密並儲存於本機。',
+    'ja': '認証情報は暗号化されてこのデバイスに保存されます。',
+  },
+  'conn.dialog.section.type': {
+    'en': 'Type',
+    'zh-TW': '類型',
+    'ja': 'タイプ',
+  },
+  'conn.dialog.section.connection': {
+    'en': 'Connection',
+    'zh-TW': '連線',
+    'ja': '接続',
+  },
+  'conn.dialog.section.auth': {
+    'en': 'Auth',
+    'zh-TW': '驗證',
+    'ja': '認証',
+  },
+  'conn.dialog.section.credentials': {
+    'en': 'Credentials',
+    'zh-TW': '憑證',
+    'ja': '認証情報',
+  },
+  'conn.dialog.section.tunnel': {
+    'en': 'Tunnel',
+    'zh-TW': '通道',
+    'ja': 'トンネル',
+  },
+  'conn.dialog.name.label': {
+    'en': 'Name',
+    'zh-TW': '名稱',
+    'ja': '名前',
+  },
+  'conn.dialog.name.hint': {
+    'en': 'My server',
+    'zh-TW': '我的伺服器',
+    'ja': 'マイサーバー',
+  },
+  'conn.dialog.group.label': {
+    'en': 'Group (optional)',
+    'zh-TW': '群組（選填）',
+    'ja': 'グループ（任意）',
+  },
+  'conn.dialog.group.none': {
+    'en': 'No group',
+    'zh-TW': '無群組',
+    'ja': 'グループなし',
+  },
+  'conn.dialog.auth.password': {
+    'en': 'Password',
+    'zh-TW': '密碼',
+    'ja': 'パスワード',
+  },
+  'conn.dialog.auth.ssh_key': {
+    'en': 'SSH Key',
+    'zh-TW': 'SSH 金鑰',
+    'ja': 'SSHキー',
+  },
+  'conn.dialog.no_ssh_keys': {
+    'en': 'No SSH keys — go to SSH Keys to import or generate one.',
+    'zh-TW': '尚無 SSH 金鑰 — 請前往金鑰頁面匯入或產生。',
+    'ja': 'SSHキーがありません — SSH Keysページでインポートまたは生成してください。',
+  },
+  'conn.dialog.no_ssh_connections': {
+    'en': 'No SSH connections — add an SSH connection first.',
+    'zh-TW': '尚無 SSH 連線 — 請先新增 SSH 連線。',
+    'ja': 'SSH接続がありません — まずSSH接続を追加してください。',
+  },
+  'conn.dialog.ssh_connection': {
+    'en': 'SSH connection',
+    'zh-TW': 'SSH 連線',
+    'ja': 'SSH接続',
+  },
+  'conn.dialog.select_ssh': {
+    'en': 'Select SSH connection',
+    'zh-TW': '選擇 SSH 連線',
+    'ja': 'SSH接続を選択',
+  },
+  'conn.dialog.database.label': {
+    'en': 'Database (optional)',
+    'zh-TW': '資料庫（選填）',
+    'ja': 'データベース（任意）',
+  },
+
+  // ─── SSH key dialog ───────────────────────────────────────────────────
+  'sshkey.dialog.edit_title': {
+    'en': 'Edit SSH key',
+    'zh-TW': '編輯 SSH 金鑰',
+    'ja': 'SSHキーを編集',
+  },
+  'sshkey.dialog.edit_subtitle': {
+    'en': 'Update name or passphrase.',
+    'zh-TW': '更新名稱或通行密碼。',
+    'ja': '名前またはパスフレーズを更新します。',
+  },
+  'sshkey.dialog.import_title': {
+    'en': 'Import SSH key',
+    'zh-TW': '匯入 SSH 金鑰',
+    'ja': 'SSHキーをインポート',
+  },
+  'sshkey.dialog.import_subtitle': {
+    'en': 'Paste a PEM private key or pick a file.',
+    'zh-TW': '貼上 PEM 私鑰或選取檔案。',
+    'ja': 'PEMプライベートキーを貼り付けるかファイルを選択します。',
+  },
+  'sshkey.dialog.gen_title': {
+    'en': 'Generate SSH key',
+    'zh-TW': '產生 SSH 金鑰',
+    'ja': 'SSHキーを生成',
+  },
+  'sshkey.dialog.gen_subtitle': {
+    'en': 'A new key pair is created with ssh-keygen.',
+    'zh-TW': '使用 ssh-keygen 產生新的金鑰對。',
+    'ja': 'ssh-keygenで新しいキーペアを作成します。',
+  },
+  'sshkey.dialog.import_button': {
+    'en': 'Import',
+    'zh-TW': '匯入',
+    'ja': 'インポート',
+  },
+  'sshkey.dialog.generate_button': {
+    'en': 'Generate',
+    'zh-TW': '產生',
+    'ja': '生成',
+  },
+  'sshkey.dialog.section.mode': {
+    'en': 'Mode',
+    'zh-TW': '模式',
+    'ja': 'モード',
+  },
+  'sshkey.dialog.section.identity': {
+    'en': 'Identity',
+    'zh-TW': '身分',
+    'ja': 'アイデンティティ',
+  },
+  'sshkey.dialog.key_name': {
+    'en': 'Key name',
+    'zh-TW': '金鑰名稱',
+    'ja': 'キー名',
+  },
+  'sshkey.dialog.section.public_key': {
+    'en': 'Public key',
+    'zh-TW': '公鑰',
+    'ja': '公開鍵',
+  },
+  'sshkey.dialog.section.key_material': {
+    'en': 'Key material',
+    'zh-TW': '金鑰內容',
+    'ja': 'キーマテリアル',
+  },
+  'sshkey.dialog.section.algorithm': {
+    'en': 'Algorithm',
+    'zh-TW': '演算法',
+    'ja': 'アルゴリズム',
+  },
+  'sshkey.export': {
+    'en': 'Export',
+    'zh-TW': '匯出',
+    'ja': 'エクスポート',
+  },
+
+  // ─── Terminal / back button ───────────────────────────────────────────
+  'terminal.back': {
+    'en': 'Back',
+    'zh-TW': '返回',
+    'ja': '戻る',
   },
 };

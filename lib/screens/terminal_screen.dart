@@ -16,6 +16,7 @@ import 'package:xterm/xterm.dart';
 import 'package:flutter_pty/flutter_pty.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:dartssh2/dartssh2.dart';
+import 'package:pointycastle/pointycastle.dart' show BlockCipher, KeyParameter, ParametersWithIV;
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:archive/archive.dart';
@@ -25,13 +26,10 @@ import '../services/localization_service.dart';
 import '../services/ai_service.dart';
 import '../services/db_service.dart';
 import '../services/database_service.dart';
-import '../services/remote_service.dart';
 import '../services/encryption_service.dart';
 import '../services/api_key_service.dart';
 import '../widgets/ai/ai_dialog.dart' show AiDialogController;
 import 'settings_screen.dart';
-import 'vnc_viewer_screen.dart';
-import 'rdp_connection_screen.dart';
 
 class TerminalScreen extends StatefulWidget {
   final User user;
@@ -79,7 +77,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   // Multi-terminal tabs
-  List<TerminalTab> _terminalTabs = [];
+  final List<TerminalTab> _terminalTabs = [];
   int _activeTerminalTabIndex = 0;
 
   // Legacy terminal references (will point to active tab)
@@ -151,10 +149,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // SSH client
   SSHClient? _sshClient;
   SSHSession? _sshSession;
-
-  // Remote connections (RDP/VNC)
-  final _remoteService = RemoteService();
-  List<RemoteConnection> _remoteConnections = [];
 
   // File transfer - 追蹤最後使用的本地目錄
   String? _lastLocalDirectory;
@@ -825,7 +819,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   final _aiInputController = TextEditingController();
   final _aiService = AIService();
   bool _aiProcessing = false;
-  List<AIMessage> _aiMessages = [];
+  final List<AIMessage> _aiMessages = [];
   // 可用模型列表 (從後台 API 動態獲取)
   List<String> _availableAIModels = ['llama3.2'];  // 預設模型
   /// AI Agent Modes: 'work', 'web', 'remote'
@@ -875,7 +869,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   TerminalTab? _pendingAgentTab;
   String? _pendingAgentTask;
   // Web 瀏覽器模式狀態
-  List<WebTab> _webTabs = [];
+  final List<WebTab> _webTabs = [];
   int _activeWebTabIndex = 0;
   final _urlController = TextEditingController();
   webview.WebviewController? _webviewController;
@@ -2184,12 +2178,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
   List<String> _databases = [];
   List<String> _tables = [];
   String? _currentTableName;  // 當前查詢的資料表名稱
-  Map<String, Map<int, Map<String, String>>> _editedCells = {};  // 表名 -> 行索引 -> 欄位名 -> 新值
+  final Map<String, Map<int, Map<String, String>>> _editedCells = {};  // 表名 -> 行索引 -> 欄位名 -> 新值
   List<List<String>>? _originalRows;  // 原始資料（用於比較變更）
   int _currentTabIndex = 0;
   bool _isConnecting = false;
   bool _connectionCancelled = false;
-  bool _dbSidebarCollapsed = false;
+  final bool _dbSidebarCollapsed = false;
   String _screenshotSavePath = '';
 
   @override
@@ -2286,12 +2280,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ? extra['ssh_key_id'] as int
               : int.tryParse(extra['ssh_key_id']?.toString() ?? '');
           sshKeyName = extra['ssh_key_name']?.toString();
-        } catch (e) {
-          debugPrint('[AutoConnect] extra_config parse failed: $e');
-        }
+        } catch (_) {}
       }
-      debugPrint(
-          '[AutoConnect] host=$h port=$p user=$u pwLen=${pw.length} authMode=$authMode sshKeyId=$sshKeyId sshKeyName=$sshKeyName');
       if (h.isEmpty || u.isEmpty) {
         if (_terminalTabs.isNotEmpty) {
           final tab = _terminalTabs[_activeTerminalTabIndex];
@@ -2306,8 +2296,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       try {
         await _connectSSH(h, p, u, pw,
             sshKeyId: sshKeyId, authMode: authMode, sshKeyName: sshKeyName);
-      } catch (e, st) {
-        debugPrint('[AutoConnect] _connectSSH threw: $e\n$st');
+      } catch (e) {
         if (_terminalTabs.isNotEmpty) {
           _terminalTabs[_activeTerminalTabIndex]
               .terminal
@@ -2588,14 +2577,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
         _showAILogs();
         return true;
       }
-      if (key == LogicalKeyboardKey.keyV) {
-        _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true);
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyR) {
-        _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true);
-        return true;
-      }
       if (key == LogicalKeyboardKey.keyB) {
         _showNewDatabaseDialog();
         return true;
@@ -2630,14 +2611,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
       if (key == LogicalKeyboardKey.keyA) {
         _showAILogs();
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyV) {
-        _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true);
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyR) {
-        _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true);
         return true;
       }
       if (key == LogicalKeyboardKey.keyB) {
@@ -2937,10 +2910,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'sessions': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyS, label: '⌘⇧S'),
           'model_logs': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyA, label: '⌘⇧A'),
 
-          // === 遠端桌面 ===
-          'vnc_remote': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyV, label: '⌘⇧V'),
-          'rdp_remote': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyR, label: '⌘⇧R'),
-
           // === 資料庫 ===
           'database_editor': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyD, label: '⌘⇧D'),
           'new_database': ShortcutConfig(meta: true, shift: true, key: LogicalKeyboardKey.keyB, label: '⌘⇧B'),
@@ -2997,10 +2966,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
           'language': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyL, label: 'Alt+Shift+L'),
           'sessions': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyS, label: 'Alt+Shift+S'),
           'model_logs': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Alt+Shift+A'),
-
-          // === 遠端桌面 ===
-          'vnc_remote': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Alt+Shift+V'),
-          'rdp_remote': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyR, label: 'Alt+Shift+R'),
 
           // === 資料庫 ===
           'database_editor': ShortcutConfig(alt: true, shift: true, key: LogicalKeyboardKey.keyD, label: 'Alt+Shift+D'),
@@ -3140,24 +3105,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _availableAIModels = models;
     }
     print('[AI Init] isAvailable=${_aiService.isAvailable}, hasPermission=${_aiService.hasPermission}, tier=${_aiService.tier}, model=${_aiService.modelName}, availableModels=$_availableAIModels');
-    await _loadRemoteConnections();
     setState(() {}); // Refresh UI after AI status is checked
-  }
-
-  Future<void> _loadRemoteConnections() async {
-    try {
-      print('[Remote] Loading remote connections...');
-      final connections = await _remoteService.getConnections();
-      print('[Remote] Loaded ${connections.length} connections');
-      if (mounted) {
-        setState(() {
-          _remoteConnections = connections;
-        });
-        print('[Remote] setState completed, _remoteConnections.length = ${_remoteConnections.length}');
-      }
-    } catch (e) {
-      print('[Terminal] Error loading remote connections: $e');
-    }
   }
 
   Future<void> _loadSettings() async {
@@ -3291,13 +3239,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
   Future<void> _loadConnections() async {
     final prefs = await SharedPreferences.getInstance();
 
-    debugPrint('[Load] ========== 開始載入連線 (個人版) ==========');
-
     // 初始化加密服務
     final encryption = EncryptionService();
     if (!encryption.isInitialized) {
       encryption.initialize(widget.user.email, widget.user.createdAt);
-      debugPrint('[Load] 加密服務已初始化');
     }
 
     // 載入已刪除的連線記錄
@@ -3333,27 +3278,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
           setState(() {
             _connectionGroups = groups;
           });
-          debugPrint('[Load] 從本地載入 ${groups.length} 個群組');
           return;
         }
       }
-    } catch (e) {
-      debugPrint('[Load] 本地載入失敗: $e');
-    }
+    } catch (_) {}
 
-    // 本地無數據，使用預設群組
     await _setDefaultGroups();
-    debugPrint('[Load] 使用預設群組');
   }
 
   Future<void> _saveConnectionsToLocal() async {
     final prefs = await SharedPreferences.getInstance();
-    // 在保存前記錄密碼狀態
-    for (final g in _connectionGroups) {
-      for (final c in g.connections) {
-        debugPrint('[Save] 連線: ${c.name}, 密碼: ${c.password != null && c.password!.isNotEmpty ? "有(${c.password!.length}字)" : "無"}, sshKeyId: ${c.sshKeyId}');
-      }
-    }
     final groupsJson = jsonEncode(_connectionGroups.map((g) => {
       'name': g.name,
       'iconCode': g.icon.codePoint,
@@ -3370,21 +3304,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }).toList(),
     }).toList());
     await prefs.setString('connection_groups', groupsJson);
-    debugPrint('[Save] 已保存 ${_connectionGroups.length} 個群組到本地');
   }
 
-  // 儲存已刪除的連線 keys
   Future<void> _saveDeletedConnectionKeys() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList('deleted_connection_keys', _deletedConnectionKeys.toList());
   }
 
-  // 載入已刪除的連線 keys
   Future<void> _loadDeletedConnectionKeys() async {
     final prefs = await SharedPreferences.getInstance();
     final keys = prefs.getStringList('deleted_connection_keys') ?? [];
     _deletedConnectionKeys = keys.toSet();
-    debugPrint('[Delete] 載入已刪除連線: ${_deletedConnectionKeys.length} 筆');
   }
 
   Future<void> _setDefaultGroups() async {
@@ -4461,7 +4391,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                   const SizedBox(height: 16),
                   DropdownButtonFormField<String>(
-                    value: selectedType,
+                    initialValue: selectedType,
                     dropdownColor: const Color(0xFF3A3A4E),
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
@@ -4649,7 +4579,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 children: [
                 // 連線類型
                 DropdownButtonFormField<String>(
-                  value: selectedType,
+                  initialValue: selectedType,
                   dropdownColor: const Color(0xFF3A3A4E),
                   style: const TextStyle(color: Colors.white),
                   decoration: InputDecoration(
@@ -4749,7 +4679,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       // 如果 selectedSshKeyId 不在列表中但不為 null，顯示警告但不重設
 
                       return DropdownButtonFormField<String>(
-                        value: (selectedSshKeyId != null && validKeyIds.contains(selectedSshKeyId))
+                        initialValue: (selectedSshKeyId != null && validKeyIds.contains(selectedSshKeyId))
                             ? selectedSshKeyId
                             : null,
                         dropdownColor: const Color(0xFF3A3A4E),
@@ -4853,7 +4783,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
               final connKey = '${conn.name}:${conn.host}:${conn.port.toString()}';
               _deletedConnectionKeys.add(connKey);
               await _saveDeletedConnectionKeys();
-              debugPrint('[Delete] 已記錄刪除: $connKey, 目前已刪除列表: $_deletedConnectionKeys');
 
               // 個人版：不需要從伺服器刪除
               setState(() {
@@ -5534,8 +5463,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
               itemBuilder: (context) => _availableAIModels.map((model) {
                 // 模型名稱對應的友好顯示名稱
                 String displayName = model;
-                if (model.contains('claude-3-5-sonnet')) displayName = 'Claude 3.5 Sonnet';
-                else if (model.contains('claude-3-opus')) displayName = 'Claude 3 Opus';
+                if (model.contains('claude-3-5-sonnet')) {
+                  displayName = 'Claude 3.5 Sonnet';
+                } else if (model.contains('claude-3-opus')) displayName = 'Claude 3 Opus';
                 else if (model == 'gpt-4o') displayName = 'GPT-4o';
                 else if (model == 'gpt-4o-mini') displayName = 'GPT-4o Mini';
                 else if (model == 'gpt-4') displayName = 'GPT-4';
@@ -5555,24 +5485,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
           const Spacer(),
           // 權限選擇下拉選單 - 精簡模式只顯示圖示
           PopupMenuButton<String>(
-            child: Container(
-              padding: EdgeInsets.symmetric(horizontal: isCompactMode ? 6 : 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: permissionColor.withOpacity(0.2),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(permissionIcon, size: 16, color: permissionColor),
-                  if (!isCompactMode) ...[
-                    const SizedBox(width: 6),
-                    Text(permissionLabel, style: TextStyle(color: permissionColor, fontSize: 14, fontWeight: FontWeight.w500)),
-                  ],
-                  Icon(Icons.arrow_drop_down, size: 18, color: permissionColor),
-                ],
-              ),
-            ),
             tooltip: isCompactMode ? permissionLabel : null,
             onSelected: (level) {
               setState(() => _aiPermissionLevel = level);
@@ -5595,11 +5507,28 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 Text('完整權限', style: TextStyle(fontSize: 15)),
               ])),
             ],
+            child: Container(
+              padding: EdgeInsets.symmetric(horizontal: isCompactMode ? 6 : 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: permissionColor.withOpacity(0.2),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(permissionIcon, size: 16, color: permissionColor),
+                  if (!isCompactMode) ...[
+                    const SizedBox(width: 6),
+                    Text(permissionLabel, style: TextStyle(color: permissionColor, fontSize: 14, fontWeight: FontWeight.w500)),
+                  ],
+                  Icon(Icons.arrow_drop_down, size: 18, color: permissionColor),
+                ],
+              ),
+            ),
           ),
           const SizedBox(width: 4),
           // 位置切換
           PopupMenuButton<String>(
-            child: Icon(Icons.dashboard_customize, size: 18, color: Colors.grey.shade400),
             tooltip: '面板位置',
             onSelected: (pos) {
               setState(() => _aiPanelPosition = pos);
@@ -5612,6 +5541,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               PopupMenuItem(value: 'left', child: Text('左側', style: TextStyle(fontSize: 14))),
               PopupMenuItem(value: 'window', child: Text('浮動視窗', style: TextStyle(fontSize: 14))),
             ],
+            child: Icon(Icons.dashboard_customize, size: 18, color: Colors.grey.shade400),
           ),
           const SizedBox(width: 2),
           // 關閉
@@ -6967,10 +6897,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
             _MenuItem(t('file_transfer'), Icons.swap_horiz, () => _showFileTransfer(), shortcut: 'Alt+T'),
             _MenuItem(t('port_forwarding'), Icons.settings_ethernet, () => _showPortForwarding(), shortcut: 'Alt+F'),
             _MenuDivider(),
-            // 遠端桌面
-            _MenuItem(t('vnc_remote'), Icons.desktop_windows, () => _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: true), shortcut: 'Alt+Shift+V'),
-            _MenuItem(t('rdp_remote'), Icons.computer, () => _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: true), shortcut: 'Alt+Shift+R'),
-            _MenuDivider(),
             // Git 憑證管理
             _MenuItem('Git 憑證管理', Icons.key, () => _showGitCredentialManager(), shortcut: 'Alt+J'),
             _MenuItem('Git 助手', Icons.terminal, () => _showGitCloneHelper(), shortcut: 'Alt+Shift+G'),
@@ -7448,11 +7374,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   _buildShortcutRow('工作階段', 'sessions', setDialogState),
                   _buildShortcutRow('模型日誌', 'model_logs', setDialogState),
 
-                  // === 遠端桌面 ===
-                  _buildShortcutSectionHeader('遠端桌面'),
-                  _buildShortcutRow('VNC 遠端桌面', 'vnc_remote', setDialogState),
-                  _buildShortcutRow('RDP 遠端桌面', 'rdp_remote', setDialogState),
-
                   // === 資料庫 ===
                   _buildShortcutSectionHeader('資料庫'),
                   _buildShortcutRow('新增資料庫', 'new_database', setDialogState),
@@ -7517,10 +7438,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     'language': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyL, label: 'Ctrl+Shift+L'),
                     'sessions': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyS, label: 'Ctrl+Shift+S'),
                     'model_logs': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyA, label: 'Ctrl+Shift+A'),
-
-                    // === 遠端桌面 ===
-                    'vnc_remote': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyV, label: 'Ctrl+Shift+V'),
-                    'rdp_remote': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyR, label: 'Ctrl+Shift+R'),
 
                     // === 資料庫 ===
                     'database_editor': ShortcutConfig(ctrl: true, shift: true, key: LogicalKeyboardKey.keyD, label: 'Ctrl+Shift+D'),
@@ -7733,8 +7650,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
       'language': '語言',
       'sessions': '工作階段',
       'model_logs': '模型日誌',
-      'vnc_remote': 'VNC 遠端',
-      'rdp_remote': 'RDP 遠端',
       'new_database': '新增資料庫',
       'model_permissions': '模型權限',
       'browse_website': '預覽網站',
@@ -7754,7 +7669,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
       '工具': ['file_transfer', 'port_forwarding', 'ssh_keys', 'screenshot', 'sidebar_groups', 'open_ai'],
       '視窗': ['fullscreen', 'toggle_sidebar', 'zoom_in', 'zoom_out', 'zoom_reset'],
       '設定': ['settings', 'theme', 'language', 'sessions', 'model_logs'],
-      '遠端': ['vnc_remote', 'rdp_remote'],
       '資料庫': ['database_editor', 'new_database', 'model_permissions'],
       '其他': ['browse_website', 'check_updates', 'about', 'terminal_1', 'terminal_2', 'terminal_3', 'terminal_4'],
     };
@@ -7770,12 +7684,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
           bool isKeyHighlighted(String keyName, {bool isCtrl = false, bool isShift = false, bool isAlt = false}) {
             if (selectedConfig == null) return false;
 
-            String configKeyName = _getKeyName(selectedConfig!.key);
+            String configKeyName = _getKeyName(selectedConfig.key);
 
             // 檢查修飾鍵
-            if (isCtrl) return selectedConfig!.ctrl;
-            if (isShift) return selectedConfig!.shift;
-            if (isAlt) return selectedConfig!.alt;
+            if (isCtrl) return selectedConfig.ctrl;
+            if (isShift) return selectedConfig.shift;
+            if (isAlt) return selectedConfig.alt;
 
             // 檢查主按鍵
             return configKeyName == keyName;
@@ -8531,7 +8445,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     // Terminal 內容區 (分頁 + 終端) - 不使用 Expanded 包裝，因為可能會放入 Stack
     Widget terminalView = Column(
       children: [
-        // Tab Bar (Fluent 風格)
+        // Tab Bar (嵌入模式隱藏 — 上層 home_screen 已有 session tab bar)
+        if (!widget.embeddedMode)
         Container(
           height: 38,
           decoration: BoxDecoration(
@@ -8966,8 +8881,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // 純終端機視圖 (不含 AI)
   Widget _buildPureTerminalView() {
     final isHighlighted = _highlightedComponent == 'background';
-    // 調試輸出
-    debugPrint('[Terminal] Building pure terminal view, customBackgroundImage: $customBackgroundImage');
     return Stack(
       children: [
         // 終端機背景圖片層
@@ -8987,8 +8900,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         Listener(
           onPointerSignal: (event) {
             if (event is PointerScrollEvent && HardwareKeyboard.instance.isControlPressed) {
-              if (event.scrollDelta.dy < 0) _zoomIn();
-              else if (event.scrollDelta.dy > 0) _zoomOut();
+              if (event.scrollDelta.dy < 0) {
+                _zoomIn();
+              } else if (event.scrollDelta.dy > 0) _zoomOut();
             }
           },
           child: Listener(
@@ -10461,8 +10375,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                   itemBuilder: (context) => _availableAIModels.map((model) {
                     String displayName = model;
-                    if (model.contains('claude-3-5-sonnet')) displayName = 'Claude 3.5 Sonnet';
-                    else if (model.contains('claude-3-opus')) displayName = 'Claude 3 Opus';
+                    if (model.contains('claude-3-5-sonnet')) {
+                      displayName = 'Claude 3.5 Sonnet';
+                    } else if (model.contains('claude-3-opus')) displayName = 'Claude 3 Opus';
                     else if (model == 'gpt-4o') displayName = 'GPT-4o';
                     else if (model == 'gpt-4o-mini') displayName = 'GPT-4o Mini';
                     else if (model == 'gpt-4') displayName = 'GPT-4';
@@ -11501,7 +11416,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   // Agent 執行歷史
   List<Map<String, dynamic>> _agentHistory = [];
   String? _currentAgentTask;
-  bool _agentAutoExecute = true;  // 自動執行模式
+  final bool _agentAutoExecute = true;  // 自動執行模式
 
   // 發送 Tab AI 訊息 - Agent 模式
   Future<void> _sendTabAIMessage(TerminalTab tab) async {
@@ -12315,7 +12230,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       output = afterContent.substring(beforeLength);
       // 限制輸出長度
       if (output.length > 1500) {
-        output = output.substring(0, 1500) + '\n... (truncated)';
+        output = '${output.substring(0, 1500)}\n... (truncated)';
       }
     }
 
@@ -12943,11 +12858,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                 style: TextStyle(color: _lastQueryResult!.success ? Colors.grey.shade500 : Colors.red.shade400),
                               ),
                             )
-                          : Scrollbar(
+                          : SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
                               child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: SingleChildScrollView(
-                                  child: DataTable(
+                                child: DataTable(
                                     headingRowHeight: 36,
                                     dataRowMinHeight: 32,
                                     dataRowMaxHeight: 32,
@@ -13001,7 +12915,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                   ),
                                 ),
                               ),
-                            ),
                 ),
               ],
             ),
@@ -13535,166 +13448,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
-  Widget _buildRemoteSection() {
-    final rdpConnections = _remoteConnections.where((c) => c.type == 'rdp').toList();
-    final vncConnections = _remoteConnections.where((c) => c.type == 'vnc').toList();
-
-    return Theme(
-      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
-        leading: Icon(Icons.desktop_windows, size: 18, color: Colors.purple.shade300),
-        title: Row(
-          children: [
-            Text(
-              t('remote'),
-              style: TextStyle(color: themeForeground, fontSize: 12),
-            ),
-            const Spacer(),
-            // 新增遠端連線按鈕
-            PopupMenuButton<String>(
-              icon: Icon(Icons.add, size: 16, color: Colors.purple.shade300),
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-              color: themeDialog,
-              tooltip: '新增遠端連線',
-              onSelected: (value) {
-                if (value == 'vnc') {
-                  _showRemoteConnectionDialog(null, defaultType: 'vnc', quickConnect: false);
-                } else if (value == 'rdp') {
-                  _showRemoteConnectionDialog(null, defaultType: 'rdp', quickConnect: false);
-                }
-              },
-              itemBuilder: (context) => [
-                PopupMenuItem(
-                  value: 'vnc',
-                  child: Row(
-                    children: [
-                      Icon(Icons.screen_share, size: 16, color: Colors.green.shade300),
-                      const SizedBox(width: 8),
-                      Text('VNC 連線', style: TextStyle(color: themeForeground, fontSize: 12)),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'rdp',
-                  child: Row(
-                    children: [
-                      Icon(Icons.computer, size: 16, color: Colors.blue.shade300),
-                      const SizedBox(width: 8),
-                      Text('RDP 連線', style: TextStyle(color: themeForeground, fontSize: 12)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-        tilePadding: const EdgeInsets.only(left: 8, right: 8),
-        childrenPadding: EdgeInsets.zero,
-        iconColor: Colors.purple.shade300,
-        collapsedIconColor: Colors.purple.shade300.withOpacity(0.7),
-        shape: const RoundedRectangleBorder(),
-        collapsedShape: const RoundedRectangleBorder(),
-        initiallyExpanded: true,
-        children: [
-          // RDP Connections
-          if (rdpConnections.isNotEmpty)
-            ExpansionTile(
-              leading: Icon(Icons.computer, size: 16, color: Colors.blue.shade300),
-              title: Text('RDP (${rdpConnections.length})', style: TextStyle(color: themeForeground, fontSize: 11)),
-              tilePadding: const EdgeInsets.only(left: 20, right: 8),
-              childrenPadding: EdgeInsets.zero,
-              iconColor: Colors.blue.shade300,
-              collapsedIconColor: Colors.blue.shade300.withOpacity(0.7),
-              shape: const RoundedRectangleBorder(),
-              collapsedShape: const RoundedRectangleBorder(),
-              initiallyExpanded: true,
-              children: rdpConnections.map((conn) => _buildRemoteConnectionItem(conn)).toList(),
-            ),
-
-          // VNC Connections
-          if (vncConnections.isNotEmpty)
-            ExpansionTile(
-              leading: Icon(Icons.screen_share, size: 16, color: Colors.green.shade300),
-              title: Text('VNC (${vncConnections.length})', style: TextStyle(color: themeForeground, fontSize: 11)),
-              tilePadding: const EdgeInsets.only(left: 20, right: 8),
-              childrenPadding: EdgeInsets.zero,
-              iconColor: Colors.green.shade300,
-              collapsedIconColor: Colors.green.shade300.withOpacity(0.7),
-              shape: const RoundedRectangleBorder(),
-              collapsedShape: const RoundedRectangleBorder(),
-              initiallyExpanded: true,
-              children: vncConnections.map((conn) => _buildRemoteConnectionItem(conn)).toList(),
-            ),
-
-          // 沒有連線時顯示提示
-          if (rdpConnections.isEmpty && vncConnections.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              child: Text(
-                '點擊 + 新增遠端連線',
-                style: TextStyle(color: themeForeground.withOpacity(0.5), fontSize: 11),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRemoteConnectionItem(RemoteConnection conn) {
-    return ListTile(
-      dense: true,
-      visualDensity: const VisualDensity(horizontal: 0, vertical: -4),
-      contentPadding: const EdgeInsets.only(left: 40, right: 8),
-      title: Text(
-        conn.name,
-        style: TextStyle(color: themeForeground, fontSize: 11),
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: Text(
-        '${conn.host}:${conn.port}',
-        style: TextStyle(color: themeForeground.withOpacity(0.5), fontSize: 10),
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: PopupMenuButton<String>(
-        icon: Icon(Icons.more_vert, size: 16, color: themeForeground.withOpacity(0.5)),
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-        color: themeDialog,
-        onSelected: (value) async {
-          if (value == 'edit') {
-            _showEditRemoteConnectionDialog(conn);
-          } else if (value == 'delete') {
-            await _deleteRemoteConnection(conn.id);
-          }
-        },
-        itemBuilder: (context) => [
-          PopupMenuItem(
-            value: 'edit',
-            child: Row(
-              children: [
-                Icon(Icons.edit, size: 16, color: themeForeground),
-                const SizedBox(width: 8),
-                Text(t('edit'), style: TextStyle(color: themeForeground, fontSize: 12)),
-              ],
-            ),
-          ),
-          PopupMenuItem(
-            value: 'delete',
-            child: Row(
-              children: [
-                Icon(Icons.delete, size: 16, color: Colors.red.shade300),
-                const SizedBox(width: 8),
-                Text(t('delete'), style: TextStyle(color: themeForeground, fontSize: 12)),
-              ],
-            ),
-          ),
-        ],
-      ),
-      onTap: () => _connectRemote(conn),
-    );
-  }
-
   // 網頁書籤列表
   Widget _buildWebBookmarksList() {
     return ListView(
@@ -13888,481 +13641,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  Future<void> _connectRemote(RemoteConnection conn) async {
-    _showOverlayToast('正在連線到 ${conn.name}...', Icons.hourglass_empty);
-    debugPrint('[Remote] Connecting to remote: ${conn.name} (id: ${conn.id}, type: ${conn.type})');
-
-    // Get connection details with password
-    final fullConn = await _remoteService.connect(conn.id);
-    if (fullConn == null) {
-      debugPrint('[Remote] Failed to get connection details from server');
-      _showOverlayToast('無法取得連線資訊，請檢查後端服務', Icons.error);
-      return;
-    }
-
-    debugPrint('[Remote] Got full connection: type=${fullConn.type}, host=${fullConn.host}:${fullConn.port}');
-    debugPrint('[Remote] Username: ${fullConn.username}, hasPassword: ${fullConn.password != null && fullConn.password!.isNotEmpty}');
-
-    if (fullConn.type == 'rdp') {
-      // 使用 RDP 連線畫面
-      _showOverlayToast('正在啟動 RDP...', Icons.desktop_windows);
-      if (mounted) {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (context) => RDPConnectionScreen(
-              host: fullConn.host,
-              port: fullConn.port,
-              username: fullConn.username,
-              password: fullConn.password,
-              domain: fullConn.domain,
-              connectionName: fullConn.name,
-              fullscreen: fullConn.fullscreen,
-              screenWidth: fullConn.screenWidth,
-              screenHeight: fullConn.screenHeight,
-              colorDepth: fullConn.colorDepth,
-              useWebAccount: fullConn.useWebAccount,
-            ),
-          ),
-        );
-        _showOverlayToast('RDP 連線畫面已開啟', Icons.check);
-      }
-    } else if (fullConn.type == 'vnc') {
-      // 使用內建 VNC 檢視器
-      _showOverlayToast('正在啟動 VNC...', Icons.screen_share);
-      if (mounted) {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (context) => VNCViewerScreen(
-              host: fullConn.host,
-              port: fullConn.port,
-              password: fullConn.password,
-              connectionName: fullConn.name,
-            ),
-          ),
-        );
-        _showOverlayToast('VNC 連線已開啟', Icons.check);
-      }
-    }
-  }
-
-  Future<void> _deleteRemoteConnection(int id) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Text(t('confirm_delete'), style: TextStyle(color: Colors.white)),
-        content: Text(t('delete_remote_confirm'), style: TextStyle(color: Colors.grey.shade300)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: Text(t('delete'), style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      final success = await _remoteService.deleteConnection(id);
-      if (success) {
-        await _loadRemoteConnections();
-        _showOverlayToast('已刪除遠端連線', Icons.check);
-      } else {
-        _showOverlayToast('刪除失敗', Icons.error);
-      }
-    }
-  }
-
-  void _showAddRemoteConnectionDialog() {
-    _showRemoteConnectionDialog(null);
-  }
-
-  void _showEditRemoteConnectionDialog(RemoteConnection conn) {
-    _showRemoteConnectionDialog(conn);
-  }
-
-  void _showRemoteConnectionDialog(RemoteConnection? existingConn, {String? defaultType, bool quickConnect = false}) {
-    final isEdit = existingConn != null;
-    final nameController = TextEditingController(text: existingConn?.name ?? '');
-    final hostController = TextEditingController(text: existingConn?.host ?? '');
-    final defaultPort = (defaultType ?? existingConn?.type ?? 'rdp') == 'rdp' ? '3389' : '5900';
-    final portController = TextEditingController(text: existingConn?.port.toString() ?? defaultPort);
-    final usernameController = TextEditingController(text: existingConn?.username ?? '');
-    final passwordController = TextEditingController();
-    final domainController = TextEditingController(text: existingConn?.domain ?? '');
-    String selectedType = defaultType ?? existingConn?.type ?? 'rdp';
-    int colorDepth = existingConn?.colorDepth ?? 32;
-    int screenWidth = existingConn?.screenWidth ?? 1920;
-    int screenHeight = existingConn?.screenHeight ?? 1080;
-    bool fullscreen = existingConn?.fullscreen ?? false;
-    bool useWebAccount = existingConn?.useWebAccount ?? false;
-    bool saveConnection = true; // 預設儲存連線
-
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF2A2A3E),
-          title: Text(
-            isEdit ? t('edit_remote') : t('add_remote'),
-            style: GoogleFonts.notoSansTc(color: Colors.white),
-          ),
-          content: SizedBox(
-            width: 400,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Type Selection
-                  Row(
-                    children: [
-                      Expanded(
-                        child: RadioListTile<String>(
-                          title: Row(
-                            children: [
-                              Icon(Icons.computer, size: 18, color: Colors.white),
-                              const SizedBox(width: 8),
-                              Text('RDP', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            ],
-                          ),
-                          value: 'rdp',
-                          groupValue: selectedType,
-                          onChanged: (v) {
-                            setDialogState(() {
-                              selectedType = v!;
-                              portController.text = v == 'rdp' ? '3389' : '5900';
-                            });
-                          },
-                          activeColor: Colors.blue.shade300,
-                          dense: true,
-                        ),
-                      ),
-                      Expanded(
-                        child: RadioListTile<String>(
-                          title: Row(
-                            children: [
-                              Icon(Icons.screen_share, size: 18, color: Colors.white),
-                              const SizedBox(width: 8),
-                              Text('VNC', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            ],
-                          ),
-                          value: 'vnc',
-                          groupValue: selectedType,
-                          onChanged: (v) {
-                            setDialogState(() {
-                              selectedType = v!;
-                              portController.text = v == 'rdp' ? '3389' : '5900';
-                            });
-                          },
-                          activeColor: Colors.green.shade300,
-                          dense: true,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Name
-                  TextField(
-                    controller: nameController,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: InputDecoration(
-                      labelText: t('connection_name'),
-                      labelStyle: TextStyle(color: Colors.grey.shade400),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.grey.shade600),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.purple.shade300),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Host and Port
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: TextField(
-                          controller: hostController,
-                          style: const TextStyle(color: Colors.white),
-                          decoration: InputDecoration(
-                            labelText: t('host'),
-                            labelStyle: TextStyle(color: Colors.grey.shade400),
-                            hintText: '192.168.1.100',
-                            hintStyle: TextStyle(color: Colors.grey.shade600),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: Colors.grey.shade600),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        flex: 1,
-                        child: TextField(
-                          controller: portController,
-                          style: const TextStyle(color: Colors.white),
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: t('port'),
-                            labelStyle: TextStyle(color: Colors.grey.shade400),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: Colors.grey.shade600),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Username
-                  TextField(
-                    controller: usernameController,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: InputDecoration(
-                      labelText: t('username'),
-                      labelStyle: TextStyle(color: Colors.grey.shade400),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.grey.shade600),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Password
-                  TextField(
-                    controller: passwordController,
-                    style: const TextStyle(color: Colors.white),
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: isEdit ? t('password_new') : t('password'),
-                      labelStyle: TextStyle(color: Colors.grey.shade400),
-                      hintText: isEdit ? t('leave_empty_keep') : null,
-                      hintStyle: TextStyle(color: Colors.grey.shade600),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.grey.shade600),
-                      ),
-                    ),
-                  ),
-
-                  // RDP specific options
-                  if (selectedType == 'rdp') ...[
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: domainController,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        labelText: t('domain'),
-                        labelStyle: TextStyle(color: Colors.grey.shade400),
-                        hintText: 'WORKGROUP',
-                        hintStyle: TextStyle(color: Colors.grey.shade600),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(color: Colors.grey.shade600),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<int>(
-                            value: colorDepth,
-                            decoration: InputDecoration(
-                              labelText: t('color_depth'),
-                              labelStyle: TextStyle(color: Colors.grey.shade400),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                borderSide: BorderSide(color: Colors.grey.shade600),
-                              ),
-                            ),
-                            dropdownColor: const Color(0xFF2A2A3E),
-                            style: const TextStyle(color: Colors.white),
-                            items: [16, 24, 32].map((d) => DropdownMenuItem(
-                              value: d,
-                              child: Text('$d bit'),
-                            )).toList(),
-                            onChanged: (v) => setDialogState(() => colorDepth = v!),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: CheckboxListTile(
-                            title: Text(t('fullscreen'), style: TextStyle(color: Colors.white, fontSize: 13)),
-                            value: fullscreen,
-                            onChanged: (v) => setDialogState(() => fullscreen = v!),
-                            activeColor: Colors.purple.shade300,
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    CheckboxListTile(
-                      title: Text('使用 Web 帳戶登入遠端電腦', style: TextStyle(color: Colors.white, fontSize: 13)),
-                      subtitle: Text('適用於 Azure AD 或 Microsoft 帳戶', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
-                      value: useWebAccount,
-                      onChanged: (v) => setDialogState(() => useWebAccount = v!),
-                      activeColor: Colors.purple.shade300,
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ],
-                  // 儲存連線選項
-                  if (!isEdit) ...[
-                    const Divider(color: Colors.grey),
-                    CheckboxListTile(
-                      title: Text('儲存連線', style: TextStyle(color: Colors.white, fontSize: 13)),
-                      subtitle: Text('將連線資訊儲存到側邊欄', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
-                      value: saveConnection,
-                      onChanged: (v) => setDialogState(() => saveConnection = v!),
-                      activeColor: Colors.purple.shade300,
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                if (nameController.text.isEmpty || hostController.text.isEmpty) {
-                  _showOverlayToast(t('fill_required_fields'), Icons.warning);
-                  return;
-                }
-
-                final connectionData = {
-                  'name': nameController.text,
-                  'type': selectedType,
-                  'host': hostController.text,
-                  'port': int.tryParse(portController.text) ?? (selectedType == 'rdp' ? 3389 : 5900),
-                  'username': usernameController.text.isEmpty ? null : usernameController.text,
-                  'password': passwordController.text.isEmpty ? null : passwordController.text,
-                  'domain': domainController.text.isEmpty ? null : domainController.text,
-                  'color_depth': colorDepth,
-                  'screen_width': screenWidth,
-                  'screen_height': screenHeight,
-                  'fullscreen': fullscreen,
-                  'use_web_account': useWebAccount,
-                };
-
-                final newConn = RemoteConnection(
-                  id: 0,
-                  name: connectionData['name'] as String,
-                  type: connectionData['type'] as String,
-                  host: connectionData['host'] as String,
-                  port: connectionData['port'] as int,
-                  username: connectionData['username'] as String?,
-                  password: connectionData['password'] as String?,
-                  domain: connectionData['domain'] as String?,
-                  colorDepth: colorDepth,
-                  screenWidth: screenWidth,
-                  screenHeight: screenHeight,
-                  fullscreen: fullscreen,
-                  useWebAccount: useWebAccount,
-                );
-
-                // 個人版：不需要同步到伺服器
-                if (saveConnection && !isEdit) {
-                  // 個人版：連線會在本地保存
-                  _showOverlayToast(t('remote_added'), Icons.check);
-                }
-
-                // 編輯模式：更新連線
-                if (isEdit) {
-                  final success = await _remoteService.updateConnection(existingConn.id, connectionData);
-                  if (success) {
-                    Navigator.pop(context);
-                    await _loadRemoteConnections();
-                    _showOverlayToast(t('remote_updated'), Icons.check);
-                  } else {
-                    _showOverlayToast(t('operation_failed'), Icons.error);
-                  }
-                  return;
-                }
-
-                // quickConnect 模式：直接連線
-                if (quickConnect) {
-                  Navigator.pop(context);
-                  if (selectedType == 'rdp') {
-                    if (mounted) {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (context) => RDPConnectionScreen(
-                            host: newConn.host,
-                            port: newConn.port,
-                            username: newConn.username,
-                            password: newConn.password,
-                            domain: newConn.domain,
-                            connectionName: newConn.name,
-                            fullscreen: newConn.fullscreen,
-                            screenWidth: newConn.screenWidth,
-                            screenHeight: newConn.screenHeight,
-                            colorDepth: newConn.colorDepth,
-                            useWebAccount: newConn.useWebAccount,
-                          ),
-                        ),
-                      );
-                    }
-                  } else if (selectedType == 'vnc') {
-                    if (mounted) {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (context) => VNCViewerScreen(
-                            host: newConn.host,
-                            port: newConn.port,
-                            password: newConn.password,
-                            connectionName: newConn.name,
-                          ),
-                        ),
-                      );
-                    }
-                  }
-                  return;
-                }
-
-                // 只儲存不連線
-                Navigator.pop(context);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.purple.shade400,
-                foregroundColor: Colors.white,
-              ),
-              child: Text(isEdit ? t('save') : t('add')),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildTrialReminder() {
     return Positioned(
       right: 16,
@@ -14516,10 +13794,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return Icons.login;
       case 'Serial':
         return Icons.usb;
-      case 'VNC':
-        return Icons.desktop_windows;
-      case 'RDP':
-        return Icons.laptop_windows;
       default:
         return Icons.link;
     }
@@ -14548,10 +13822,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return Colors.amber.shade400;
       case 'Serial':
         return Colors.teal.shade400;
-      case 'VNC':
-        return Colors.purple.shade400;
-      case 'RDP':
-        return Colors.blue.shade300;
       default:
         return Colors.grey.shade400;
     }
@@ -14670,7 +13940,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   Text(t('connection_type'), style: TextStyle(color: Colors.white, fontSize: 12)),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
-                    value: connectionType,
+                    initialValue: connectionType,
                     dropdownColor: const Color(0xFF3A3A4E),
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
@@ -14793,7 +14063,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       builder: (context, snapshot) {
                         final keys = snapshot.data ?? [];
                         return DropdownButtonFormField<String>(
-                          value: selectedSshKeyId,
+                          initialValue: selectedSshKeyId,
                           dropdownColor: const Color(0xFF3A3A4E),
                           style: const TextStyle(color: Colors.white),
                           decoration: InputDecoration(
@@ -14862,7 +14132,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     Text('串口', style: TextStyle(color: Colors.white, fontSize: 12)),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<String>(
-                                      value: serialPort,
+                                      initialValue: serialPort,
                                       dropdownColor: const Color(0xFF3A3A4E),
                                       style: const TextStyle(color: Colors.white, fontSize: 13),
                                       decoration: InputDecoration(
@@ -14887,7 +14157,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     Text('波特率', style: TextStyle(color: Colors.white, fontSize: 12)),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<int>(
-                                      value: baudRate,
+                                      initialValue: baudRate,
                                       dropdownColor: const Color(0xFF3A3A4E),
                                       style: const TextStyle(color: Colors.white, fontSize: 13),
                                       decoration: InputDecoration(
@@ -14918,7 +14188,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     Text('數據位', style: TextStyle(color: Colors.white, fontSize: 12)),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<int>(
-                                      value: dataBits,
+                                      initialValue: dataBits,
                                       dropdownColor: const Color(0xFF3A3A4E),
                                       style: const TextStyle(color: Colors.white, fontSize: 13),
                                       decoration: InputDecoration(
@@ -14943,7 +14213,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     Text('停止位', style: TextStyle(color: Colors.white, fontSize: 12)),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<int>(
-                                      value: stopBits,
+                                      initialValue: stopBits,
                                       dropdownColor: const Color(0xFF3A3A4E),
                                       style: const TextStyle(color: Colors.white, fontSize: 13),
                                       decoration: InputDecoration(
@@ -14974,7 +14244,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     Text('奇偶校驗', style: TextStyle(color: Colors.white, fontSize: 12)),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<String>(
-                                      value: parity,
+                                      initialValue: parity,
                                       dropdownColor: const Color(0xFF3A3A4E),
                                       style: const TextStyle(color: Colors.white, fontSize: 13),
                                       decoration: InputDecoration(
@@ -14999,7 +14269,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                     Text('流控制', style: TextStyle(color: Colors.white, fontSize: 12)),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<String>(
-                                      value: flowControl,
+                                      initialValue: flowControl,
                                       dropdownColor: const Color(0xFF3A3A4E),
                                       style: const TextStyle(color: Colors.white, fontSize: 13),
                                       decoration: InputDecoration(
@@ -16149,7 +15419,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   Text(t('database_type'), style: TextStyle(color: Colors.white, fontSize: 12)),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
-                    value: dbType,
+                    initialValue: dbType,
                     dropdownColor: const Color(0xFF3A3A4E),
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
@@ -16206,7 +15476,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
                 // 新增資料庫連線
                 final conn = Connection(
-                  name: '${dbType}@${hostController.text}',
+                  name: '$dbType@${hostController.text}',
                   host: hostController.text,
                   port: int.tryParse(portController.text) ?? 3306,
                   username: userController.text,
@@ -16563,7 +15833,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
           .replaceAll(RegExp(r'\.git$'), '')
           .replaceAll(RegExp(r'^https?://'), '')
           .replaceAll(RegExp(r'^git@([^:]+):'), r'$1/');
-      final normalizedInputUrl = repoUrl!
+      final normalizedInputUrl = repoUrl
           .replaceAll(RegExp(r'\.git$'), '')
           .replaceAll(RegExp(r'^https?://'), '')
           .replaceAll(RegExp(r'^git@([^:]+):'), r'$1/');
@@ -16685,7 +15955,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
 
       if (lines.isNotEmpty) {
-        await credFile.writeAsString(lines.join('\n') + '\n');
+        await credFile.writeAsString('${lines.join('\n')}\n');
         print('[Git] Updated credential file with ${lines.length ~/ 2} repos');
       } else {
         // 如果沒有憑證，刪除文件
@@ -17160,8 +16430,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                         if (repoUrl.startsWith('https://')) {
                                           // 移除現有的用戶名/密碼
                                           final uri = Uri.parse(repoUrl);
-                                          final encodedUsername = Uri.encodeComponent(username!);
-                                          final encodedToken = Uri.encodeComponent(token!);
+                                          final encodedUsername = Uri.encodeComponent(username);
+                                          final encodedToken = Uri.encodeComponent(token);
                                           repoUrl = 'https://$encodedUsername:$encodedToken@${uri.host}${uri.path}';
                                         }
                                         // 設定 remote URL 並執行命令
@@ -17169,8 +16439,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                         print('[Git Helper] Windows: using URL injection');
                                       } else {
                                         // Unix/macOS: 使用 credential helper 安全傳遞憑證
-                                        final escapedToken = token!.replaceAll("'", "'\"'\"'");
-                                        final escapedUsername = username!.replaceAll("'", "'\"'\"'");
+                                        final escapedToken = token.replaceAll("'", "'\"'\"'");
+                                        final escapedUsername = username.replaceAll("'", "'\"'\"'");
                                         final credentialHelper = '!f() { echo "username=$escapedUsername"; echo "password=$escapedToken"; }; f';
                                         finalCommand = "GIT_TERMINAL_PROMPT=0 git -c credential.helper='$credentialHelper' "
                                             "$_gitHelperAction${_gitHelperArgsController.text.isNotEmpty ? ' ${_gitHelperArgsController.text}' : ''}";
@@ -17924,7 +17194,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 const Text('使用的 Access Token', style: TextStyle(color: Colors.white, fontSize: 12)),
                 const SizedBox(height: 4),
                 DropdownButtonFormField<String>(
-                  value: selectedTokenId,
+                  initialValue: selectedTokenId,
                   dropdownColor: const Color(0xFF2A2A3E),
                   style: const TextStyle(color: Colors.white),
                   decoration: InputDecoration(
@@ -18264,7 +17534,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               final size = file['size'] as int;
                               final isSelected = selectedFile == path;
                               return InkWell(
-                                onTap: () { if (isDir) loadRemoteDirectory(path, setDialogState); else setDialogState(() => selectedFile = path); },
+                                onTap: () { if (isDir) {
+                                  loadRemoteDirectory(path, setDialogState);
+                                } else {
+                                  setDialogState(() => selectedFile = path);
+                                } },
                                 onDoubleTap: () { if (!isDir) { sftpClient?.close(); sftpClient = null; Navigator.pop(context); _downloadFileViaSFTP(sshClient, path, setDialogState); } },
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -18966,292 +18240,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
     );
   }
 
-  void _showVNCRemote() {
-    final hostController = TextEditingController();
-    final portController = TextEditingController(text: '5900');
-    final passController = TextEditingController();
-    String connectionMode = 'active'; // active or passive
-
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF2A2A3E),
-          title: Row(
-            children: [
-              Icon(Icons.desktop_windows, color: Colors.white),
-              const SizedBox(width: 12),
-              Text(t('vnc_remote'), style: const TextStyle(color: Colors.white)),
-            ],
-          ),
-          content: SizedBox(
-            width: 450,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(t('vnc_desc'), style: TextStyle(color: Colors.white, fontSize: 12)),
-                  const SizedBox(height: 16),
-
-                  // Connection Mode
-                  Text(t('connection_mode'), style: TextStyle(color: Colors.white, fontSize: 12)),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => setDialogState(() => connectionMode = 'active'),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: connectionMode == 'active' ? Colors.blue.shade400.withOpacity(0.2) : const Color(0xFF1E1E2E),
-                              border: Border.all(color: connectionMode == 'active' ? Colors.blue.shade400 : Colors.grey.shade700),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Column(
-                              children: [
-                                Icon(Icons.arrow_forward, color: connectionMode == 'active' ? Colors.blue.shade400 : Colors.grey.shade500),
-                                const SizedBox(height: 4),
-                                Text(t('active_mode'), style: TextStyle(color: connectionMode == 'active' ? Colors.white : Colors.grey.shade400, fontSize: 12)),
-                                Text(t('active_mode_desc'), style: TextStyle(color: Colors.grey.shade600, fontSize: 10)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => setDialogState(() => connectionMode = 'passive'),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: connectionMode == 'passive' ? Colors.blue.shade400.withOpacity(0.2) : const Color(0xFF1E1E2E),
-                              border: Border.all(color: connectionMode == 'passive' ? Colors.blue.shade400 : Colors.grey.shade700),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Column(
-                              children: [
-                                Icon(Icons.arrow_back, color: connectionMode == 'passive' ? Colors.blue.shade400 : Colors.grey.shade500),
-                                const SizedBox(height: 4),
-                                Text(t('passive_mode'), style: TextStyle(color: connectionMode == 'passive' ? Colors.white : Colors.grey.shade400, fontSize: 12)),
-                                Text(t('passive_mode_desc'), style: TextStyle(color: Colors.grey.shade600, fontSize: 10)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  if (connectionMode == 'active') ...[
-                    _buildTextFieldWithLabel(t('host'), hostController, '192.168.1.100'),
-                    const SizedBox(height: 12),
-                    _buildTextFieldWithLabel(t('port'), portController, '5900'),
-                    const SizedBox(height: 12),
-                    _buildTextFieldWithLabel(t('password'), passController, '', isPassword: true),
-                  ] else ...[
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E1E2E),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Column(
-                        children: [
-                          Icon(Icons.hearing, size: 48, color: Colors.white),
-                          const SizedBox(height: 12),
-                          Text(t('passive_listening'), style: TextStyle(color: Colors.white, fontSize: 14)),
-                          const SizedBox(height: 8),
-                          Text(t('passive_listening_desc'), textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 12)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                Navigator.pop(context);
-                if (connectionMode == 'active') {
-                  // 建立臨時 Connection 並啟動 VNC
-                  final conn = Connection(
-                    name: 'VNC-${hostController.text}',
-                    host: hostController.text.trim(),
-                    port: int.tryParse(portController.text) ?? 5900,
-                    username: '',
-                    password: passController.text.isNotEmpty ? passController.text : null,
-                    type: 'VNC',
-                  );
-                  await _launchVNCConnection(conn);
-                } else {
-                  _showOverlayToast(t('vnc_listening'), Icons.hearing);
-                }
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: connectionMode == 'active' ? Colors.blue.shade400 : Colors.green.shade400,
-              ),
-              child: Text(connectionMode == 'active' ? t('connect') : t('start_listening'), style: TextStyle(color: Colors.white)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showRDPRemote() {
-    final hostController = TextEditingController();
-    final portController = TextEditingController(text: '3389');
-    final userController = TextEditingController();
-    final passController = TextEditingController();
-    String connectionMode = 'active';
-
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF2A2A3E),
-          title: Row(
-            children: [
-              Icon(Icons.computer, color: Colors.white),
-              const SizedBox(width: 12),
-              Text(t('rdp_remote'), style: const TextStyle(color: Colors.white)),
-            ],
-          ),
-          content: SizedBox(
-            width: 450,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(t('rdp_desc'), style: TextStyle(color: Colors.white, fontSize: 12)),
-                  const SizedBox(height: 16),
-
-                  // Connection Mode
-                  Text(t('connection_mode'), style: TextStyle(color: Colors.white, fontSize: 12)),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => setDialogState(() => connectionMode = 'active'),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: connectionMode == 'active' ? Colors.orange.shade400.withOpacity(0.2) : const Color(0xFF1E1E2E),
-                              border: Border.all(color: connectionMode == 'active' ? Colors.orange.shade400 : Colors.grey.shade700),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Column(
-                              children: [
-                                Icon(Icons.arrow_forward, color: connectionMode == 'active' ? Colors.orange.shade400 : Colors.grey.shade500),
-                                const SizedBox(height: 4),
-                                Text(t('active_mode'), style: TextStyle(color: connectionMode == 'active' ? Colors.white : Colors.grey.shade400, fontSize: 12)),
-                                Text(t('active_mode_desc'), style: TextStyle(color: Colors.grey.shade600, fontSize: 10)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => setDialogState(() => connectionMode = 'passive'),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: connectionMode == 'passive' ? Colors.blue.shade400.withOpacity(0.2) : const Color(0xFF1E1E2E),
-                              border: Border.all(color: connectionMode == 'passive' ? Colors.blue.shade400 : Colors.grey.shade700),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Column(
-                              children: [
-                                Icon(Icons.arrow_back, color: connectionMode == 'passive' ? Colors.blue.shade400 : Colors.grey.shade500),
-                                const SizedBox(height: 4),
-                                Text(t('passive_mode'), style: TextStyle(color: connectionMode == 'passive' ? Colors.white : Colors.grey.shade400, fontSize: 12)),
-                                Text(t('passive_mode_desc'), style: TextStyle(color: Colors.grey.shade600, fontSize: 10)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  if (connectionMode == 'active') ...[
-                    _buildTextFieldWithLabel(t('host'), hostController, '192.168.1.100'),
-                    const SizedBox(height: 12),
-                    _buildTextFieldWithLabel(t('port'), portController, '3389'),
-                    const SizedBox(height: 12),
-                    _buildTextFieldWithLabel(t('username'), userController, 'Administrator'),
-                    const SizedBox(height: 12),
-                    _buildTextFieldWithLabel(t('password'), passController, '', isPassword: true),
-                  ] else ...[
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E1E2E),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Column(
-                        children: [
-                          Icon(Icons.hearing, size: 48, color: Colors.white),
-                          const SizedBox(height: 12),
-                          Text(t('passive_listening'), style: TextStyle(color: Colors.white, fontSize: 14)),
-                          const SizedBox(height: 8),
-                          Text(t('passive_listening_rdp_desc'), textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 12)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(t('cancel'), style: TextStyle(color: Colors.white)),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                Navigator.pop(context);
-                if (connectionMode == 'active') {
-                  // 建立臨時 Connection 並啟動 RDP
-                  final conn = Connection(
-                    name: 'RDP-${hostController.text}',
-                    host: hostController.text.trim(),
-                    port: int.tryParse(portController.text) ?? 3389,
-                    username: userController.text.trim(),
-                    password: passController.text.isNotEmpty ? passController.text : null,
-                    type: 'RDP',
-                  );
-                  await _launchRDPConnection(conn);
-                } else {
-                  _showOverlayToast(t('rdp_listening'), Icons.hearing);
-                }
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: connectionMode == 'active' ? Colors.orange.shade400 : Colors.green.shade400,
-              ),
-              child: Text(connectionMode == 'active' ? t('connect') : t('start_listening'), style: TextStyle(color: Colors.white)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 
   void _showKeyboardShortcuts() {
     final shortcuts = [
@@ -19268,8 +18256,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
       ('Alt+X', t('open_ai')),
       ('Ctrl++', t('zoom_in')),
       ('Ctrl+-', t('zoom_out')),
-      ('Ctrl+Shift+V', t('vnc_remote')),
-      ('Ctrl+Shift+R', t('rdp_remote')),
       ('F11', t('fullscreen')),
       ('F1', t('browse_website')),
     ];
@@ -19547,7 +18533,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 Text('金鑰類型', style: TextStyle(color: Colors.white, fontSize: 12)),
                 const SizedBox(height: 4),
                 DropdownButtonFormField<String>(
-                  value: selectedType,
+                  initialValue: selectedType,
                   dropdownColor: const Color(0xFF3A3A4E),
                   style: const TextStyle(color: Colors.white),
                   decoration: InputDecoration(
@@ -19685,15 +18671,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
       final result = await Process.run('ssh-keygen', args);
 
       if (result.exitCode == 0) {
-        // 讀取公鑰
         final publicKey = await pubKeyFile.readAsString();
+        final privateKey = await keyFile.readAsString();
 
         return {
           'name': name,
           'type': type,
           'hasPassphrase': passphrase.isNotEmpty,
-          'passphrase': passphrase.isNotEmpty ? passphrase : null,  // 儲存 passphrase
+          'passphrase': passphrase.isNotEmpty ? passphrase : null,
           'publicKey': publicKey.trim(),
+          'privateKey': privateKey,
           'privateKeyPath': keyPath,
           'createdAt': DateTime.now().toIso8601String(),
         };
@@ -19720,52 +18707,56 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     keys.add(keyData);
     await prefs.setString('ssh_keys', jsonEncode(keys));
-    print('[SSH] Saved to local: ${keyData['name']}');
 
     // 個人版：不上傳到 server
   }
 
   /// 根據金鑰 ID 或名稱載入 SSH 金鑰資料
   Future<Map<String, dynamic>?> _loadSSHKeyById(String keyId) async {
-    print('[SSH] _loadSSHKeyById called with keyId: "$keyId"');
-
-    Map<String, dynamic>? result;
-    String? matchedKeyName;
-
-    // 1. 先從本地儲存查找（優先，因為本地有 passphrase）
+    // 1. Search SharedPreferences first (has passphrase and privateKeyPath)
     try {
       final prefs = await SharedPreferences.getInstance();
       final keysJson = prefs.getString('ssh_keys');
-      print('[SSH] Local keys JSON exists: ${keysJson != null}');
       if (keysJson != null) {
         final List<dynamic> localKeys = jsonDecode(keysJson);
-        print('[SSH] Local keys count: ${localKeys.length}');
         for (final localKey in localKeys) {
           final localKeyName = localKey['name']?.toString() ?? '';
           final localKeyServerId = localKey['serverId']?.toString() ?? localKey['id']?.toString() ?? '';
-          print('[SSH] Checking local key: $localKeyName (serverId: $localKeyServerId), hasPassphrase: ${localKey['passphrase'] != null}');
-          // 匹配名稱或伺服器 ID
           if (localKeyName == keyId || localKeyServerId == keyId) {
-            print('[SSH] Found matching local key: $localKeyName with passphrase: ${localKey['passphrase'] != null}');
-            result = Map<String, dynamic>.from(localKey);
-            matchedKeyName = localKeyName;
-            break;
+            final result = Map<String, dynamic>.from(localKey);
+            // If no PEM content but path exists, read from disk
+            final pk = result['privateKey']?.toString() ?? '';
+            final path = result['privateKeyPath']?.toString() ?? '';
+            if (pk.isEmpty && path.isNotEmpty) {
+              try {
+                final f = File(path);
+                if (await f.exists()) result['privateKey'] = await f.readAsString();
+              } catch (_) {}
+            }
+            return result;
           }
         }
       }
-    } catch (e) {
-      print('[SSH] Error loading from local: $e');
-    }
+    } catch (_) {}
 
-    // 個人版：不從伺服器載入金鑰
+    // 2. Fallback: search DbService by name
+    try {
+      final dbKeys = await DbService().getSSHKeys();
+      for (final k in dbKeys) {
+        if ((k['name'] ?? '') == keyId) {
+          return {
+            'name': k['name'] ?? '',
+            'privateKey': k['private_key'] ?? '',
+            'publicKey': k['public_key'] ?? '',
+            'passphrase': k['passphrase'] ?? '',
+            'hasPassphrase': (k['passphrase'] ?? '').toString().isNotEmpty,
+            'key_type': k['key_type'] ?? 'rsa',
+          };
+        }
+      }
+    } catch (_) {}
 
-    if (result != null) {
-      print('[SSH] Final key data - name: $matchedKeyName, hasPassphrase: ${result['passphrase'] != null}');
-    } else {
-      print('[SSH] No matching key found for: "$keyId"');
-    }
-
-    return result;
+    return null;
   }
 
   /// 彈出對話框要求輸入 SSH 金鑰的 passphrase
@@ -22444,10 +21435,10 @@ del "%~f0"
                     future: _aiService.getAvailableModels(),
                     builder: (context, snapshot) {
                       final models = snapshot.data ?? [_aiService.modelName];
-                      return Container(
+                      return SizedBox(
                         width: double.infinity,
                         child: DropdownButtonFormField<String>(
-                          value: models.contains(selectedModel) ? selectedModel : (models.isNotEmpty ? models.first : 'llama3.2'),
+                          initialValue: models.contains(selectedModel) ? selectedModel : (models.isNotEmpty ? models.first : 'llama3.2'),
                           dropdownColor: const Color(0xFF3A3A4E),
                           isExpanded: true,
                           style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -22742,7 +21733,7 @@ del "%~f0"
                                 final prefs = await SharedPreferences.getInstance();
                                 await prefs.setBool('ai_persistent_mode', value);
                               },
-                              activeColor: Colors.orange.shade400,
+                              activeThumbColor: Colors.orange.shade400,
                             ),
                           ],
                         ),
@@ -22756,10 +21747,10 @@ del "%~f0"
                             const SizedBox(width: 8),
                             Text('最大執行步數', style: TextStyle(color: Colors.white, fontSize: 13)),
                             const Spacer(),
-                            Container(
+                            SizedBox(
                               width: 80,
                               child: DropdownButtonFormField<int>(
-                                value: _aiMaxSteps,
+                                initialValue: _aiMaxSteps,
                                 dropdownColor: const Color(0xFF3A3A4E),
                                 style: const TextStyle(color: Colors.white, fontSize: 12),
                                 decoration: InputDecoration(
@@ -22799,10 +21790,10 @@ del "%~f0"
                             const SizedBox(width: 8),
                             Text('最大連續思考', style: TextStyle(color: Colors.white, fontSize: 13)),
                             const Spacer(),
-                            Container(
+                            SizedBox(
                               width: 80,
                               child: DropdownButtonFormField<int>(
-                                value: _aiMaxConsecutiveThink,
+                                initialValue: _aiMaxConsecutiveThink,
                                 dropdownColor: const Color(0xFF3A3A4E),
                                 style: const TextStyle(color: Colors.white, fontSize: 12),
                                 decoration: InputDecoration(
@@ -23299,8 +22290,9 @@ del "%~f0"
                           setDialogState(() {
                             connectionType = v!;
                             // 自動設定預設 port
-                            if (v == 'SSH') portController.text = '22';
-                            else if (v == 'Telnet') portController.text = '23';
+                            if (v == 'SSH') {
+                              portController.text = '22';
+                            } else if (v == 'Telnet') portController.text = '23';
                             else if (v == 'MySQL') portController.text = '3306';
                             else if (v == 'PostgreSQL') portController.text = '5432';
                             else if (v == 'MongoDB') portController.text = '27017';
@@ -23866,7 +22858,6 @@ del "%~f0"
     final currentTab = _terminalTabs[_activeTerminalTabIndex];
 
     currentTab.terminal.write('\r\n${t('connecting_to')} ${conn.name} (${conn.host}:${conn.port})...\r\n');
-    currentTab.terminal.write('[DEBUG] 類型: "${conn.type}", 用戶: ${conn.username}, 密碼: ${conn.password != null ? "有" : "無"}, SSH Key: ${conn.sshKeyId ?? "無"}\r\n');
 
     // 儲存連線資訊到當前 Tab
     setState(() {
@@ -23885,10 +22876,6 @@ del "%~f0"
       await _connectMySQL(conn);
     } else if (conn.type == 'PostgreSQL') {
       await _connectPostgreSQL(conn);
-    } else if (conn.type == 'VNC') {
-      _connectVNC(conn);
-    } else if (conn.type == 'RDP') {
-      _connectRDP(conn);
     } else {
       _terminal.write('${t('connection_type')} ${conn.type} ${t('not_supported_yet')}\r\n');
     }
@@ -24010,180 +22997,6 @@ del "%~f0"
     }
   }
 
-  void _connectVNC(Connection conn) {
-    // 使用外部 VNC 客戶端或顯示 VNC 連線對話框
-    _showVNCConnectionDialog(conn);
-  }
-
-  void _connectRDP(Connection conn) {
-    // 使用外部 RDP 客戶端或顯示 RDP 連線對話框
-    _showRDPConnectionDialog(conn);
-  }
-
-  void _showVNCConnectionDialog(Connection conn) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF2A2A3E),
-        title: Row(
-          children: [
-            Icon(Icons.desktop_windows, color: Colors.white),
-            const SizedBox(width: 12),
-            Text('VNC 連線', style: GoogleFonts.notoSansTc(color: Colors.white)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('連線至: ${conn.host}:${conn.port}', style: const TextStyle(color: Colors.white)),
-            const SizedBox(height: 16),
-            const Text(
-              'VNC 需要使用外部客戶端。\n\n建議使用：\n• TightVNC Viewer\n• RealVNC Viewer\n• TigerVNC',
-              style: TextStyle(color: Colors.grey),
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              onPressed: () async {
-                Navigator.pop(context);
-                await _launchVNCConnection(conn);
-              },
-              icon: const Icon(Icons.launch, color: Colors.white),
-              label: const Text('開啟 VNC 客戶端', style: TextStyle(color: Colors.white)),
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade400),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('close'), style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 啟動 VNC 連線 - 使用內建 VNC 檢視器
-  Future<void> _launchVNCConnection(Connection conn) async {
-    try {
-      _showOverlayToast('正在啟動 VNC...', Icons.screen_share);
-      debugPrint('[VNC] Starting VNC connection to ${conn.host}:${conn.port}');
-
-      // 使用內建 VNC 檢視器
-      if (mounted) {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (context) => VNCViewerScreen(
-              host: conn.host,
-              port: conn.port,
-              password: conn.password,
-              connectionName: conn.name,
-            ),
-          ),
-        );
-        _showOverlayToast('VNC 連線已開啟', Icons.check);
-      }
-    } catch (e, stack) {
-      debugPrint('[VNC] Error launching VNC: $e');
-      debugPrint('[VNC] Stack trace: $stack');
-      _terminal.write('\x1B[31m[VNC 錯誤] $e\x1B[0m\r\n');
-      _showOverlayToast('VNC 啟動失敗: $e', Icons.error);
-    }
-  }
-
-  void _showRDPConnectionDialog(Connection conn) {
-    // 使用新的 RDP 連線畫面
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (context) => RDPConnectionScreen(
-          host: conn.host,
-          port: conn.port,
-          username: conn.username,
-          password: conn.password,
-          connectionName: conn.name,
-        ),
-      ),
-    );
-  }
-
-  /// 啟動 RDP 連線（支援密碼認證）
-  Future<void> _launchRDPConnection(Connection conn) async {
-    if (!Platform.isWindows) {
-      _terminal.write('RDP 僅支援 Windows 系統\r\n');
-      _showOverlayToast('RDP 僅支援 Windows 系統', Icons.error);
-      return;
-    }
-
-    try {
-      _showOverlayToast('正在啟動 RDP...', Icons.desktop_windows);
-      debugPrint('[RDP] Starting RDP connection to ${conn.host}:${conn.port}');
-
-      // 建立 .rdp 檔案在使用者 temp 目錄
-      final tempDir = Directory.systemTemp;
-      final rdpFilePath = '${tempDir.path}${Platform.pathSeparator}tiprow_rdp_${conn.name.hashCode}.rdp';
-      final rdpFile = File(rdpFilePath);
-
-      debugPrint('[RDP] Creating RDP file: $rdpFilePath');
-      debugPrint('[RDP] Username: ${conn.username}');
-      debugPrint('[RDP] Has password: ${conn.password != null && conn.password!.isNotEmpty}');
-
-      // RDP 內容
-      final rdpContent = '''full address:s:${conn.host}:${conn.port}
-username:s:${conn.username}
-screen mode id:i:1
-desktopwidth:i:1920
-desktopheight:i:1080
-session bpp:i:32
-prompt for credentials:i:${conn.password != null && conn.password!.isNotEmpty ? 0 : 1}
-authentication level:i:2
-negotiate security layer:i:1
-''';
-
-      await rdpFile.writeAsString(rdpContent);
-      debugPrint('[RDP] RDP file created successfully');
-
-      // 使用 cmdkey 儲存認證 (如果有密碼)
-      if (conn.password != null && conn.password!.isNotEmpty) {
-        final target = 'TERMSRV/${conn.host}';
-        debugPrint('[RDP] Storing credentials for: $target');
-
-        final cmdkeyResult = await Process.run('cmdkey', [
-          '/generic:$target',
-          '/user:${conn.username}',
-          '/pass:${conn.password!}',
-        ]);
-
-        debugPrint('[RDP] cmdkey exit code: ${cmdkeyResult.exitCode}');
-        if (cmdkeyResult.exitCode != 0) {
-          debugPrint('[RDP] cmdkey stderr: ${cmdkeyResult.stderr}');
-        }
-      }
-
-      // 啟動 mstsc
-      debugPrint('[RDP] Starting mstsc with file: $rdpFilePath');
-      await Process.start('mstsc', [rdpFilePath], runInShell: true);
-      _showOverlayToast('RDP 已啟動，正在連線到 ${conn.host}', Icons.check);
-
-      // 等待一下讓 mstsc 讀取檔案
-      await Future.delayed(const Duration(seconds: 3));
-
-      // 刪除臨時 .rdp 檔案
-      try {
-        if (await rdpFile.exists()) {
-          await rdpFile.delete();
-          debugPrint('[RDP] RDP file deleted');
-        }
-      } catch (e) {
-        debugPrint('[RDP] Could not delete RDP file: $e');
-      }
-    } catch (e, stack) {
-      debugPrint('[RDP] Error launching RDP: $e');
-      debugPrint('[RDP] Stack trace: $stack');
-      _terminal.write('\x1B[31m[RDP 錯誤] $e\x1B[0m\r\n');
-      _showOverlayToast('RDP 啟動失敗: $e', Icons.error);
-    }
-  }
 
   void _showDatabaseQueryUI() {
     showDialog(
@@ -24435,7 +23248,6 @@ negotiate security layer:i:1
 
       // 準備 SSH 金鑰認證 (如果有設定)
       List<SSHKeyPair> identities = [];
-      _terminal.write('[DEBUG] conn.sshKeyId = "${conn.sshKeyId ?? "null"}"]\r\n');
       if (conn.sshKeyId != null && conn.sshKeyId!.isNotEmpty) {
         try {
           final keyData = await _loadSSHKeyById(conn.sshKeyId!);
@@ -24456,18 +23268,15 @@ negotiate security layer:i:1
               }
             }
 
-            // 2. 如果沒有本地檔案，使用伺服器金鑰內容
+            // 2. 如果沒有本地檔案，使用 DB/同步金鑰內容
             if (pemContent == null && privateKeyContent != null && privateKeyContent.isNotEmpty) {
               pemContent = privateKeyContent;
-              _terminal.write('[使用雲端同步金鑰]\r\n');
             }
 
             if (pemContent != null) {
                 // 先嘗試使用已儲存的 passphrase
                 String? storedPassphrase = keyData['passphrase'] as String?;
                 String? passphrase = storedPassphrase;
-
-                _terminal.write('[金鑰: ${keyData['name']}, hasPassphrase: $hasPassphrase, storedPassphrase: ${storedPassphrase != null ? "有" : "無"}]\r\n');
 
                 // 如果沒有儲存的 passphrase 但金鑰需要密碼，才詢問用戶
                 if (hasPassphrase && storedPassphrase == null) {
@@ -24478,8 +23287,6 @@ negotiate security layer:i:1
                     _terminal.write('\r\n[已取消]\r\n');
                     return;
                   }
-                } else if (storedPassphrase != null) {
-                  _terminal.write('[使用已儲存的密碼]\r\n');
                 }
 
                 // 嘗試載入金鑰
@@ -24488,14 +23295,11 @@ negotiate security layer:i:1
                 try {
                   final keyPairs = SSHKeyPair.fromPem(pemContent, passphrase);
                   identities.addAll(keyPairs);
-                  _terminal.write('[使用金鑰: ${keyData['name']}]\r\n');
                   keyLoaded = true;
-                  // 如果成功且是新輸入的 passphrase，標記需要儲存
                   if (passphrase != null && storedPassphrase == null) {
                     needToSavePassphrase = true;
                   }
                 } catch (e) {
-                  // 如果金鑰需要 passphrase，彈出對話框
                   if (e.toString().contains('passphrase') || e.toString().contains('encrypted')) {
                     _terminal.write('[金鑰需要密碼...]\r\n');
                     passphrase = await _showPassphraseDialog(keyData['name'] as String? ?? 'SSH Key');
@@ -24508,9 +23312,8 @@ negotiate security layer:i:1
                     try {
                       final keyPairs = SSHKeyPair.fromPem(pemContent, passphrase);
                       identities.addAll(keyPairs);
-                      _terminal.write('[使用金鑰: ${keyData['name']}]\r\n');
                       keyLoaded = true;
-                      needToSavePassphrase = true;  // 標記需要儲存
+                      needToSavePassphrase = true;
                     } catch (e2) {
                       _terminal.write('[密碼錯誤或金鑰無效: $e2]\r\n');
                       socket.close();
@@ -24528,13 +23331,8 @@ negotiate security layer:i:1
                   }
                 }
 
-                // 儲存 passphrase 以便下次使用
                 if (needToSavePassphrase && passphrase != null) {
-                  _terminal.write('[正在儲存密碼...]\r\n');
                   await _savePassphraseToKey(keyData['name'] as String, passphrase);
-                  _terminal.write('[已記住金鑰密碼]\r\n');
-                } else {
-                  _terminal.write('[不需儲存密碼: needToSave=$needToSavePassphrase, passphrase=${passphrase != null ? "有" : "無"}]\r\n');
                 }
 
                 if (!keyLoaded) {
@@ -24575,7 +23373,6 @@ negotiate security layer:i:1
         username: conn.username,
         onPasswordRequest: () {
           if (conn.password != null && conn.password!.isNotEmpty) {
-            _terminal.write('[嘗試密碼認證...]\r\n');
             return conn.password!;
           }
           return null;
@@ -25046,6 +23843,43 @@ negotiate security layer:i:1
     );
   }
 
+  Widget _buildThemeListTile(String themeName, bool isSelected, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.blue.shade700.withOpacity(0.2) : Colors.transparent,
+          border: Border(bottom: BorderSide(color: themeBorder.withOpacity(0.4), width: 0.5)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 28,
+              height: 18,
+              decoration: BoxDecoration(
+                color: _themes[themeName]?.background,
+                borderRadius: BorderRadius.circular(3),
+                border: Border.all(color: themeBorder.withOpacity(0.6)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  Container(width: 5, height: 5, color: _themes[themeName]?.red),
+                  Container(width: 5, height: 5, color: _themes[themeName]?.green),
+                  Container(width: 5, height: 5, color: _themes[themeName]?.blue),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text(themeName, style: TextStyle(color: isSelected ? Colors.blue.shade300 : themeForeground, fontSize: 11))),
+            if (isSelected) Icon(Icons.check, color: Colors.blue.shade400, size: 14),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showThemeSettings() {
     // 暫存自訂設定
     bool tempUseCustom = _useCustomTheme;
@@ -25084,52 +23918,143 @@ negotiate security layer:i:1
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // ==================== 基礎主題選擇 ====================
-                  Text('基礎主題', style: TextStyle(color: themeForeground, fontSize: 14, fontWeight: FontWeight.bold)),
+                  // ==================== 精選主題 ====================
+                  Text('精選主題', style: TextStyle(color: themeForeground, fontSize: 14, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
-                  Container(
-                    height: 150,
-                    decoration: BoxDecoration(
-                      color: themeInput,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: themeBorder),
-                    ),
-                    child: ListView(
-                      children: _themes.keys.map((themeName) {
-                        final isSelected = _currentTheme == themeName;
-                        return ListTile(
-                          dense: true,
-                          leading: Icon(
-                            isSelected ? Icons.check_circle : Icons.circle_outlined,
-                            color: isSelected ? Colors.blue.shade400 : themeForeground.withOpacity(0.5),
-                            size: 18,
-                          ),
-                          title: Text(themeName, style: TextStyle(color: themeForeground, fontSize: 12)),
-                          trailing: Container(
-                            width: 50,
-                            height: 16,
-                            decoration: BoxDecoration(
-                              color: _themes[themeName]?.background,
-                              borderRadius: BorderRadius.circular(3),
-                              border: Border.all(color: themeBorder),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                              children: [
-                                Container(width: 6, height: 6, color: _themes[themeName]?.red),
-                                Container(width: 6, height: 6, color: _themes[themeName]?.green),
-                                Container(width: 6, height: 6, color: _themes[themeName]?.blue),
-                              ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: ['Dracula', 'Catppuccin Mocha', 'Nord', 'Tokyo Night', 'Solarized Light', 'Classic Light'].map((name) {
+                      final th = _themes[name];
+                      if (th == null) return const SizedBox.shrink();
+                      final isSelected = _currentTheme == name;
+                      return GestureDetector(
+                        onTap: () {
+                          setState(() => _currentTheme = name);
+                          setDialogState(() {});
+                          _saveSettings();
+                        },
+                        child: Container(
+                          width: 140,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: th.background,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: isSelected ? Colors.blue.shade400 : themeBorder,
+                              width: isSelected ? 2 : 1,
                             ),
                           ),
-                          onTap: () {
-                            setState(() => _currentTheme = themeName);
-                            setDialogState(() {});
-                            _saveSettings();
-                          },
-                        );
-                      }).toList(),
-                    ),
+                          child: Stack(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(name, style: TextStyle(color: th.foreground, fontSize: 10, fontWeight: FontWeight.w600)),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        Container(width: 10, height: 10, margin: const EdgeInsets.only(right: 3), decoration: BoxDecoration(color: th.red, shape: BoxShape.circle)),
+                                        Container(width: 10, height: 10, margin: const EdgeInsets.only(right: 3), decoration: BoxDecoration(color: th.green, shape: BoxShape.circle)),
+                                        Container(width: 10, height: 10, margin: const EdgeInsets.only(right: 3), decoration: BoxDecoration(color: th.blue, shape: BoxShape.circle)),
+                                        Container(width: 10, height: 10, margin: const EdgeInsets.only(right: 3), decoration: BoxDecoration(color: th.yellow, shape: BoxShape.circle)),
+                                        Container(width: 10, height: 10, decoration: BoxDecoration(color: th.cyan, shape: BoxShape.circle)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text('AB 12 #\$', style: TextStyle(fontFamily: _currentFont, fontSize: 9, color: th.foreground)),
+                                  ],
+                                ),
+                              ),
+                              if (isSelected)
+                                Positioned(top: 4, right: 4, child: Icon(Icons.check_circle, color: Colors.blue.shade400, size: 14)),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // ==================== 深色 / 淺色 主題選擇 ====================
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // 深色主題
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(children: [
+                              Icon(Icons.nights_stay_rounded, size: 13, color: themeForeground.withOpacity(0.7)),
+                              const SizedBox(width: 4),
+                              Text('深色主題', style: TextStyle(color: themeForeground.withOpacity(0.7), fontSize: 11, fontWeight: FontWeight.w600)),
+                            ]),
+                            const SizedBox(height: 6),
+                            Container(
+                              height: 180,
+                              decoration: BoxDecoration(
+                                color: themeInput,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: themeBorder),
+                              ),
+                              child: ListView(
+                                children: _themes.keys.where((n) {
+                                  final bg = _themes[n]?.background;
+                                  return bg != null && bg.computeLuminance() < 0.5;
+                                }).map((themeName) {
+                                  final isSelected = _currentTheme == themeName;
+                                  return _buildThemeListTile(themeName, isSelected, () {
+                                    setState(() => _currentTheme = themeName);
+                                    setDialogState(() {});
+                                    _saveSettings();
+                                  });
+                                }).toList(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // 淺色主題
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(children: [
+                              Icon(Icons.wb_sunny_rounded, size: 13, color: themeForeground.withOpacity(0.7)),
+                              const SizedBox(width: 4),
+                              Text('淺色主題', style: TextStyle(color: themeForeground.withOpacity(0.7), fontSize: 11, fontWeight: FontWeight.w600)),
+                            ]),
+                            const SizedBox(height: 6),
+                            Container(
+                              height: 180,
+                              decoration: BoxDecoration(
+                                color: themeInput,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: themeBorder),
+                              ),
+                              child: ListView(
+                                children: _themes.keys.where((n) {
+                                  final bg = _themes[n]?.background;
+                                  return bg != null && bg.computeLuminance() >= 0.5;
+                                }).map((themeName) {
+                                  final isSelected = _currentTheme == themeName;
+                                  return _buildThemeListTile(themeName, isSelected, () {
+                                    setState(() => _currentTheme = themeName);
+                                    setDialogState(() {});
+                                    _saveSettings();
+                                  });
+                                }).toList(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
 
                   const SizedBox(height: 16),
@@ -25143,7 +24068,7 @@ negotiate security layer:i:1
                       const Spacer(),
                       Switch(
                         value: tempUseCustom,
-                        activeColor: Colors.blue,
+                        activeThumbColor: Colors.blue,
                         onChanged: (v) {
                           tempUseCustom = v;
                           setDialogState(() {});
@@ -25542,17 +24467,47 @@ negotiate security layer:i:1
             ],
           ),
           content: SizedBox(
-            width: 400,
-            child: SingleChildScrollView(
+            width: 420,
             child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('字型', style: TextStyle(color: Colors.white, fontSize: 12)),
-              const SizedBox(height: 8),
+              // 固定預覽區 (always visible at top)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E1E2E),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey.shade700),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('PS C:\\Users> ls -la', style: TextStyle(fontFamily: tempFont, fontSize: tempFontSize, color: Colors.greenAccent)),
+                    Text('ABCDEFGHIJKLMN 0123456789', style: TextStyle(fontFamily: tempFont, fontSize: tempFontSize, color: Colors.white)),
+                    Text('abcdefghijklmn !@#\$%^&*()', style: TextStyle(fontFamily: tempFont, fontSize: tempFontSize, color: Colors.white70)),
+                    Text('你好世界 こんにちは 한국어', style: TextStyle(fontFamily: tempFont, fontSize: tempFontSize, color: Colors.yellow.shade300)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Text('字型', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  const Spacer(),
+                  // 字型大小調整
+                  IconButton(icon: const Icon(Icons.remove_circle_outline, size: 18), color: Colors.grey.shade400, onPressed: () { if (tempFontSize > 8) { tempFontSize--; setDialogState(() {}); } }, padding: EdgeInsets.zero, constraints: const BoxConstraints()),
+                  const SizedBox(width: 4),
+                  Container(width: 36, alignment: Alignment.center, padding: const EdgeInsets.symmetric(vertical: 4), decoration: BoxDecoration(color: const Color(0xFF1E1E2E), borderRadius: BorderRadius.circular(4)), child: Text('${tempFontSize.toInt()}', style: const TextStyle(color: Colors.white, fontSize: 13))),
+                  const SizedBox(width: 4),
+                  IconButton(icon: const Icon(Icons.add_circle_outline, size: 18), color: Colors.grey.shade400, onPressed: () { if (tempFontSize < 32) { tempFontSize++; setDialogState(() {}); } }, padding: EdgeInsets.zero, constraints: const BoxConstraints()),
+                ],
+              ),
+              const SizedBox(height: 6),
               // 字型選擇器 - 每個選項用自己的字體顯示
               Container(
-                constraints: const BoxConstraints(maxHeight: 200),
+                constraints: const BoxConstraints(maxHeight: 220),
                 decoration: BoxDecoration(
                   color: const Color(0xFF1E1E2E),
                   borderRadius: BorderRadius.circular(8),
@@ -25600,109 +24555,8 @@ negotiate security layer:i:1
                   },
                 ),
               ),
-              const SizedBox(height: 16),
-              Text('字型大小', style: TextStyle(color: Colors.white, fontSize: 12)),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.remove_circle_outline),
-                    color: Colors.grey.shade400,
-                    onPressed: () {
-                      if (tempFontSize > 8) {
-                        tempFontSize--;
-                        setDialogState(() {});
-                      }
-                    },
-                  ),
-                  Container(
-                    width: 60,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E1E2E),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      '${tempFontSize.toInt()}',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white, fontSize: 16),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.add_circle_outline),
-                    color: Colors.grey.shade400,
-                    onPressed: () {
-                      if (tempFontSize < 32) {
-                        tempFontSize++;
-                        setDialogState(() {});
-                      }
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              // 預覽
-              Text('預覽', style: TextStyle(color: Colors.white, fontSize: 12)),
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E2E),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.grey.shade700),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'PS C:\\Users> ls -la',
-                      style: TextStyle(
-                        fontFamily: tempFont,
-                        fontSize: tempFontSize,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-                      style: TextStyle(
-                        fontFamily: tempFont,
-                        fontSize: tempFontSize,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Text(
-                      'abcdefghijklmnopqrstuvwxyz',
-                      style: TextStyle(
-                        fontFamily: tempFont,
-                        fontSize: tempFontSize,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Text(
-                      '0123456789 !@#\$%^&*()_+-=',
-                      style: TextStyle(
-                        fontFamily: tempFont,
-                        fontSize: tempFontSize,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Text(
-                      '你好世界 こんにちは 한국어',
-                      style: TextStyle(
-                        fontFamily: tempFont,
-                        fontSize: tempFontSize,
-                        color: Colors.yellow.shade300,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ],
           ),
-          ),  // SingleChildScrollView
           ),  // SizedBox
           actions: [
             TextButton(
@@ -26931,8 +25785,31 @@ negotiate security layer:i:1
             'key_type': row['key_type'] ?? 'rsa',
           });
         } else {
-          tab.terminal.write('[找不到指定金鑰 ID=$sshKeyId]\r\n');
-          debugPrint('[SSH] no DB row with id=$sshKeyId');
+          // ID stale (key was re-created) — fall back to name match or all keys
+          debugPrint('[SSH] no DB row with id=$sshKeyId, fallback to name/all');
+          if (sshKeyName != null && sshKeyName.isNotEmpty) {
+            final nameMatch = dbKeys.where((k) => (k['name'] ?? '') == sshKeyName).toList();
+            if (nameMatch.isNotEmpty) {
+              final row = nameMatch.first;
+              final pk = (row['private_key'] ?? '').toString();
+              allKeys.add({
+                'id': row['id'],
+                'name': row['name'] ?? '',
+                'privateKey': pk,
+                'publicKey': row['public_key'] ?? '',
+                'passphrase': row['passphrase'] ?? '',
+                'hasPassphrase': (row['passphrase'] ?? '').toString().isNotEmpty,
+                'key_type': row['key_type'] ?? 'rsa',
+              });
+              tab.terminal.write('[金鑰 ID 已過期，改用同名金鑰「${row['name']}」]\r\n');
+            } else {
+              allKeys = await _loadAllSSHKeys();
+              tab.terminal.write('[找不到金鑰 ID=$sshKeyId 或名稱「$sshKeyName」，改用所有金鑰]\r\n');
+            }
+          } else {
+            allKeys = await _loadAllSSHKeys();
+            tab.terminal.write('[金鑰 ID=$sshKeyId 已失效，改用所有可用金鑰]\r\n');
+          }
         }
       } else {
         allKeys = await _loadAllSSHKeys();
@@ -27047,6 +25924,48 @@ negotiate security layer:i:1
                   lastKeyError = 'wrong passphrase: $e2';
                   lastKeyErrorName = keyName;
                   debugPrint('[SSH] key "$keyName" second fromPem failed: $e2');
+                }
+              }
+            } else if (msg.contains('DES-EDE3-CBC') && mounted) {
+              // Legacy OpenSSL RSA PEM — dartssh2 can't decrypt DES-EDE3-CBC.
+              // Decrypt ourselves with pointycastle and re-submit as plain PEM.
+              String? pass = storedPassphrase;
+              if (pass == null) {
+                tab.terminal.write('[金鑰 $keyName 為舊版 RSA 格式，需要密碼解密]\r\n');
+                pass = await _showPassphraseDialog(keyName);
+              }
+              if (pass == null) {
+                tab.terminal.write('[已取消，跳過 $keyName]\r\n');
+                lastKeyError = 'DES-EDE3-CBC passphrase cancelled';
+                lastKeyErrorName = keyName;
+              } else {
+                final decryptedPem = _decryptLegacyPem(pemContent, pass);
+                if (decryptedPem != null) {
+                  try {
+                    final keyPairs = SSHKeyPair.fromPem(decryptedPem);
+                    identities.addAll(keyPairs);
+                    loadedKeyNames.add(keyName);
+                    loaded = true;
+                    // Save decrypted PEM to DB; clear passphrase so next load
+                    // doesn't try to decrypt an already-plain-text key.
+                    try {
+                      final rowId = keyData['id'];
+                      if (rowId is int) {
+                        await DbService().updateSSHKey(rowId, {
+                          'private_key': decryptedPem,
+                          'passphrase': '',
+                        });
+                      }
+                    } catch (_) {}
+                  } catch (e2) {
+                    tab.terminal.write('[跳過 $keyName: 解密後仍失敗 ($e2)]\r\n');
+                    lastKeyError = e2.toString();
+                    lastKeyErrorName = keyName;
+                  }
+                } else {
+                  tab.terminal.write('[跳過 $keyName: 無法解密舊格式 (密碼錯誤?)]\r\n');
+                  lastKeyError = 'DES-EDE3-CBC decrypt failed';
+                  lastKeyErrorName = keyName;
                 }
               }
             } else {
@@ -27245,38 +26164,116 @@ negotiate security layer:i:1
 
   // 載入所有 SSH 金鑰
   Future<List<Map<String, dynamic>>> _loadAllSSHKeys() async {
-    List<Map<String, dynamic>> allKeys = [];
+    // name → map; SharedPreferences wins over DB (has content + path + passphrase)
+    final Map<String, Map<String, dynamic>> byName = {};
 
     try {
-      // 從 DB 載入（Personal 版主要來源）
+      // 1. DB entries (may have PEM, no file path)
       final dbKeys = await DbService().getSSHKeys();
       for (final k in dbKeys) {
-        allKeys.add({
-          'name': k['name'] ?? '',
+        final name = (k['name'] ?? '').toString();
+        if (name.isEmpty) continue;
+        byName[name] = {
+          'id': k['id'],
+          'name': name,
           'privateKey': k['private_key'] ?? '',
           'publicKey': k['public_key'] ?? '',
           'passphrase': k['passphrase'] ?? '',
           'hasPassphrase': (k['passphrase'] ?? '').toString().isNotEmpty,
           'key_type': k['key_type'] ?? 'rsa',
-        });
+        };
       }
 
-      // 也嘗試從 SharedPreferences 載入（相容舊版）
+      // 2. SharedPreferences entries — override DB entry when name matches
+      //    (has privateKeyPath and usually full privateKey content)
       final prefs = await SharedPreferences.getInstance();
       final keysJson = prefs.getString('ssh_keys');
       if (keysJson != null) {
         final keysList = jsonDecode(keysJson) as List;
         for (final key in keysList) {
-          if (key is Map<String, dynamic>) {
-            allKeys.add(key);
+          if (key is! Map<String, dynamic>) continue;
+          final name = (key['name'] ?? '').toString();
+          if (name.isEmpty) continue;
+          // Prefer this entry if it has PEM content or a path the DB entry lacks
+          final spPem = (key['privateKey'] ?? '').toString();
+          final spPath = (key['privateKeyPath'] ?? '').toString();
+          final dbPem = (byName[name]?['privateKey'] ?? '').toString();
+          if (spPem.isNotEmpty || spPath.isNotEmpty || dbPem.isEmpty) {
+            byName[name] = Map<String, dynamic>.from(key);
           }
         }
       }
-    } catch (e) {
-      print('[SSH Keys] Error loading all keys: $e');
-    }
+    } catch (_) {}
 
-    return allKeys;
+    return byName.values.toList();
+  }
+
+  /// Decrypt a legacy OpenSSL RSA PEM (DEK-Info: DES-EDE3-CBC) using the passphrase.
+  /// Returns unencrypted PEM on success, null if format not recognised or decryption fails.
+  String? _decryptLegacyPem(String pem, String passphrase) {
+    try {
+      final lines = pem.replaceAll('\r\n', '\n').split('\n');
+      String? dekInfo;
+      int bodyStart = -1;
+      for (int i = 0; i < lines.length; i++) {
+        if (lines[i].startsWith('DEK-Info:')) {
+          dekInfo = lines[i].substring('DEK-Info:'.length).trim();
+        }
+        if (dekInfo != null && lines[i].trim().isEmpty) {
+          bodyStart = i + 1;
+          break;
+        }
+      }
+      if (dekInfo == null || bodyStart < 0) return null;
+
+      final parts = dekInfo.split(',');
+      if (parts.length < 2 || parts[0].trim() != 'DES-EDE3-CBC') return null;
+
+      final iv = Uint8List.fromList(_hexDecodeBytes(parts[1].trim()));
+      final salt = iv.sublist(0, 8);
+      final pwBytes = utf8.encode(passphrase);
+
+      // OpenSSL EVP_BytesToKey: MD5, count=1, key_len=24
+      final d0 = md5.convert([...pwBytes, ...salt]).bytes;
+      final d1 = md5.convert([...d0, ...pwBytes, ...salt]).bytes;
+      final key = Uint8List(24)
+        ..setRange(0, 16, d0)
+        ..setRange(16, 24, d1.sublist(0, 8));
+
+      final cipher = BlockCipher('DESede/CBC')
+        ..init(false, ParametersWithIV(KeyParameter(key), iv));
+
+      final b64 = lines
+          .sublist(bodyStart)
+          .where((l) => l.isNotEmpty && !l.startsWith('-----'))
+          .join('');
+      final encrypted = base64Decode(b64);
+      final decrypted = Uint8List(encrypted.length);
+      for (int off = 0; off < encrypted.length; off += cipher.blockSize) {
+        cipher.processBlock(encrypted, off, decrypted, off);
+      }
+
+      final padLen = decrypted.last;
+      if (padLen < 1 || padLen > 8) return null;
+      final unpadded = decrypted.sublist(0, decrypted.length - padLen);
+
+      final b64Out = StringBuffer();
+      final enc = base64.encode(unpadded);
+      for (int i = 0; i < enc.length; i += 64) {
+        b64Out.writeln(enc.substring(i, min(i + 64, enc.length)));
+      }
+      return '${lines[0]}\n$b64Out${lines.lastWhere((l) => l.isNotEmpty)}\n';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<int> _hexDecodeBytes(String hex) {
+    final result = <int>[];
+    for (int i = 0; i + 1 < hex.length; i += 2) {
+      result.add(int.parse(hex.substring(i, i + 2), radix: 16));
+    }
+    return result;
   }
 
   // 儲存 passphrase 到金鑰（本地 + 伺服器）
@@ -27297,21 +26294,15 @@ negotiate security layer:i:1
           keys[i]['passphrase'] = passphrase;
           keys[i]['hasPassphrase'] = true;
           found = true;
-          print('[SSH] Updated local passphrase for: $keyName');
           break;
         }
       }
 
-      // 個人版：不從伺服器取得金鑰
-
       if (found) {
-        // 儲存到本地
         await prefs.setString('ssh_keys', jsonEncode(keys));
-        print('[SSH] Saved to local storage');
       }
-    } catch (e) {
-      print('[SSH] Error saving passphrase: $e');
-    }
+    } catch (_) {}
+
   }
 }
 
@@ -27349,7 +26340,7 @@ class Connection {
   final String username;
   final String? password;
   final String? sshKeyId;
-  final String type;  // SSH, Telnet, Rlogin, SFTP, Serial, FTP, MySQL, VNC, RDP
+  final String type;  // SSH, SFTP, MySQL, PostgreSQL
   final int? serverId;  // Server-side ID for sync
 
   // Serial port settings (串口設定)

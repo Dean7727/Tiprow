@@ -92,7 +92,7 @@ class AppTheme {
     sidebarBackground: Color(0xFF28282C), // LIGHTER than content — macOS layering
     titleBarBackground: Color(0xFF242428),
     sidebarBorderRight: Color(0xFF2E2E33),
-    rowHover: Color(0x140A84FF),
+    rowHover: Color(0x14F96D16),
     border: Color(0xFF3A3A40),
     borderStrong: Color(0xFF48484E),
     borderSubtle: Color(0xFF2E2E33),
@@ -100,9 +100,9 @@ class AppTheme {
     textSecondary: Color(0xFFAEAEB2),
     textTertiary: Color(0xFF8E8E93),
     textInverse: Color(0xFF000000),
-    accent: Color(0xFF0A84FF), // Apple systemBlue dark
-    accentHover: Color(0xFF409CFF),
-    accentSubtle: Color(0x290A84FF),
+    accent: Color(0xFFF96D16), // Softstar orange
+    accentHover: Color(0xFFFF8C42),
+    accentSubtle: Color(0x29F96D16),
     success: Color(0xFF30D158),
     warning: Color(0xFFFF9F0A),
     danger: Color(0xFFFF453A),
@@ -124,7 +124,7 @@ class AppTheme {
     sidebarBackground: Color(0xFFE8E8EC),
     titleBarBackground: Color(0xFFF5F5F7),
     sidebarBorderRight: Color(0xFFE5E5EA),
-    rowHover: Color(0x14007AFF),
+    rowHover: Color(0x14E85A19),
     border: Color(0xFFD1D1D6),
     borderStrong: Color(0xFFC7C7CC),
     borderSubtle: Color(0xFFE5E5EA),
@@ -132,9 +132,9 @@ class AppTheme {
     textSecondary: Color(0xFF3C3C43),
     textTertiary: Color(0xFF8E8E93),
     textInverse: Color(0xFFFFFFFF),
-    accent: Color(0xFF007AFF), // Apple systemBlue light
-    accentHover: Color(0xFF0060DF),
-    accentSubtle: Color(0x1A007AFF),
+    accent: Color(0xFFE85A19), // darker orange for light bg
+    accentHover: Color(0xFFCC4A12),
+    accentSubtle: Color(0x1AE85A19),
     success: Color(0xFF34C759),
     warning: Color(0xFFFF9500),
     danger: Color(0xFFFF3B30),

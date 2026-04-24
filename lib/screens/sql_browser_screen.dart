@@ -39,17 +39,26 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
   String? _error;
   SqlConnectPhase? _errorPhase;
 
-  // Tables tree
-  List<TableInfo> _tables = const [];
+  // Left pane — database tree
+  List<String> _databases = const [];
+  final Set<String> _expandedDbs = {};
+  final Map<String, List<TableInfo>> _tablesByDb = {};
+  final Map<String, bool> _loadingDb = {};
   String _treeFilter = '';
   String? _activeTable;
   String? _activeSchema;
 
   // Results
   QueryResult? _result;
+  List<double> _colWidths = const [];
   bool _running = false;
   int _page = 0;
   int? _totalRows; // null = unknown / not fetched
+
+  // Cell editing
+  (int, int)? _editingCell;
+  final TextEditingController _cellEditCtrl = TextEditingController();
+  List<String> _pkColumns = [];
 
   // Editor
   final TextEditingController _sqlCtrl = TextEditingController();
@@ -57,6 +66,8 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
   // Session-local query history (newest first). Phase 3 persists.
   final List<String> _history = [];
   bool _historyOpen = false;
+
+  final ScrollController _hScrollCtrl = ScrollController();
 
   @override
   void initState() {
@@ -68,6 +79,8 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
   void dispose() {
     _svc.disconnect();
     _sqlCtrl.dispose();
+    _cellEditCtrl.dispose();
+    _hScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -81,12 +94,17 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
     });
     try {
       await _svc.connect();
-      final tables = await _svc.listTables();
+      final dbs = await _svc.listDatabases();
       if (!mounted) return;
       setState(() {
-        _tables = tables;
+        _databases = dbs;
         _loading = false;
       });
+      // Auto-expand: configured db first, otherwise expand if only one db.
+      final target = _svc.databaseName.isNotEmpty && dbs.contains(_svc.databaseName)
+          ? _svc.databaseName
+          : (dbs.length == 1 ? dbs.first : null);
+      if (target != null) unawaited(_expandDatabase(target));
     } on SqlConnectionException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -104,28 +122,66 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
     }
   }
 
+  Future<void> _expandDatabase(String db) async {
+    if (_expandedDbs.contains(db)) {
+      setState(() => _expandedDbs.remove(db));
+      return;
+    }
+    if (_tablesByDb.containsKey(db)) {
+      setState(() => _expandedDbs.add(db));
+      return;
+    }
+    setState(() {
+      _expandedDbs.add(db);
+      _loadingDb[db] = true;
+    });
+    try {
+      final tables = await _svc.listTablesForDatabase(db);
+      if (!mounted) return;
+      setState(() {
+        _tablesByDb[db] = tables;
+        _loadingDb.remove(db);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _tablesByDb[db] = [];
+        _loadingDb.remove(db);
+      });
+    }
+  }
+
   Future<void> _openTable(TableInfo t) async {
     final qualified = _svc.isPostgres
         ? '"${t.schema}"."${t.name}"'
-        : '`${t.name}`';
+        : '`${t.schema}`.`${t.name}`';
     final sql = 'SELECT * FROM $qualified LIMIT 100 OFFSET 0;';
     _sqlCtrl.text = sql;
     setState(() {
       _activeTable = t.name;
       _activeSchema = t.schema;
+      _editingCell = null;
+      _pkColumns = [];
       _page = 0;
       _totalRows = t.rowCountEstimate;
     });
     await _runQuery();
-    // Fire a count() in the background so the status bar can show "of N".
     unawaited(_refreshCount(t));
+    unawaited(_fetchPrimaryKeys(t));
+  }
+
+  Future<void> _fetchPrimaryKeys(TableInfo t) async {
+    try {
+      final pks = await _svc.primaryKeys(t.schema, t.name);
+      if (mounted) setState(() => _pkColumns = pks);
+    } catch (_) {}
   }
 
   Future<void> _refreshCount(TableInfo t) async {
     try {
       final qualified = _svc.isPostgres
           ? '"${t.schema}"."${t.name}"'
-          : '`${t.name}`';
+          : '`${t.schema}`.`${t.name}`';
       final r = await _svc.runQuery('SELECT count(*) FROM $qualified');
       if (!mounted) return;
       final v = r.rows.isNotEmpty ? r.rows.first.first : null;
@@ -148,6 +204,7 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
       if (!mounted) return;
       setState(() {
         _result = r;
+        _colWidths = _defaultColWidths(r.columns);
         _running = false;
         if (_history.isEmpty || _history.first != sql) {
           _history.insert(0, sql);
@@ -162,6 +219,85 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
         _errorPhase = e.phase;
       });
     }
+  }
+
+  List<double> _defaultColWidths(List<String> cols) => cols
+      .map((c) => (c.length * 10 + 24.0).clamp(120.0, 280.0))
+      .toList();
+
+  // ─── Cell editing ───────────────────────────────────────────────────────
+
+  void _startCellEdit(int rowIdx, int colIdx, Object? currentValue) {
+    if (currentValue is List<int>) return; // binary — skip
+    _cellEditCtrl.text = currentValue == null ? '' : currentValue.toString();
+    _cellEditCtrl.selection =
+        TextSelection(baseOffset: 0, extentOffset: _cellEditCtrl.text.length);
+    setState(() => _editingCell = (rowIdx, colIdx));
+  }
+
+  void _cancelCellEdit() => setState(() => _editingCell = null);
+
+  Future<void> _commitCellEdit(String newValue) async {
+    final cell = _editingCell;
+    final r = _result;
+    if (cell == null || r == null || _activeTable == null) return;
+    final (rowIdx, colIdx) = cell;
+    setState(() => _editingCell = null);
+
+    final row = r.rows[rowIdx];
+    final col = r.columns[colIdx];
+
+    // Build WHERE using PKs if available, else all columns.
+    final whereCols = _pkColumns.isNotEmpty ? _pkColumns : r.columns;
+    final whereFragments = whereCols.map((wc) {
+      final idx = r.columns.indexOf(wc);
+      if (idx < 0) return null;
+      return _sqlWhereFragment(wc, idx < row.length ? row[idx] : null);
+    }).whereType<String>().toList();
+
+    if (whereFragments.isEmpty) return;
+    final where = whereFragments.join(' AND ');
+
+    final qualified = _svc.isPostgres
+        ? '"$_activeSchema"."$_activeTable"'
+        : '`$_activeSchema`.`$_activeTable`';
+    final colQ = _svc.isPostgres ? '"$col"' : '`$col`';
+    final setVal = newValue.isEmpty
+        ? 'NULL'
+        : "'${newValue.replaceAll("'", "''")}'";
+    final limit = _svc.isMysql ? ' LIMIT 1' : '';
+    final sql = 'UPDATE $qualified SET $colQ = $setVal WHERE $where$limit';
+
+    try {
+      await _svc.runQuery(sql);
+      if (!mounted) return;
+      // Patch local result so the grid reflects the change immediately.
+      final newRow = List<Object?>.from(row);
+      newRow[colIdx] = newValue.isEmpty ? null : newValue;
+      final newRows = List<List<Object?>>.from(r.rows);
+      newRows[rowIdx] = newRow;
+      setState(() {
+        _result = QueryResult(
+          columns: r.columns,
+          rows: newRows,
+          affected: r.affected,
+          elapsed: r.elapsed,
+        );
+      });
+    } on SqlConnectionException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _errorPhase = e.phase;
+      });
+    }
+  }
+
+  String _sqlWhereFragment(String col, Object? val) {
+    final c = _svc.isPostgres ? '"$col"' : '`$col`';
+    if (val == null) return '$c IS NULL';
+    if (val is int || val is double) return '$c = $val';
+    return "$c = '${val.toString().replaceAll("'", "''")}'";
   }
 
   // ─── Build ──────────────────────────────────────────────────────────────
@@ -332,78 +468,166 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
     );
   }
 
-  // ─── Left pane (tables tree) ────────────────────────────────────────────
+  // ─── Left pane (database → table tree) ─────────────────────────────────
 
   Widget _buildLeftPane(ui.AppTheme t) {
-    final filtered = _tables.where((tb) {
+    final q = _treeFilter.toLowerCase();
+    final filtered = _databases.where((db) {
       if (_treeFilter.isEmpty) return true;
-      final q = _treeFilter.toLowerCase();
-      return tb.name.toLowerCase().contains(q) ||
-          tb.schema.toLowerCase().contains(q);
+      if (db.toLowerCase().contains(q)) return true;
+      // Keep db visible if any of its loaded tables match.
+      return (_tablesByDb[db] ?? [])
+          .any((tb) => tb.name.toLowerCase().contains(q));
     }).toList();
 
-    // Group by schema
-    final bySchema = <String, List<TableInfo>>{};
-    for (final tb in filtered) {
-      bySchema.putIfAbsent(tb.schema, () => []).add(tb);
-    }
-
     return Container(
-      width: 280,
+      width: 260,
       decoration: BoxDecoration(
         border: Border(right: BorderSide(color: t.border)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text(
-              'TABLES · ${_tables.length}',
-              style: t.eyebrow(),
+          // Header
+          Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                Icon(Icons.storage_rounded, size: 13, color: t.textTertiary),
+                const SizedBox(width: 6),
+                Text('DATABASES', style: t.eyebrow()),
+                const Spacer(),
+                Text(
+                  '${_databases.length}',
+                  style: t.mono(size: 11, color: t.textTertiary),
+                ),
+              ],
             ),
           ),
           Container(height: 1, color: t.border),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-            child: ui.AppTextField(
-              hint: 'filter…',
-              mono: true,
-              onChanged: (v) => setState(() => _treeFilter = v),
+          // Filter — only visible when there's something to filter
+          if (_databases.length > 3)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+              child: ui.AppTextField(
+                hint: 'filter…',
+                mono: true,
+                onChanged: (v) => setState(() => _treeFilter = v),
+              ),
             ),
-          ),
+          // Tree
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              children: [
-                for (final entry in bySchema.entries) ...[
-                  _buildSchemaHeader(t, entry.key),
-                  for (final tb in entry.value) _buildTableRow(t, tb),
-                ],
-                if (bySchema.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      '-- no tables --',
-                      style: t.mono(size: 12, color: t.textTertiary),
+            child: _databases.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.storage_rounded, size: 24, color: t.textTertiary),
+                        const SizedBox(height: 10),
+                        Text(
+                          'no databases found',
+                          style: t.mono(size: 12, color: t.textTertiary),
+                        ),
+                      ],
                     ),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    children: [
+                      for (final db in filtered) ...[
+                        _buildDatabaseRow(t, db),
+                        if (_expandedDbs.contains(db))
+                          _buildDatabaseContents(t, db),
+                      ],
+                    ],
                   ),
-              ],
-            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildSchemaHeader(ui.AppTheme t, String schema) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-      child: Text(
-        '▸ $schema',
-        style: t.mono(size: 11, color: t.textSecondary,
-            weight: FontWeight.w600),
+  Widget _buildDatabaseRow(ui.AppTheme t, String db) {
+    final expanded = _expandedDbs.contains(db);
+    final tableCount = _tablesByDb[db]?.length;
+    return InkWell(
+      onTap: () => _expandDatabase(db),
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: expanded ? t.accentSubtle : Colors.transparent,
+        ),
+        child: Row(
+          children: [
+            Icon(
+              expanded ? Icons.folder_open_rounded : Icons.folder_rounded,
+              size: 15,
+              color: expanded ? t.accent : t.textSecondary,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                db,
+                style: t.mono(
+                  size: 13,
+                  color: expanded ? t.textPrimary : t.textSecondary,
+                  weight: expanded ? FontWeight.w600 : FontWeight.w400,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (tableCount != null) ...[
+              Text(
+                '$tableCount',
+                style: t.mono(size: 11, color: t.textTertiary),
+              ),
+              const SizedBox(width: 4),
+            ],
+            Icon(
+              expanded ? Icons.keyboard_arrow_down_rounded : Icons.keyboard_arrow_right_rounded,
+              size: 16,
+              color: t.textTertiary,
+            ),
+          ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildDatabaseContents(ui.AppTheme t, String db) {
+    if (_loadingDb[db] == true) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(28, 8, 16, 8),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 11,
+              height: 11,
+              child: CircularProgressIndicator(strokeWidth: 1.2, color: t.accent),
+            ),
+            const SizedBox(width: 8),
+            Text('loading…', style: t.mono(size: 11, color: t.textTertiary)),
+          ],
+        ),
+      );
+    }
+    final tables = _tablesByDb[db] ?? [];
+    if (tables.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(28, 6, 16, 6),
+        child: Text('-- empty --', style: t.mono(size: 11, color: t.textTertiary)),
+      );
+    }
+    final q = _treeFilter.toLowerCase();
+    final shown = _treeFilter.isEmpty
+        ? tables
+        : tables.where((tb) => tb.name.toLowerCase().contains(q)).toList();
+    return Column(
+      children: [
+        for (final tb in shown) _buildTableRow(t, tb),
+      ],
     );
   }
 
@@ -412,32 +636,38 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
     return InkWell(
       onTap: () => _openTable(tb),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+        height: 32,
+        padding: const EdgeInsets.only(left: 28, right: 10),
         decoration: BoxDecoration(
           color: active ? t.accentSubtle : Colors.transparent,
-          border: Border(
-            left: BorderSide(
-              color: active ? t.accent : Colors.transparent,
-              width: 2,
-            ),
-          ),
+          border: active
+              ? Border(left: BorderSide(color: t.accent, width: 2))
+              : null,
         ),
         child: Row(
           children: [
+            Icon(
+              Icons.table_rows_rounded,
+              size: 12,
+              color: active ? t.accent : t.textTertiary,
+            ),
+            const SizedBox(width: 7),
             Expanded(
               child: Text(
-                '· ${tb.name}',
-                style: t.mono(size: 13, color: t.textPrimary),
+                tb.name,
+                style: t.mono(
+                  size: 13,
+                  color: active ? t.textPrimary : t.textSecondary,
+                  weight: active ? FontWeight.w600 : FontWeight.w400,
+                ),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (tb.rowCountEstimate != null) ...[
-              const SizedBox(width: 8),
+            if (tb.rowCountEstimate != null)
               Text(
                 _fmtCount(tb.rowCountEstimate!),
-                style: t.mono(size: 11, color: t.textSecondary),
+                style: t.mono(size: 11, color: t.textTertiary),
               ),
-            ],
           ],
         ),
       ),
@@ -464,7 +694,7 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
 
   Widget _buildQueryEditor(ui.AppTheme t) {
     return Container(
-      height: 150,
+      height: 180,
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: t.borderSubtle)),
       ),
@@ -472,10 +702,15 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 12, 6),
+            padding: const EdgeInsets.fromLTRB(16, 10, 12, 6),
             child: Row(
               children: [
                 Text('QUERY', style: t.eyebrow()),
+                const SizedBox(width: 8),
+                Text(
+                  _running ? 'running…' : '⌃↵ to run',
+                  style: t.mono(size: 11, color: _running ? t.accent : t.textTertiary),
+                ),
                 const Spacer(),
                 if (_history.isNotEmpty)
                   ui.AppButton.ghost(
@@ -484,15 +719,6 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
                     onPressed: () =>
                         setState(() => _historyOpen = !_historyOpen),
                   ),
-                const SizedBox(width: 8),
-                ui.AppButton.primary(
-                  label: 'Run',
-                  size: ui.AppButtonSize.sm,
-                  icon: Icons.play_arrow_rounded,
-                  shortcut: '⌃↵',
-                  loading: _running,
-                  onPressed: _running ? null : _runQuery,
-                ),
               ],
             ),
           ),
@@ -502,17 +728,29 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
                 ? _buildHistoryList(t)
                 : Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: TextField(
-                      controller: _sqlCtrl,
-                      maxLines: null,
-                      expands: true,
-                      style: t.mono(size: 13),
-                      cursorColor: t.accent,
-                      textAlignVertical: TextAlignVertical.top,
-                      decoration: const InputDecoration(
-                        border: InputBorder.none,
-                        contentPadding: EdgeInsets.all(8),
-                        hintText: 'SELECT * FROM …',
+                    child: Focus(
+                      onKeyEvent: (_, event) {
+                        if (event is KeyDownEvent &&
+                            event.logicalKey == LogicalKeyboardKey.enter &&
+                            (HardwareKeyboard.instance.isControlPressed ||
+                                HardwareKeyboard.instance.isMetaPressed)) {
+                          if (!_running) _runQuery();
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: TextField(
+                        controller: _sqlCtrl,
+                        maxLines: null,
+                        expands: true,
+                        style: t.mono(size: 13),
+                        cursorColor: t.accent,
+                        textAlignVertical: TextAlignVertical.top,
+                        decoration: const InputDecoration(
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.all(8),
+                          hintText: 'SELECT * FROM …',
+                        ),
                       ),
                     ),
                   ),
@@ -599,28 +837,29 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
       );
     }
 
-    // Fixed-width columns (Phase 1). Phase 2 introduces resize drag.
-    final colWidths = r.columns.map((c) {
-      final len = c.length * 10 + 24;
-      return len.clamp(120, 280).toDouble();
-    }).toList();
-
-    final totalWidth = colWidths.fold<double>(0, (a, b) => a + b);
+    final widths = _colWidths.length == r.columns.length
+        ? _colWidths
+        : _defaultColWidths(r.columns);
+    final totalWidth = widths.fold<double>(0, (a, b) => a + b);
 
     return Scrollbar(
+      controller: _hScrollCtrl,
+      thumbVisibility: true,
       child: SingleChildScrollView(
+        controller: _hScrollCtrl,
         scrollDirection: Axis.horizontal,
         child: SizedBox(
           width: totalWidth,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildGridHeader(t, r.columns, colWidths),
+              _buildGridHeader(t, r.columns, widths),
               Expanded(
                 child: ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 16),
                   itemCount: r.rows.length,
                   itemBuilder: (_, i) =>
-                      _buildGridRow(t, r.rows[i], colWidths, i),
+                      _buildGridRow(t, r.rows[i], widths, i),
                 ),
               ),
             ],
@@ -633,29 +872,57 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
   Widget _buildGridHeader(
       ui.AppTheme t, List<String> columns, List<double> widths) {
     return Container(
-      height: 32,
+      height: 34,
       decoration: BoxDecoration(
         color: t.surfaceSunken,
-        border: Border(bottom: BorderSide(color: t.border)),
+        border: Border(bottom: BorderSide(color: t.border, width: 1.5)),
       ),
       child: Row(
         children: [
           for (var i = 0; i < columns.length; i++)
-            Container(
+            SizedBox(
               width: widths[i],
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              alignment: Alignment.centerLeft,
-              decoration: BoxDecoration(
-                border: Border(
-                  right: BorderSide(color: t.borderSubtle),
-                ),
-              ),
-              // TODO Phase 2: wrap in InkWell to trigger sort.
-              child: Text(
-                columns[i],
-                style:
-                    t.mono(size: 11, weight: FontWeight.w600),
-                overflow: TextOverflow.ellipsis,
+              height: 34,
+              child: Stack(
+                children: [
+                  // Label
+                  Positioned.fill(
+                    child: Container(
+                      padding: const EdgeInsets.only(left: 10, right: 14),
+                      alignment: Alignment.centerLeft,
+                      decoration: BoxDecoration(
+                        border: Border(right: BorderSide(color: t.border)),
+                      ),
+                      child: Text(
+                        columns[i],
+                        style: t.mono(
+                            size: 12,
+                            weight: FontWeight.w600,
+                            color: t.textSecondary),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  // Resize handle — right edge
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: 6,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.resizeColumn,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onHorizontalDragUpdate: (d) {
+                          setState(() {
+                            _colWidths[i] =
+                                (_colWidths[i] + d.delta.dx).clamp(60.0, 800.0);
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],
@@ -665,25 +932,72 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
 
   Widget _buildGridRow(
       ui.AppTheme t, List<Object?> row, List<double> widths, int idx) {
+    final canEdit = _activeTable != null;
     return Container(
-      height: 32,
+      height: 34,
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: t.borderSubtle)),
-        color: idx.isOdd ? t.surfaceSunken.withOpacity(0.35) : null,
+        color: idx.isOdd ? t.surfaceSunken.withOpacity(0.5) : null,
       ),
       child: Row(
         children: [
-          for (var i = 0; i < widths.length; i++)
-            Container(
-              width: widths[i],
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              alignment: Alignment.centerLeft,
-              decoration: BoxDecoration(
-                border: Border(right: BorderSide(color: t.borderSubtle)),
+          for (var i = 0; i < widths.length; i++) ...[
+            if (_editingCell == (idx, i))
+              _buildCellEditor(t, widths[i])
+            else
+              GestureDetector(
+                onDoubleTap: canEdit
+                    ? () => _startCellEdit(idx, i, i < row.length ? row[i] : null)
+                    : null,
+                child: Container(
+                  width: widths[i],
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  alignment: Alignment.centerLeft,
+                  decoration: BoxDecoration(
+                    border: Border(right: BorderSide(color: t.borderSubtle)),
+                  ),
+                  child: _buildCell(t, i < row.length ? row[i] : null),
+                ),
               ),
-              child: _buildCell(t, i < row.length ? row[i] : null),
-            ),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildCellEditor(ui.AppTheme t, double width) {
+    return Container(
+      width: width,
+      height: 34,
+      decoration: BoxDecoration(
+        color: t.accentSubtle,
+        border: Border.all(color: t.accent, width: 1),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      alignment: Alignment.centerLeft,
+      child: Focus(
+        onKeyEvent: (_, event) {
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.escape) {
+            _cancelCellEdit();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: TextField(
+          controller: _cellEditCtrl,
+          autofocus: true,
+          style: t.mono(size: 13),
+          cursorColor: t.accent,
+          decoration: const InputDecoration(
+            border: InputBorder.none,
+            isDense: true,
+            contentPadding: EdgeInsets.zero,
+          ),
+          onSubmitted: _commitCellEdit,
+          onTapOutside: (_) => _cancelCellEdit(),
+        ),
       ),
     );
   }
@@ -692,9 +1006,8 @@ class _SqlBrowserScreenState extends State<SqlBrowserScreen> {
     if (value == null) {
       return Text(
         'NULL',
-        style: t.mono(size: 13, color: t.textTertiary).copyWith(
-              fontStyle: FontStyle.italic,
-            ),
+        style: t.mono(size: 13, color: t.textTertiary)
+            .copyWith(fontStyle: FontStyle.italic),
       );
     }
     String text;
