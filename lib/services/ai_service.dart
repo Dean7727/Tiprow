@@ -274,7 +274,15 @@ class AIService {
         if (isCmd) {
           String command = responseText;
           final m = RegExp(r'```(?:bash|powershell|sh|cmd)?\n?(.*?)\n?```', dotAll: true).firstMatch(responseText);
-          if (m != null) command = m.group(1)?.trim() ?? responseText;
+          if (m != null) {
+            final raw = m.group(1)?.trim() ?? responseText;
+            // Extract first non-comment, non-empty line from multi-command blocks
+            final lines = raw.split('\n');
+            final firstCmd = lines
+                .map((l) => l.trim())
+                .firstWhere((l) => l.isNotEmpty && !l.startsWith('#') && !l.startsWith('//'), orElse: () => raw);
+            command = firstCmd;
+          }
           return AICommandResult(success: true, command: command.trim());
         } else {
           return AICommandResult(success: true, message: responseText);

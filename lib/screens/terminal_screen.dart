@@ -831,7 +831,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// AI Permission Levels: 'readonly', 'approval'
   /// - readonly: 唯讀，AI 只能查看不能執行
   /// - approval: 需確認，AI 執行前需要用戶確認 (Security Best Practice)
-  String _aiPermissionLevel = 'approval'; // Always require user consent
+  String _aiPermissionLevel = 'full'; // Auto-execute safe commands; only prompt for dangerous ones
 
   // AI Watchdog: Intercepts terminal output to detect errors in background
   void _startAIWatchdog(Terminal terminal) {
@@ -864,6 +864,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   TokenUsage _tokenUsage = TokenUsage();
   // AI Agent 待確認指令
   String? _pendingAICommand;
+  String? _pendingAnalysisCommand;
   // AI Agent 待確認指令 (Agent 循環用)
   String? _pendingAgentCommand;
   TerminalTab? _pendingAgentTab;
@@ -2198,15 +2199,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
     _loadLanguage();
     _loadSettings();
-    _loadShortcuts();
-    _loadGitCredentials();  // 載入 Git 憑證
-    _loadBookmarks();  // 載入網頁書籤
-    _checkTrialReminder();
-    _checkForUpdates();
-    // 重要：先初始化 AI，再載入連線
-    _initAI().then((_) {
-      _loadConnections();
-    });
+    _loadGitCredentials();
+    // Heavy loads only needed in standalone (non-embedded) mode.
+    // Embedded tabs share the same host process — running these N times
+    // per tab hammers SQLite and causes noticeable lag with multiple sessions.
+    if (widget.embeddedMode) {
+      _initAI();
+    } else {
+      _loadShortcuts();
+      _loadBookmarks();
+      _checkTrialReminder();
+      _checkForUpdates();
+      _initAI().then((_) {
+        _loadConnections();
+      });
+    }
 
     // 自動連線 SSH（從連線管理進來時）— 直接進入 SSH 流程，
     // 不先啟動本地 shell 再 kill（避免 PTY 重生與 SSH 輸出交錯）。
@@ -3116,6 +3123,17 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final savedAgentMode = prefs.getString('ai_agent_mode');
     debugPrint('[Settings] Loaded AI permission level from local: $savedPermissionLevel');
     debugPrint('[Settings] Loaded AI agent mode from local: $savedAgentMode');
+    // One-time migration: old default was 'approval', upgrade to 'full'
+    final permMigrated = prefs.getBool('ai_perm_v2') ?? false;
+    String effectivePermLevel;
+    if (!permMigrated && savedPermissionLevel == 'approval') {
+      effectivePermLevel = 'full';
+      await prefs.setString('ai_permission_level', 'full');
+      await prefs.setBool('ai_perm_v2', true);
+    } else {
+      if (!permMigrated) await prefs.setBool('ai_perm_v2', true);
+      effectivePermLevel = savedPermissionLevel ?? 'full';
+    }
 
     // 載入 Token 用量 - 優先使用伺服器回傳的資料
     TokenUsage loadedTokenUsage = TokenUsage();
@@ -3149,7 +3167,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _currentFont = prefs.getString('font') ?? 'Consolas';
       _fontSize = prefs.getDouble('font_size') ?? 14.0;
       _screenshotSavePath = prefs.getString('screenshot_path') ?? '';
-      _aiPermissionLevel = savedPermissionLevel ?? 'full';
+      _aiPermissionLevel = effectivePermLevel;
       _aiAgentMode = savedAgentMode ?? 'work';
       _tokenUsage = loadedTokenUsage;
 
@@ -21181,17 +21199,31 @@ del "%~f0"
     });
     _aiInputController.clear();
 
-    // Get terminal content for context (last 3000 characters for better code viewing)
+    // Build conversation history (last 8 messages)
+    final recentMsgs = _aiMessages.length > 8
+        ? _aiMessages.sublist(_aiMessages.length - 8)
+        : List<AIMessage>.from(_aiMessages);
+    final historyLines = recentMsgs.map((m) {
+      if (m.isUser) return '用戶: ${m.content}';
+      if (m.command != null) return 'AI: 執行了指令 `${m.command}`';
+      return 'AI: ${m.content}';
+    }).join('\n');
+
+    // Get terminal content for context
     final terminalContent = _terminal.buffer.getText();
-    final contextLength = 3000;
-    final context = terminalContent.length > contextLength
+    const contextLength = 2000;
+    final terminal = terminalContent.length > contextLength
         ? terminalContent.substring(terminalContent.length - contextLength)
         : terminalContent;
+
+    final fullContext = historyLines.isNotEmpty
+        ? '對話歷史:\n$historyLines\n\n終端狀態:\n$terminal'
+        : terminal;
 
     // Send to AI
     final result = await _aiService.parseCommand(
       text,
-      context: context,
+      context: fullContext,
     );
 
     // 先記錄 AI 回應 (在 setState 外面)
@@ -21229,27 +21261,29 @@ del "%~f0"
             content: '⚠️ Warning: ${result.message}',
           ));
         } else if (result.command != null) {
-          // AI 回傳指令 → 直接送到 terminal 執行
           final command = result.command!;
           final isDangerous = _isCommandDangerous(command);
 
           if (_aiPermissionLevel == 'readonly') {
-            // 只讀模式：只在 AI 面板顯示指令，不執行
             _aiMessages.add(AIMessage(
               isUser: false,
               content: '建議的指令 (只讀模式):',
               command: command,
             ));
           } else if (isDangerous) {
-            // 危險指令：在 AI 面板顯示確認
             _aiMessages.add(AIMessage(
               isUser: false,
-              content: '危險指令，點擊執行:',
+              content: '危險指令，點擊確認執行:',
               command: command,
             ));
           } else {
-            // 一般指令 → 直接送到 terminal 執行
+            // Auto-execute and show confirmation (no Run button needed)
+            _aiMessages.add(AIMessage(
+              isUser: false,
+              content: '▶ $command',
+            ));
             _executeAICommand(command);
+            _pendingAnalysisCommand = command;
           }
         } else if (result.message != null) {
           // 純對話/說明 → 只顯示在 AI 面板
@@ -21265,6 +21299,12 @@ del "%~f0"
         ));
       }
     });
+    // Trigger auto-analysis after command executes
+    if (_pendingAnalysisCommand != null) {
+      final cmd = _pendingAnalysisCommand!;
+      _pendingAnalysisCommand = null;
+      _autoAnalyzeAfterCommand(cmd);
+    }
   }
 
   Future<void> _executeAICommand(String command) async {
@@ -21314,6 +21354,35 @@ del "%~f0"
       final terminalOutput = _terminal.buffer.getText();
       final lastLines = terminalOutput.split('\n').reversed.take(10).toList().reversed.join('\n');
       await _saveAILog(type: 'result', content: '指令執行完成', command: command, result: lastLines);
+    }
+  }
+
+  Future<void> _autoAnalyzeAfterCommand(String command) async {
+    await Future.delayed(const Duration(milliseconds: 1800));
+    if (!mounted) return;
+
+    final terminalContent = _terminal.buffer.getText();
+    final tail = terminalContent.length > 2500
+        ? terminalContent.substring(terminalContent.length - 2500)
+        : terminalContent;
+
+    if (mounted) setState(() => _aiProcessing = true);
+
+    try {
+      final result = await _aiService.parseCommand(
+        '指令 `$command` 已在終端執行完成。請根據終端輸出分析結果，用繁體中文簡短說明：執行了什麼、輸出代表什麼、若有問題如何處理。請不要再建議執行其他指令。',
+        context: tail,
+      );
+      if (mounted) {
+        setState(() {
+          _aiProcessing = false;
+          if (result.success && result.message != null && result.message!.trim().isNotEmpty) {
+            _aiMessages.add(AIMessage(isUser: false, content: result.message!));
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _aiProcessing = false);
     }
   }
 

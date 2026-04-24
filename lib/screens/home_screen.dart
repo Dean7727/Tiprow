@@ -48,6 +48,10 @@ class _HomeScreenState extends State<HomeScreen> {
   String _language = 'zh_TW';
   final _updateService = UpdateService();
   bool _checkingUpdate = false;
+  bool _aiPermRunCommands = true;
+  bool _aiPermReadFiles = true;
+  bool _aiPermModifyFiles = true;
+  bool _aiPermRequireConfirm = false;
 
   @override
   void initState() {
@@ -87,6 +91,11 @@ class _HomeScreenState extends State<HomeScreen> {
       _sftpLocalPath = '$home/Downloads';
     }
     _sqlitePath = await db.getDbPath();
+    final prefs = await SharedPreferences.getInstance();
+    _aiPermRunCommands = prefs.getBool('ai_perm_run_commands') ?? true;
+    _aiPermReadFiles = prefs.getBool('ai_perm_read_files') ?? true;
+    _aiPermModifyFiles = prefs.getBool('ai_perm_modify_files') ?? true;
+    _aiPermRequireConfirm = prefs.getBool('ai_perm_require_confirm') ?? false;
     if (mounted) setState(() {});
   }
 
@@ -673,20 +682,31 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildConnectionsOrSessions() {
-    if (_activeSessionId == null || _sessions.isEmpty) {
+    // Always keep sessions mounted so SSH connections survive tab switches.
+    // Home page is rendered as an Offstage peer so it too keeps its state.
+    if (_sessions.isEmpty) {
       return _buildConnectionsPage();
     }
     return Stack(
-      children: _sessions.map((s) {
-        final isActive = s.id == _activeSessionId;
-        return Offstage(
-          offstage: !isActive,
+      children: [
+        // Home / connections page — kept alive but hidden while a session is active
+        Offstage(
+          offstage: _activeSessionId != null,
           child: TickerMode(
-            enabled: isActive,
-            child: _buildSessionWidget(s),
+            enabled: _activeSessionId == null,
+            child: _buildConnectionsPage(),
           ),
-        );
-      }).toList(),
+        ),
+        // Session widgets — each preserved in Offstage, never disposed
+        for (final s in _sessions)
+          Offstage(
+            offstage: _activeSessionId != s.id,
+            child: TickerMode(
+              enabled: _activeSessionId == s.id,
+              child: _buildSessionWidget(s),
+            ),
+          ),
+      ],
     );
   }
 
@@ -2702,8 +2722,16 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: _twoColRow(
                         l10n(context, 'ai.perm.run_commands'),
                         l10n(context, 'ai.perm.run_commands.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
+                        ui.AppSwitch(
+                          value: _aiPermRunCommands,
+                          onChanged: (v) async {
+                            setState(() => _aiPermRunCommands = v);
+                            setLocalState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setBool('ai_perm_run_commands', v);
+                            _showSaved();
+                          },
+                        ),
                       ),
                     ),
                     Container(height: 1, color: _t.borderSubtle),
@@ -2711,8 +2739,16 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: _twoColRow(
                         l10n(context, 'ai.perm.read_files'),
                         l10n(context, 'ai.perm.read_files.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
+                        ui.AppSwitch(
+                          value: _aiPermReadFiles,
+                          onChanged: (v) async {
+                            setState(() => _aiPermReadFiles = v);
+                            setLocalState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setBool('ai_perm_read_files', v);
+                            _showSaved();
+                          },
+                        ),
                       ),
                     ),
                     Container(height: 1, color: _t.borderSubtle),
@@ -2720,8 +2756,16 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: _twoColRow(
                         l10n(context, 'ai.perm.modify_files'),
                         l10n(context, 'ai.perm.modify_files.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
+                        ui.AppSwitch(
+                          value: _aiPermModifyFiles,
+                          onChanged: (v) async {
+                            setState(() => _aiPermModifyFiles = v);
+                            setLocalState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setBool('ai_perm_modify_files', v);
+                            _showSaved();
+                          },
+                        ),
                       ),
                     ),
                     Container(height: 1, color: _t.borderSubtle),
@@ -2729,8 +2773,16 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: _twoColRow(
                         l10n(context, 'ai.perm.require_confirm'),
                         l10n(context, 'ai.perm.require_confirm.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
+                        ui.AppSwitch(
+                          value: _aiPermRequireConfirm,
+                          onChanged: (v) async {
+                            setState(() => _aiPermRequireConfirm = v);
+                            setLocalState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setBool('ai_perm_require_confirm', v);
+                            _showSaved();
+                          },
+                        ),
                       ),
                     ),
                     const SizedBox(height: 24),
