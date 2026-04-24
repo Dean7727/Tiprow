@@ -57,6 +57,10 @@
 |---|---|
 | ![Home Light](docs/screenshots/dashboard-white.webp) | ![Home Dark](docs/screenshots/dashboard-dark.webp) |
 
+| SQL 瀏覽器 — 資料庫修改 (可編輯 · 可拉伸欄位) |
+|---|
+| ![SQL Browser](docs/screenshots/sql-browser.webp) |
+
 | SFTP 瀏覽器 | 主題自訂 |
 |---|---|
 | ![SFTP](docs/screenshots/SFTP.webp) | ![Theme](docs/screenshots/Theme.webp) |
