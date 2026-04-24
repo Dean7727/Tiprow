@@ -43,3 +43,10 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# SQLite databases
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+tiprow_personal.db

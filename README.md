@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/logo.png" width="72" alt="Tiprow logo" />
   <h1>Tiprow Personal</h1>
-  <p>Open-source SSH terminal client and SQL browser for Windows — built with Flutter.</p>
+  <p>專為 Windows 打造的開源 SSH 終端機與 SQL 瀏覽器 — 使用 Flutter 開發。</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT" /></a>
     <img src="https://img.shields.io/badge/platform-Windows-0078d4.svg" alt="Windows" />
@@ -11,294 +11,244 @@
 
 ---
 
-![Tiprow Personal — home screen](docs/screenshots/home.png)
+![Tiprow Personal — 首頁](docs/screenshots/dashboard-dark.webp)
 
 ---
 
-## Table of Contents
+## 目錄
 
-- [Features](#features)
-- [Screenshots](#screenshots)
-- [Installation](#installation)
-- [Usage Guide](#usage-guide)
-  - [Adding an SSH Connection](#1-adding-an-ssh-connection)
-  - [Adding a Database Connection](#2-adding-a-database-connection)
-  - [SSH Terminal](#3-ssh-terminal)
-  - [SQL Browser](#4-sql-browser)
-  - [SSH Keys — where keys are stored](#5-ssh-keys)
-  - [AI Assistant (Ollama / OpenAI / Claude)](#6-ai-assistant)
-  - [Settings](#7-settings)
-- [Data & File Locations](#data--file-locations)
-- [Build from Source](#build-from-source)
-- [Architecture](#architecture)
-- [Contributing](#contributing)
-- [License](#license)
+- [功能特色](#功能特色)
+- [介面截圖](#介面截圖)
+- [安裝說明](#安裝說明)
+- [使用指南](#使用指南)
+  - [1. 新增 SSH 連線](#1-新增-ssh-連線)
+  - [2. 新增資料庫連線](#2-新增資料庫連線)
+  - [3. SSH 終端機](#3-ssh-終端機)
+  - [4. SQL 瀏覽器](#4-sql-瀏覽器)
+  - [5. SSH 金鑰 — 儲存位置](#5-ssh-金鑰)
+  - [6. AI 助手 (Ollama / OpenAI / Claude)](#6-ai-助手)
+  - [7. 設定](#7-設定)
+- [資料與檔案位置](#資料與檔案位置)
+- [從原始碼建置](#從原始碼建置)
+- [架構設計](#架構設計)
+- [貢獻指南](#貢獻指南)
+- [授權條款](#授權條款)
 
 ---
 
-## Features
+## 功能特色
 
-| | |
+| 功能 | 說明 |
 |---|---|
-| SSH Terminal | Multi-tab sessions · password auth · SSH key auth · command safety warnings |
-| SQL Browser | MySQL & PostgreSQL · database tree · query editor · inline cell editing · resizable columns |
-| SSH Tunneling | Connect to databases through an SSH jump host with automatic port forwarding |
-| AI Assistant | Ollama (local) · OpenAI · Anthropic Claude — inline chat panel |
-| Security | Windows Hello biometric · PIN lock · encrypted local credential storage |
-| Multilingual | English · 繁體中文 · 日本語 |
+| **SSH 終端機** | 多分頁工作階段 · 密碼驗證 · SSH 金鑰驗證 · 指令安全警告 |
+| **SQL 瀏覽器** | 支援 MySQL 與 PostgreSQL · 資料庫樹狀結構 · 查詢編輯器 · 行內儲存格編輯 · 可調整欄位寬度 |
+| **SSH 隧道 (Tunneling)** | 透過 SSH 跳板機連接資料庫，具備自動連接埠轉發功能 |
+| **AI 助手** | 整合 Ollama (本地) · OpenAI · Anthropic Claude — 內建行內聊天面板 |
+| **安全性** | 支援 Windows Hello 生物辨識 · PIN 碼鎖定 · 加密儲存本地憑據 |
+| **多國語言** | 英文 · 繁體中文 · 日本語 |
 
-**Platform:** Windows 10 / 11 (primary). Web build compiles but is not actively tested.
-
----
-
-## Screenshots
-
-| Home | Terminal |
-|---|---|
-| ![Home](docs/screenshots/home.png) | ![Terminal](docs/screenshots/terminal.png) |
-
-| SQL — Database Tree | SQL — Query & Results |
-|---|---|
-| ![SQL tree](docs/screenshots/sql_browser_tree.png) | ![SQL results](docs/screenshots/sql_browser_results.png) |
-
-| SQL — Inline Editing | Add Connection |
-|---|---|
-| ![Cell editing](docs/screenshots/sql_browser_edit.png) | ![Add connection](docs/screenshots/add_connection.png) |
-
-> **Adding screenshots:** run the app, press `Win + Shift + S` to screenshot each screen, save as PNG into `docs/screenshots/` using the filenames shown above (1280 × 800 recommended).
+**平台支援：** Windows 10 / 11 (主要平台)。Web 版本可編譯但未經主動測試。
 
 ---
 
-## Installation
+## 介面截圖
 
-Download the latest `.msix` installer from the [Releases](../../releases) page and run it.
+| 首頁 (淺色模式) | 首頁 (深色模式) |
+|---|---|
+| ![Home Light](docs/screenshots/dashboard-white.webp) | ![Home Dark](docs/screenshots/dashboard-dark.webp) |
 
-> Windows may show a SmartScreen warning on first install — click **More info → Run anyway**. This happens because the package is not yet signed with an EV certificate.
+| SFTP 瀏覽器 | 主題自訂 |
+|---|---|
+| ![SFTP](docs/screenshots/SFTP.webp) | ![Theme](docs/screenshots/Theme.webp) |
+
+| 應用程式設定 |
+|---|
+| ![Settings](docs/screenshots/setting.webp) |
 
 ---
 
-## Usage Guide
+## 安裝說明
 
-### 1. Adding an SSH Connection
+從 [Releases](../../releases) 頁面下載最新的 `.msix` 安裝程式並執行。
 
-![Add SSH connection dialog](docs/screenshots/add_connection_ssh.png)
+> 第一次安裝時 Windows 可能會顯示 SmartScreen 警告 — 請點擊 **詳細資訊 → 仍要執行**。這是因為安裝包尚未通過 EV 證書簽署。
 
-1. Click the **＋** button in the top toolbar on the home screen.
-2. Select **SSH** as the connection type.
-3. Fill in the fields:
+---
 
-   | Field | Example | Notes |
+## 使用指南
+
+### 1. 新增 SSH 連線
+
+1. 點擊首頁頂部工具列的 **＋** 按鈕。
+2. 選擇 **SSH** 作為連線類型。
+3. 填寫以下欄位：
+
+   | 欄位 | 範例 | 備註 |
    |---|---|---|
-   | Name | `My Server` | Display name — any label |
-   | Host | `192.168.1.10` | IP or hostname |
-   | Port | `22` | Default SSH port |
-   | Username | `ubuntu` | SSH login user |
-   | Auth | Password / Key | See [SSH Keys](#5-ssh-keys) for key auth |
+   | Name | `我的伺服器` | 顯示名稱 — 任意標籤 |
+   | Host | `192.168.1.10` | IP 或主機名稱 |
+   | Port | `22` | 預設 SSH 連接埠 |
+   | Username | `ubuntu` | SSH 登入使用者 |
+   | Auth | Password / Key | 金鑰驗證請參考 [SSH 金鑰](#5-ssh-金鑰) |
 
-4. Click **Save**. The connection appears in the list.
-5. Click the connection to start a terminal session.
+4. 點擊 **Save**。連線將出現在清單中。
+5. 點擊連線卡片即可啟動終端機工作階段。
 
 ---
 
-### 2. Adding a Database Connection
+### 2. 新增資料庫連線
 
-![Add SQL connection dialog](docs/screenshots/add_connection_sql.png)
+1. 點擊 **＋**，選擇 **MySQL** 或 **PostgreSQL**。
+2. 填寫以下欄位：
 
-1. Click **＋**, select **MySQL** or **PostgreSQL**.
-2. Fill in the fields:
-
-   | Field | Example | Notes |
+   | 欄位 | 範例 | 備註 |
    |---|---|---|
-   | Name | `Prod DB` | Display name |
-   | Host | `db.example.com` | Database server IP / hostname |
-   | Port | `3306` / `5432` | Default MySQL / Postgres port |
-   | Username | `admin` | Database user |
-   | Password | `••••` | Stored encrypted locally |
-   | Database | `myapp` | Optional — leave blank to see all databases |
+   | Name | `正式環境資料庫` | 顯示名稱 |
+   | Host | `db.example.com` | 資料庫伺服器 IP / 主機名稱 |
+   | Port | `3306` / `5432` | 預設 MySQL / Postgres 連接埠 |
+   | Username | `admin` | 資料庫使用者 |
+   | Password | `••••` | 本地加密儲存 |
+   | Database | `myapp` | 選填 — 留空可查看所有資料庫 |
 
-3. **Connecting through an SSH jump host (tunnel):**
-   - Enable the **via SSH** toggle.
-   - Select an existing SSH connection from the dropdown.
-   - The app will open the SSH connection first, then forward a local port to the database.
+3. **透過 SSH 跳板機 (隧道) 連接：**
+   - 開啟 **via SSH** 切換開關。
+   - 從下拉選單中選擇現有的 SSH 連線。
+   - 應用程式會先建立 SSH 連線，然後將本地連接埠轉發至資料庫。
 
-   > This is the recommended setup for databases that are not publicly accessible. The database host/port should be entered as seen *from the SSH server* — e.g., if the DB is on the same machine as the SSH server, use `127.0.0.1` as the host.
+   > 這是針對不公開存取的資料庫的推薦設定。資料庫 Host/Port 應填寫 *從 SSH 伺服器角度看到的值* — 例如，如果資料庫與 SSH 伺服器在同一台機器，請使用 `127.0.0.1`。
 
-4. Click **Save**.
+4. 點擊 **Save**。
 
 ---
 
-### 3. SSH Terminal
+### 3. SSH 終端機
 
-![SSH terminal with multiple tabs](docs/screenshots/terminal.png)
+- 點擊首頁的任一 SSH 連線即可開啟終端機。
+- 終端機以全螢幕開啟並帶有分頁列。
+- **新分頁：** 點擊分頁列的 **＋** 即可開啟第二個工作階段。
+- **關閉分頁：** 點擊分頁上的 **×**，或輸入 `exit`。
 
-- Click any SSH connection from the home screen to open a terminal.
-- The terminal opens full-screen with a tab bar.
-- **New tab:** click **＋** in the tab bar to open a second session.
-- **Close tab:** click the **×** on a tab, or type `exit`.
+**常用快捷鍵：**
 
-**Keyboard shortcuts:**
-
-| Shortcut | Action |
+| 快捷鍵 | 動作 |
 |---|---|
-| `Ctrl + C` | Interrupt current process |
-| `Ctrl + D` | Send EOF / logout |
-| `Ctrl + L` | Clear screen |
+| `Ctrl + C` | 中斷當前程序 |
+| `Ctrl + D` | 發送 EOF / 登出 |
+| `Ctrl + L` | 清除螢幕 |
 
-**Command safety:** the app warns before running commands that contain patterns like `rm -rf /`, `DROP TABLE`, `format`, `shutdown`, etc.
-
----
-
-### 4. SQL Browser
-
-#### Opening a connection
-
-Click any MySQL or PostgreSQL connection from the home screen. The app connects and opens the SQL browser.
-
-If a tunnel is configured, you will see the tunnel phase in the loading indicator: *"opening ssh tunnel…"* → *"connecting to database…"*.
-
-#### Database tree (left pane)
-
-![Database tree](docs/screenshots/sql_browser_tree.png)
-
-- Databases are listed automatically on connect.
-- **Click a database row** to expand it and load its tables.
-- **Click a table** to run `SELECT * FROM … LIMIT 100` and display the results.
-- Use the **filter** box (appears when there are more than 3 databases) to search by database or table name.
-
-#### Query editor
-
-- Type SQL in the editor area at the top of the center pane.
-- Press **Ctrl + Enter** to run the query.
-- Click **▸ history** to browse and re-run previous queries.
-
-#### Results grid
-
-![Query results](docs/screenshots/sql_browser_results.png)
-
-- Results appear in a scrollable grid.
-- **Resize a column:** hover over the right edge of a column header until the cursor becomes `↔`, then drag left or right. Minimum 60 px, maximum 800 px.
-
-#### Inline cell editing
-
-![Inline cell edit](docs/screenshots/sql_browser_edit.png)
-
-1. **Double-click** any cell in the results.
-2. The cell shows a blue-bordered text field.
-3. Type the new value.
-4. Press **Enter** to save — the app runs `UPDATE … SET col = value WHERE pk = …`.
-5. Press **Escape** to cancel.
-
-> Inline editing only works when a table was opened by clicking it in the left pane. The app uses the table's primary key for the `WHERE` condition; if no primary key exists it falls back to matching all column values.
-
-> Entering an empty string saves `NULL`.
+**指令安全：** 當輸入包含危險模式（如 `rm -rf /`, `DROP TABLE`, `format`, `shutdown` 等）的指令時，應用程式會發出警告。
 
 ---
 
-### 5. SSH Keys
+### 4. SQL 瀏覽器
 
-#### Where keys are stored
+#### 開啟連線
 
-Generated private keys are written to two places:
+點擊首頁的 MySQL 或 PostgreSQL 連線。應用程式將建立連線並開啟 SQL 瀏覽器。
 
-| Location | Path | Contents |
+如果配置了隧道，您會在載入指示器中看到隧道階段：*"opening ssh tunnel…"* → *"connecting to database…"*。
+
+#### 資料庫樹狀結構 (左側面板)
+
+- 連線後會自動列出資料庫。
+- **點擊資料庫列** 以展開並載入其資料表。
+- **點擊資料表** 將執行 `SELECT * FROM … LIMIT 100` 並顯示結果。
+- 使用 **過濾** 框來搜尋資料庫或資料表名稱。
+
+#### 查詢編輯器
+
+- 在中間面板頂部的編輯區輸入 SQL。
+- 按 **Ctrl + Enter** 執行查詢。
+- 點擊 **▸ history** 瀏覽並重新執行先前的查詢。
+
+#### 結果網格
+
+- 結果顯示在可捲動的網格中。
+- **調整欄寬：** 將游標移至欄位標題右緣直到變為 `↔`，然後向左或向右拖曳。
+
+#### 行內儲存格編輯
+
+1. **雙擊** 結果中的任一儲存格。
+2. 儲存格會顯示藍色邊框的文字框。
+3. 輸入新值。
+4. 按 **Enter** 儲存 — 應用程式將執行 `UPDATE … SET col = value WHERE pk = …`。
+5. 按 **Escape** 取消。
+
+> 行內編輯僅在透過左側面板點擊資料表開啟時有效。應用程式使用資料表的主鍵 (Primary Key) 作為 `WHERE` 條件；若無主鍵則匹配所有欄位值。
+
+---
+
+### 5. SSH 金鑰
+
+#### 儲存位置
+
+產生的私鑰會寫入以下兩個位置：
+
+| 位置 | 路徑 | 內容 |
 |---|---|---|
-| **Key files** | `%USERPROFILE%\Documents\Tiprow\ssh\<keyname>` | PEM private key file on disk |
-| **Key files (public)** | `%USERPROFILE%\Documents\Tiprow\ssh\<keyname>.pub` | Public key file on disk |
-| **Database** | `%APPDATA%\...\tiprow_personal.db` | Encrypted private key content (backup copy) |
+| **金鑰檔案** | `%USERPROFILE%\Documents\Tiprow\ssh\<keyname>` | 磁碟上的 PEM 私鑰檔案 |
+| **金鑰檔案 (公鑰)** | `%USERPROFILE%\Documents\Tiprow\ssh\<keyname>.pub` | 磁碟上的公鑰檔案 |
+| **資料庫** | `%APPDATA%\...\tiprow_personal.db` | 加密的私鑰內容 (備份) |
 
-The SQLite database path (full): `C:\Users\<you>\AppData\Roaming\com.techgeniuslabs.tiprow.personal\tiprow_personal.db`
+SQLite 資料庫完整路徑：`C:\Users\<使用者>\AppData\Roaming\com.techgeniuslabs.tiprow.personal\tiprow_personal.db`
 
-Sensitive fields (`private_key`, `passphrase`, `password`) are stored with an `ENC1:` prefix using XOR encryption tied to the app's install. **Do not copy the database file to another machine** — encrypted values will not decrypt correctly.
-
-#### Generating a new key
-
-![SSH keys screen](docs/screenshots/ssh_keys.png)
-
-1. Open **SSH Keys** from the sidebar.
-2. Click **Generate**.
-3. Enter a key name (used as the filename), select the algorithm (ed25519 recommended), and optionally set a passphrase.
-4. Click **Generate** — the key pair is created using `ssh-keygen` and saved to `Documents\Tiprow\ssh\`.
-5. The public key is shown in a dialog — copy it and paste it into your server's `~/.ssh/authorized_keys`.
-
-#### Using a key for SSH auth
-
-1. In the **Add / Edit Connection** dialog for an SSH connection, switch **Auth** to **Key**.
-2. Select the key from the dropdown.
-3. Save and connect.
+敏感欄位（`private_key`, `passphrase`, `password`）使用 `ENC1:` 前綴儲存，並透過與應用程式安裝綁定的 XOR 加密保護。**請勿將資料庫檔案複製到其他機器** — 加密值將無法正確解密。
 
 ---
 
-### 6. AI Assistant
+### 6. AI 助手
 
-The AI panel can be opened from the toolbar in the terminal or SQL browser.
+可以從終端機或 SQL 瀏覽器的工具列開啟 AI 面板。
 
-#### Supported providers
+#### 支援的提供商
 
-| Provider | Setup | Notes |
+| 提供商 | 設定方式 | 備註 |
 |---|---|---|
-| **Ollama** (local) | Install [Ollama](https://ollama.com), run `ollama serve` | No API key needed — connects to `http://localhost:11434` |
-| **OpenAI** | Enter your API key in Settings → AI | GPT-4o, GPT-4, etc. |
-| **Anthropic Claude** | Enter your API key in Settings → AI | Claude 3.5, etc. |
+| **Ollama** (本地) | 安裝 [Ollama](https://ollama.com)，執行 `ollama serve` | 無需 API Key — 連接至 `http://localhost:11434` |
+| **OpenAI** | 在 Settings → AI 輸入 API Key | 支援 GPT-4o, GPT-4 等 |
+| **Anthropic Claude** | 在 Settings → AI 輸入 API Key | 支援 Claude 3.5 等 |
 
-#### Setting up Ollama (recommended for privacy)
+#### 設定 Ollama (推薦以保護隱私)
 
-```bash
-# 1. Install Ollama (Windows)
-# Download from https://ollama.com/download
-
-# 2. Pull a model
-ollama pull llama3.2
-
-# 3. Ollama runs automatically in the background
-```
-
-Then in **Settings → AI**:
-- Set Provider to **Ollama**
-- Set the base URL to `http://localhost:11434` (default)
-- Select the model from the dropdown (populated from Ollama's running model list)
-
-No API key is needed for Ollama.
+在 **Settings → AI** 中：
+- 將 Provider 設為 **Ollama**
+- 將 Base URL 設為 `http://localhost:11434` (預設)
+- 從下拉選單中選擇模型。
 
 ---
 
-### 7. Settings
+### 7. 設定
 
-| Setting | Description |
+| 設定項 | 說明 |
 |---|---|
-| Language | English / 繁體中文 / 日本語 |
-| Theme | Dark (default) / Light |
-| Biometric lock | Require Windows Hello on launch |
-| PIN lock | Alternative to biometric — numeric PIN |
-| AI Provider | Ollama / OpenAI / Claude — key and model selection |
-| Custom system prompt | Override the default AI assistant personality |
-
-![Settings screen](docs/screenshots/settings.png)
+| Language | 英文 / 繁體中文 / 日本語 |
+| Theme | 深色 (預設) / 淺色 |
+| Biometric lock | 啟動時要求 Windows Hello 驗證 |
+| PIN lock | 生物辨識的替代方案 — 數字 PIN 碼 |
+| AI Provider | Ollama / OpenAI / Claude — 金鑰與模型選擇 |
+| Custom system prompt | 覆蓋預設的 AI 助手性格設定 |
 
 ---
 
-## Data & File Locations
+## 資料與檔案位置
 
-| What | Path |
+| 項目 | 路徑 |
 |---|---|
-| Connections & SSH keys database | `%APPDATA%\com.techgeniuslabs.tiprow.personal\tiprow_personal.db` |
-| SSH private key files | `%USERPROFILE%\Documents\Tiprow\ssh\` |
-| App preferences (theme, language, AI config) | Windows Registry via `SharedPreferences` |
-
-To **back up** your connections: copy `tiprow_personal.db`. The file is self-contained — it holds all connections, SSH keys (encrypted), and settings.
-
-To **reset** the app: delete `tiprow_personal.db` and the `Tiprow\ssh\` directory.
+| 連線與 SSH 金鑰資料庫 | `%APPDATA%\com.techgeniuslabs.tiprow.personal\tiprow_personal.db` |
+| SSH 私鑰檔案 | `%USERPROFILE%\Documents\Tiprow\ssh\` |
+| 偏好設定 (主題、語言、AI) | 透過 `SharedPreferences` 儲存在 Windows Registry |
 
 ---
 
-## Build from Source
+## 從原始碼建置
 
-### Prerequisites
+### 前置作業
 
 - Flutter SDK ≥ 3.10
 - Windows 10 / 11
-- Visual Studio 2022 — **Desktop development with C++** workload
+- Visual Studio 2022 — 包含 **使用 C++ 的桌面開發** 工作負載
 
-### Run in development
+### 開發環境執行
 
 ```bash
 git clone https://github.com/your-org/tiprow-personal.git
@@ -307,95 +257,46 @@ flutter pub get
 flutter run -d windows
 ```
 
-### Release build
+### 發行版本建置 (Release)
 
 ```bash
 flutter build windows --release
-# Output: build/windows/x64/runner/Release/tiprow_personal.exe
 ```
 
-### MSIX installer
+### 產生 MSIX 安裝程式
 
 ```bash
 dart run msix:create
-# Output: build/windows/x64/runner/Release/tiprow_personal.msix
 ```
 
 ---
 
-## Architecture
+## 架構設計
 
-```
-tiprow_personal/
-├── lib/
-│   ├── main.dart                        # App entry, window setup, theme init
-│   ├── config/
-│   │   ├── theme.dart                   # AppTheme design tokens
-│   │   └── api_config.dart              # API base URLs
-│   ├── models/
-│   │   └── user.dart                    # Local user model
-│   ├── l10n/
-│   │   └── strings.dart                 # i18n string keys
-│   ├── services/
-│   │   ├── db_service.dart              # SQLite — connections, SSH keys, settings
-│   │   ├── sql_connection_service.dart  # MySQL/Postgres session + SSH tunnel
-│   │   ├── encryption_service.dart      # XOR credential encryption (ENC1: prefix)
-│   │   ├── security_service.dart        # Windows Hello / PIN auth
-│   │   ├── localization_service.dart    # Runtime i18n (EN/ZH/JA)
-│   │   ├── ai_service.dart              # AI API client — Ollama / OpenAI / Claude
-│   │   ├── api_key_service.dart         # Provider & key management
-│   │   ├── update_service.dart          # App update checker
-│   │   ├── git_account_service.dart     # Git credential management
-│   │   └── command_safety.dart          # Dangerous command detection
-│   ├── screens/
-│   │   ├── splash_screen.dart           # Boot + biometric gate
-│   │   ├── pin_screen.dart              # PIN entry / setup
-│   │   ├── home_screen.dart             # Connection list, add/edit dialogs
-│   │   ├── terminal_screen.dart         # SSH terminal (xterm + dartssh2)
-│   │   ├── sql_browser_screen.dart      # SQL browser
-│   │   ├── ssh_keys_screen.dart         # SSH key manager
-│   │   └── settings_screen.dart         # App settings
-│   └── widgets/
-│       ├── ui/
-│       │   ├── primitives_v2.dart       # Design system (AppTheme, AppButton …)
-│       │   ├── app_ui.dart              # Barrel re-export
-│       │   └── connection_card.dart     # Connection list tile
-│       ├── ai/
-│       │   ├── ai_dialog.dart           # Floating AI chat panel
-│       │   ├── ai_markdown.dart         # Markdown renderer
-│       │   └── ai_error.dart            # AI error state
-│       └── windows_terminal_wrapper.dart
-├── packages/
-│   └── xterm/                           # Local fork — fixes Flutter 3.32+ viewId crash
-├── docs/
-│   └── screenshots/                     # README screenshots
-└── windows/                             # Windows runner + MSIX config
-```
-
-### Data flow
+### 資料流
 
 ```
 HomeScreen ──► DbService (SQLite)
-                  └── EncryptionService   XOR-encrypted passwords (ENC1: prefix)
+                  └── EncryptionService   XOR 加密憑據 (ENC1: 前綴)
 
-TerminalScreen ──► dartssh2 SSHClient ──► remote PTY
-                       └── xterm (local fork) — terminal renderer
+TerminalScreen ──► dartssh2 SSHClient ──► 遠端 PTY
+                       └── xterm (本地 fork) — 終端機渲染器
 
 SqlBrowserScreen ──► SqlConnectionService
-                          ├── (optional) dartssh2 SSH tunnel
-                          │     └── local ServerSocket → forward to DB host:port
-                          ├── mysql_client    (MySQL protocol)
-                          └── postgres        (PostgreSQL protocol)
+                          ├── (選填) dartssh2 SSH 隧道
+                          │     └── 本地 ServerSocket → 轉發至 DB Host:Port
+                          ├── mysql_client    (MySQL 協定)
+                          └── postgres        (PostgreSQL 協定)
 
-AI panel ──► AIService ──► ApiKeyService
+AI 面板 ──► AIService ──► ApiKeyService
                                ├── Ollama   http://localhost:11434
                                ├── OpenAI   api.openai.com
                                └── Claude   api.anthropic.com
 ```
 
-### Design system
+### 設計系統 (Design System)
 
-All UI uses typed `AppTheme` tokens — no hardcoded hex colors:
+所有 UI 均使用具備型別定義的 `AppTheme` 權杖 (Tokens) — 無硬編碼顏色：
 
 ```dart
 final t = AppTheme.of(context);
@@ -403,20 +304,15 @@ final t = AppTheme.of(context);
 t.surface     t.surfaceSunken   t.border        t.accent
 t.textPrimary t.textSecondary   t.textTertiary  t.success
 t.warning     t.danger          t.info
-
-t.mono(size: 13)    // monospace — terminal / SQL
-t.eyebrow()         // uppercase section label
-AppTheme.motionFast // 150 ms transition
 ```
 
 ---
 
-## Contributing
+## 授權條款
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+本專案採用 [MIT 授權](LICENSE)。
 
----
-
-## License
-
-[MIT](LICENSE) — free for personal and commercial use.
+- **個人使用**：完全免費。
+- **商業用途**：完全免費，允許在商業環境中使用、修改及分發。
+- **第三方組件**：本專案使用了開源的 [xterm.dart](packages/xterm/) (MIT License) 作為終端機模擬器。
+- **免責聲明**：軟體按「原樣」提供，不負任何擔保責任。
