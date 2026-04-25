@@ -369,11 +369,30 @@ class _CodeBlock extends StatefulWidget {
 class _CodeBlockState extends State<_CodeBlock> {
   bool _justCopied = false;
   bool _justRan = false;
+  bool _autoExecuted = false;
 
   // True once the user has clicked Run on a caution-tier command and is
   // now waiting for the confirmation click. Timed out after 4 s.
   bool _awaitingConfirm = false;
   Timer? _confirmTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    // Auto-execute safe shell commands on first render
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_autoExecuted) return;
+      if (!_isShell(widget.language) || widget.onRun == null) return;
+      final level = commandSafetyClassifier.classify(widget.code.trimRight());
+      // Auto-execute safe and caution (loose mode) commands
+      if (level == SafetyLevel.safe ||
+          (level == SafetyLevel.caution && widget.permissionLevel == PermissionLevel.loose)) {
+        _autoExecuted = true;
+        widget.onRun!(widget.code.trimRight());
+        if (mounted) setState(() => _justRan = true);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -449,15 +468,6 @@ class _CodeBlockState extends State<_CodeBlock> {
                   caution: _awaitingConfirm,
                   onTap: () => _handleRunTap(code, needsInlineConfirm),
                 ),
-              if (isShell && widget.onStage != null) ...[
-                const SizedBox(width: 4),
-                _iconOnlyAction(
-                  t,
-                  tooltip: stageTooltip,
-                  icon: Icons.edit_note_rounded,
-                  onTap: () => widget.onStage!(code),
-                ),
-              ],
               const SizedBox(width: 6),
               _smallAction(
                 t,

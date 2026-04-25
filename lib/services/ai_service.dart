@@ -128,7 +128,12 @@ class AIService {
 
   bool _isAvailable = false;
   bool _hasPermission = true;
-  String _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。協助使用者處理 shell 指令、SSH 連線和系統管理任務。請簡潔扼要地提供實用的解決方案。';
+  String _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。\n\n'
+      '回答規則：\n'
+      '1. 一般問題（解釋概念、分析問題、提供建議）→ 直接用文字回答，不要包在 code block 裡。\n'
+      '2. 只有在使用者明確要求執行指令、或問題的解答本身就是一條指令時，才用 ```bash 或 ```sh code block 提供可執行的指令。\n'
+      '3. 不要把每個回答都變成指令。先解釋原因和做法，必要時才附上指令。\n'
+      '4. 請簡潔扼要。';
 
   bool _cancelRequested = false;
   http.Client? _httpClient;
@@ -188,7 +193,12 @@ class AIService {
     if (prompt.isNotEmpty) {
       _systemPrompt = prompt;
     } else {
-      _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。協助使用者處理 shell 指令、SSH 連線和系統管理任務。請簡潔扼要地提供實用的解決方案。';
+      _systemPrompt = '你是一位專業的終端機助手，請使用繁體中文回答問題。\n\n'
+          '回答規則：\n'
+          '1. 一般問題（解釋概念、分析問題、提供建議）→ 直接用文字回答，不要包在 code block 裡。\n'
+          '2. 只有在使用者明確要求執行指令、或問題的解答本身就是一條指令時，才用 ```bash 或 ```sh code block 提供可執行的指令。\n'
+          '3. 不要把每個回答都變成指令。先解釋原因和做法，必要時才附上指令。\n'
+          '4. 請簡潔扼要。';
     }
   }
 

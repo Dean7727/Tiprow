@@ -1525,15 +1525,30 @@ const Map<String, Map<String, String>> _catalog = {
     'zh-TW': 'Windows Hello',
     'ja': 'Windows Hello',
   },
+  'settings.winhello.label.mac': {
+    'en': 'Touch ID',
+    'zh-TW': 'Touch ID',
+    'ja': 'Touch ID',
+  },
   'settings.winhello.description': {
     'en': 'Unlock with fingerprint, face, or PIN via Windows Hello.',
     'zh-TW': '使用 Windows Hello 指紋、臉部或 PIN 解鎖。',
     'ja': 'Windows Helloで指紋、顔認証、またはPINでロック解除します。',
   },
+  'settings.winhello.description.mac': {
+    'en': 'Unlock with Touch ID fingerprint.',
+    'zh-TW': '使用 Touch ID 指紋解鎖。',
+    'ja': 'Touch IDの指紋でロック解除します。',
+  },
   'settings.winhello.not_configured': {
     'en': 'Please configure Windows Hello in system settings first.',
     'zh-TW': '請先在系統設定中設定 Windows Hello。',
     'ja': 'まずシステム設定でWindows Helloを設定してください。',
+  },
+  'settings.winhello.not_configured.mac': {
+    'en': 'Please configure Touch ID in System Settings first.',
+    'zh-TW': '請先在系統設定中設定 Touch ID。',
+    'ja': 'まずシステム設定でTouch IDを設定してください。',
   },
   'settings.sftp.path.label': {
     'en': 'Local download path',

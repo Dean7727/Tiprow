@@ -77,12 +77,10 @@ class _SplashScreenState extends State<SplashScreen>
     final enabled = await _securityService.isSecurityEnabled();
 
     if (!done) {
-      _goto(PinScreen(
-        mode: PinScreenMode.setup,
-        nextScreen: HomeScreen(user: user),
-        onSuccess: () {},
-        onSkip: () {},
-      ));
+      // First launch — skip PIN setup and go straight to home
+      await _securityService.markSetupCompleted();
+      _goto(HomeScreen(user: user));
+      return;
     } else if (enabled) {
       _goto(PinScreen(
         mode: PinScreenMode.verify,

@@ -1,4 +1,4 @@
-import 'package:shared_preferences/shared_preferences.dart';
+import 'db_service.dart';
 
 enum AppLanguage { en, zh, ja }
 
@@ -7,19 +7,36 @@ class LocalizationService {
 
   static AppLanguage get currentLanguage => _currentLanguage;
 
+  /// Load from SQLite. The new `LocaleController` (lib/l10n/strings.dart)
+  /// uses normalised codes like `zh-TW`; map them back to `AppLanguage`
+  /// so this legacy service stays in sync after a language switch.
   static Future<void> loadLanguage() async {
-    final prefs = await SharedPreferences.getInstance();
-    final langCode = prefs.getString('language') ?? 'en';
-    _currentLanguage = AppLanguage.values.firstWhere(
-      (l) => l.name == langCode,
-      orElse: () => AppLanguage.en,
-    );
+    final raw = await DbService().getSetting('language');
+    _currentLanguage = _parse(raw);
   }
 
   static Future<void> setLanguage(AppLanguage language) async {
     _currentLanguage = language;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('language', language.name);
+    // Write the canonical code that LocaleController normalises to, so
+    // both services see the same value after either path writes.
+    final code = switch (language) {
+      AppLanguage.zh => 'zh-TW',
+      AppLanguage.ja => 'ja',
+      AppLanguage.en => 'en',
+    };
+    await DbService().setSetting('language', code);
+  }
+
+  static AppLanguage _parse(String? raw) {
+    if (raw == null || raw.isEmpty) return AppLanguage.en;
+    final lower = raw.toLowerCase().replaceAll('_', '-');
+    if (lower == 'zh' || lower == 'zh-tw' || lower == 'zhtw') {
+      return AppLanguage.zh;
+    }
+    if (lower == 'ja' || lower == 'jp' || lower == 'ja-jp') {
+      return AppLanguage.ja;
+    }
+    return AppLanguage.en;
   }
 
   static String get(String key) {

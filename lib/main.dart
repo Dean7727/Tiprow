@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'services/db_service.dart';
+import 'services/app_settings.dart';
 import 'screens/splash_screen.dart';
 import 'config/theme.dart';
 import 'l10n/strings.dart';
@@ -13,9 +14,10 @@ void main() async {
 
   sqfliteFfiInit();
   await DbService().database;
-  // Load persisted UI language before the first build so the initial
-  // render already uses the correct locale (no flash of English).
+  // Load persisted UI language + theme/font/etc. before the first build so
+  // the initial render already uses the right locale and theme (no flash).
   await LocaleController.instance.load();
+  await AppSettings.instance.load();
 
   await windowManager.ensureInitialized();
 
@@ -43,69 +45,56 @@ class TiprowPersonalApp extends StatefulWidget {
 }
 
 class TiprowAppState extends State<TiprowPersonalApp> {
-  final GlobalKey<_RootState> _rootKey = GlobalKey<_RootState>();
+  ThemeMode get themeMode => AppSettings.instance.themeMode;
+  bool get isDark => _isDarkFor(AppSettings.instance.themeMode);
 
-  ThemeMode get themeMode => _rootKey.currentState?.mode ?? ThemeMode.dark;
-  bool get isDark =>
-      _rootKey.currentState?.isDark ??
-      WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+  bool _isDarkFor(ThemeMode mode) {
+    if (mode == ThemeMode.system) {
+      return WidgetsBinding.instance.platformDispatcher.platformBrightness ==
           Brightness.dark;
-
-  void toggleTheme() => _rootKey.currentState?.toggle();
-
-  @override
-  Widget build(BuildContext context) {
-    return _Root(key: _rootKey);
+    }
+    return mode == ThemeMode.dark;
   }
-}
 
-class _Root extends StatefulWidget {
-  const _Root({super.key});
-
-  @override
-  State<_Root> createState() => _RootState();
-}
-
-class _RootState extends State<_Root> {
-  ThemeMode _mode = ThemeMode.dark;
-
-  ThemeMode get mode => _mode;
-  bool get isDark => _mode == ThemeMode.dark;
-
-  void toggle() {
-    setState(() {
-      _mode = _mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
-    });
+  void toggleTheme() {
+    AppSettings.instance
+        .setThemeMode(isDark ? ThemeMode.light : ThemeMode.dark);
   }
 
   @override
   Widget build(BuildContext context) {
-    final appTheme = isDark ? AppTheme.dark : AppTheme.light;
-    // StringsScope wraps the whole app so LocaleController notifications
-    // (from the language dropdown) trigger a subtree rebuild — every
-    // l10n(context, key) call then re-resolves in the new language
-    // without restarting the app.
-    return StringsScope(
-      child: AppThemeProvider(
-        initialMode: _mode,
-        child: fluent.FluentApp(
-          title: 'Tiprow Personal',
-          debugShowCheckedModeBanner: false,
-          themeMode: _mode,
-          theme: _buildFluentTheme(AppTheme.light),
-          darkTheme: _buildFluentTheme(AppTheme.dark),
-          builder: (context, child) {
-            return Theme(
-              data: _buildMaterialTheme(appTheme),
-              child: ScrollConfiguration(
-                behavior: _NoScrollbarBehavior(),
-                child: child ?? const SizedBox.shrink(),
-              ),
-            );
-          },
-          home: const SplashScreen(),
-        ),
-      ),
+    // AnimatedBuilder rebuilds the whole app tree when AppSettings
+    // notifies — this is the fan-out point that makes a single
+    // setThemeMode() call propagate to every consumer of AppTheme.
+    return AnimatedBuilder(
+      animation: AppSettings.instance,
+      builder: (context, _) {
+        final mode = AppSettings.instance.themeMode;
+        final dark = _isDarkFor(mode);
+        final appTheme = dark ? AppTheme.dark : AppTheme.light;
+        return StringsScope(
+          child: AppThemeProvider(
+            initialMode: mode,
+            child: fluent.FluentApp(
+              title: 'Tiprow Personal',
+              debugShowCheckedModeBanner: false,
+              themeMode: mode,
+              theme: _buildFluentTheme(AppTheme.light),
+              darkTheme: _buildFluentTheme(AppTheme.dark),
+              builder: (context, child) {
+                return Theme(
+                  data: _buildMaterialTheme(appTheme),
+                  child: ScrollConfiguration(
+                    behavior: _NoScrollbarBehavior(),
+                    child: child ?? const SizedBox.shrink(),
+                  ),
+                );
+              },
+              home: const SplashScreen(),
+            ),
+          ),
+        );
+      },
     );
   }
 

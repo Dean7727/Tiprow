@@ -73,11 +73,18 @@ class _PinScreenState extends State<PinScreen>
   }
 
   Future<void> _checkBiometric() async {
+    // `isDeviceSupported()` 回 true 不代表使用者有設定/註冊指紋或 Face ID。
+    // macOS 上完全沒有註冊任何 biometric 時 isDeviceSupported 仍是 true,
+    // 但 authenticate() 會直接彈一個密碼框 (而非 Touch ID 提示),體驗很糟。
+    // 必須同時檢查 canCheckBiometrics + getAvailableBiometrics 是否非空。
     try {
       final supported = await _localAuth.isDeviceSupported();
-      setState(() => _biometricAvailable = supported);
+      final canCheck = await _localAuth.canCheckBiometrics;
+      final available = await _localAuth.getAvailableBiometrics();
+      final hasReal = supported && canCheck && available.isNotEmpty;
+      if (mounted) setState(() => _biometricAvailable = hasReal);
     } catch (_) {
-      setState(() => _biometricAvailable = false);
+      if (mounted) setState(() => _biometricAvailable = false);
     }
   }
 
@@ -90,7 +97,11 @@ class _PinScreenState extends State<PinScreen>
         // LocaleController directly since we're outside a build context.
         localizedReason: Strings.of(context).t('pin.biometric.reason'),
         options: const AuthenticationOptions(
-            stickyAuth: true, biometricOnly: false),
+            // biometricOnly: true 確保 macOS 一定彈 Touch ID 框;若改成
+            // false 會在沒 enrollment 時降級成密碼框,使用者以為「Touch
+            // ID 沒出現」其實是被密碼框取代。
+            stickyAuth: true,
+            biometricOnly: true),
       );
       if (ok) _succeed();
     } catch (_) {}

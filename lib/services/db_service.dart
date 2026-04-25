@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -151,6 +152,33 @@ class DbService {
       )
     ''');
 
+    // 9. 初始化預設設定值
+    final defaults = {
+      // 外觀
+      'theme_mode': 'dark',
+      'terminal_theme': 'Dracula',
+      'font_family': 'Fira Code',
+      'font_size': '14',
+      'language': 'zh_TW',
+      // Shell
+      'shell_path': Platform.isWindows ? 'powershell.exe' : '/bin/zsh',
+      // SFTP
+      'sftp_local_path': Platform.isWindows
+          ? '${Platform.environment['USERPROFILE'] ?? ''}\\Downloads'
+          : '${Platform.environment['HOME'] ?? ''}/Downloads',
+      // AI 權限
+      'ai_perm_run_commands': 'true',
+      'ai_perm_read_files': 'true',
+      'ai_perm_modify_files': 'true',
+      'ai_perm_require_confirm': 'true',
+    };
+    for (final entry in defaults.entries) {
+      await db.insert('settings', {
+        'key': entry.key,
+        'value': _simpleEncrypt(entry.value),
+      });
+    }
+
   }
 
   /// 資料庫升級
@@ -292,6 +320,49 @@ class DbService {
     final db = await database;
     final result = await db.query('settings');
     return {for (var row in result) row['key'] as String: row['value'] as String};
+  }
+
+  // ── Typed helpers — wrap getSetting/setSetting so callers don't have to
+  //   parse strings everywhere. All values still go through the same encrypted
+  //   `settings` row, so deleting the DB resets everything in one shot.
+
+  Future<bool> getBool(String key, {bool defaultValue = false}) async {
+    final v = await getSetting(key);
+    if (v == null) return defaultValue;
+    return v == 'true' || v == '1';
+  }
+
+  Future<void> setBool(String key, bool value) =>
+      setSetting(key, value ? 'true' : 'false');
+
+  Future<int> getInt(String key, {int defaultValue = 0}) async {
+    final v = await getSetting(key);
+    return int.tryParse(v ?? '') ?? defaultValue;
+  }
+
+  Future<void> setInt(String key, int value) =>
+      setSetting(key, value.toString());
+
+  Future<double> getDouble(String key, {double defaultValue = 0.0}) async {
+    final v = await getSetting(key);
+    return double.tryParse(v ?? '') ?? defaultValue;
+  }
+
+  Future<void> setDouble(String key, double value) =>
+      setSetting(key, value.toString());
+
+  /// Stored as an ARGB int (matches Flutter `Color.value`).
+  Future<int?> getColor(String key) async {
+    final v = await getSetting(key);
+    return int.tryParse(v ?? '');
+  }
+
+  Future<void> setColor(String key, int? argb) async {
+    if (argb == null) {
+      await deleteSetting(key);
+    } else {
+      await setSetting(key, argb.toString());
+    }
   }
 
   // ==================== Connection Groups ====================

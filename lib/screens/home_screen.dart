@@ -7,6 +7,7 @@ import '../widgets/ui/app_ui.dart' as ui;
 import '../services/api_key_service.dart';
 import '../services/ai_service.dart';
 import '../services/db_service.dart';
+import '../services/app_settings.dart';
 import '../services/git_account_service.dart';
 import '../widgets/ai/ai_dialog.dart';
 import 'dart:async';
@@ -91,13 +92,40 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _saveSetting(String key, String value) async {
-    await DbService().setSetting(key, value);
-    // 同步到 SharedPreferences（terminal_screen 讀這裡）
-    final prefs = await SharedPreferences.getInstance();
-    if (key == 'terminal_theme') await prefs.setString('theme', value);
-    if (key == 'font_family') await prefs.setString('font', value);
-    if (key == 'font_size') await prefs.setDouble('font_size', double.tryParse(value) ?? 14.0);
+    // 主題 / 字型 / shell / SFTP 路徑 → AppSettings (notifier 會通知 terminal
+    // 等其他畫面);其餘走原本 DbService.setSetting。
+    final s = AppSettings.instance;
+    switch (key) {
+      case 'terminal_theme':
+        await s.setTerminalTheme(value);
+      case 'font_family':
+        await s.setFontFamily(value);
+      case 'font_size':
+        await s.setFontSize(double.tryParse(value) ?? 14.0);
+      case 'shell_path':
+        await s.setShellPath(value);
+      case 'sftp_local_path':
+        await s.setSftpLocalPath(value);
+      default:
+        await DbService().setSetting(key, value);
+    }
     _showSaved();
+  }
+
+  // ── AI Permission helpers (SQLite via DbService.settings) ──
+  Future<Map<String, bool>> _loadAiPermissions() async {
+    final db = DbService();
+    final keys = ['run_commands', 'read_files', 'modify_files', 'require_confirm'];
+    final result = <String, bool>{};
+    for (final k in keys) {
+      final val = await db.getSetting('ai_perm_$k');
+      result[k] = val == null || val == 'true'; // default true
+    }
+    return result;
+  }
+
+  Future<void> _saveAiPermission(String key, bool value) async {
+    await DbService().setSetting('ai_perm_$key', value.toString());
   }
 
   ui.AppTheme get _t => ui.AppTheme.of(context);
@@ -252,7 +280,8 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 20),
+          // Extra top padding on macOS to avoid overlapping with traffic lights
+          SizedBox(height: Platform.isMacOS ? 48 : 20),
           ..._navItems(context).asMap().entries.map((entry) {
             return _buildNavIcon(entry.key, entry.value['icon']!,
                 entry.value['label']!, entry.value['fallback']!);
@@ -647,32 +676,61 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildPageShell() {
-    // Non-connections pages — keep all sessions alive in background
-    if (_selectedIndex != 0) {
-      if (_sessions.isNotEmpty) {
-        return Stack(children: [
+    // 切頁不重連的關鍵:讓 TerminalScreen 的父層 Element 路徑在所有
+    // _selectedIndex 切換之間保持「位置完全相同」。原本的雙分支寫法
+    // (Column[tab,Expanded[Stack]] vs Stack[sessions,page]) 會讓
+    // Element tree 在 reparent 時 unmount 一次,導致 GlobalKey 還
+    // 在但 State.initState 重跑 → SSH 重連。
+    //
+    // 新結構固定為:
+    //   Column
+    //     ├ Visibility(visible: isOnConnections, child: tabBar)
+    //     └ Expanded
+    //         └ Stack
+    //             ├ for s in _sessions: Offstage(...sessionWidget)
+    //             └ Offstage(...當前頁)
+    //
+    // Visibility 走 maintainSize:false 但保留 widget 位置,Column
+    // 的 child 索引不變;Stack 內 session 的位置也不變 → State 完全
+    // 保留,不會 dispose。
+    final isOnConnections = _selectedIndex == 0;
+    final hasActiveSession =
+        _activeSessionId != null && _sessions.isNotEmpty;
+
+    return Column(children: [
+      Visibility(
+        visible: isOnConnections,
+        maintainState: true,
+        child: _buildSessionTabBar(),
+      ),
+      Expanded(
+        child: Stack(children: [
+          // Session 容器 — 永遠在 tree 裡 (穩定父層,GlobalKey 不重建)
           for (final s in _sessions)
             Offstage(
-              offstage: true,
+              offstage: !(isOnConnections && s.id == _activeSessionId),
               child: TickerMode(
-                enabled: false,
+                enabled: isOnConnections && s.id == _activeSessionId,
                 child: _buildSessionWidget(s),
               ),
             ),
-          _buildPage(_selectedIndex),
-        ]);
-      }
-      return _buildPage(_selectedIndex);
-    }
-
-    // Connections page (index 0) — always show session tab bar
-    return Column(children: [
-      _buildSessionTabBar(),
-      Expanded(child: _buildConnectionsOrSessions()),
+          // 頁面層 — 在 connections 頁有 active session 時隱藏
+          Offstage(
+            offstage: isOnConnections && hasActiveSession,
+            child: TickerMode(
+              enabled: !(isOnConnections && hasActiveSession),
+              child: isOnConnections
+                  ? _buildConnectionsPage()
+                  : _buildPage(_selectedIndex),
+            ),
+          ),
+        ]),
+      ),
     ]);
   }
 
   Widget _buildConnectionsOrSessions() {
+    // 保留以兼容舊呼叫者;新版 _buildPageShell 已經自己處理 session 顯示
     if (_activeSessionId == null || _sessions.isEmpty) {
       return _buildConnectionsPage();
     }
@@ -2698,40 +2756,77 @@ class _HomeScreenState extends State<HomeScreen> {
 
                     // Card-less agent permissions register
                     _eyebrowSection(l10n(context, 'ai.section.permissions')),
-                    _CardlessRow(
-                      child: _twoColRow(
-                        l10n(context, 'ai.perm.run_commands'),
-                        l10n(context, 'ai.perm.run_commands.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
-                      ),
-                    ),
-                    Container(height: 1, color: _t.borderSubtle),
-                    _CardlessRow(
-                      child: _twoColRow(
-                        l10n(context, 'ai.perm.read_files'),
-                        l10n(context, 'ai.perm.read_files.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
-                      ),
-                    ),
-                    Container(height: 1, color: _t.borderSubtle),
-                    _CardlessRow(
-                      child: _twoColRow(
-                        l10n(context, 'ai.perm.modify_files'),
-                        l10n(context, 'ai.perm.modify_files.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
-                      ),
-                    ),
-                    Container(height: 1, color: _t.borderSubtle),
-                    _CardlessRow(
-                      child: _twoColRow(
-                        l10n(context, 'ai.perm.require_confirm'),
-                        l10n(context, 'ai.perm.require_confirm.desc'),
-                        ui.AppSwitch(value: true,
-                            onChanged: (_) => _showSaved()),
-                      ),
+                    FutureBuilder<Map<String, bool>>(
+                      future: _loadAiPermissions(),
+                      builder: (context, snap) {
+                        final perms = snap.data ?? {
+                          'run_commands': true,
+                          'read_files': true,
+                          'modify_files': true,
+                          'require_confirm': true,
+                        };
+                        return Column(children: [
+                          _CardlessRow(
+                            child: _twoColRow(
+                              l10n(context, 'ai.perm.run_commands'),
+                              l10n(context, 'ai.perm.run_commands.desc'),
+                              ui.AppSwitch(
+                                value: perms['run_commands'] ?? true,
+                                onChanged: (v) async {
+                                  await _saveAiPermission('run_commands', v);
+                                  setLocalState(() {});
+                                  _showSaved();
+                                },
+                              ),
+                            ),
+                          ),
+                          Container(height: 1, color: _t.borderSubtle),
+                          _CardlessRow(
+                            child: _twoColRow(
+                              l10n(context, 'ai.perm.read_files'),
+                              l10n(context, 'ai.perm.read_files.desc'),
+                              ui.AppSwitch(
+                                value: perms['read_files'] ?? true,
+                                onChanged: (v) async {
+                                  await _saveAiPermission('read_files', v);
+                                  setLocalState(() {});
+                                  _showSaved();
+                                },
+                              ),
+                            ),
+                          ),
+                          Container(height: 1, color: _t.borderSubtle),
+                          _CardlessRow(
+                            child: _twoColRow(
+                              l10n(context, 'ai.perm.modify_files'),
+                              l10n(context, 'ai.perm.modify_files.desc'),
+                              ui.AppSwitch(
+                                value: perms['modify_files'] ?? true,
+                                onChanged: (v) async {
+                                  await _saveAiPermission('modify_files', v);
+                                  setLocalState(() {});
+                                  _showSaved();
+                                },
+                              ),
+                            ),
+                          ),
+                          Container(height: 1, color: _t.borderSubtle),
+                          _CardlessRow(
+                            child: _twoColRow(
+                              l10n(context, 'ai.perm.require_confirm'),
+                              l10n(context, 'ai.perm.require_confirm.desc'),
+                              ui.AppSwitch(
+                                value: perms['require_confirm'] ?? true,
+                                onChanged: (v) async {
+                                  await _saveAiPermission('require_confirm', v);
+                                  setLocalState(() {});
+                                  _showSaved();
+                                },
+                              ),
+                            ),
+                          ),
+                        ]);
+                      },
                     ),
                     const SizedBox(height: 24),
                   ],
@@ -3072,8 +3167,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       colors: [Color(0xFFffb140), Color(0xFFf97316)],
                     ),
                     icon: Icons.fingerprint_rounded,
-                    title: l10n(context, 'settings.winhello.label'),
-                    description: l10n(context, 'settings.winhello.description'),
+                    title: l10n(context, Platform.isMacOS ? 'settings.winhello.label.mac' : 'settings.winhello.label'),
+                    description: l10n(context, Platform.isMacOS ? 'settings.winhello.description.mac' : 'settings.winhello.description'),
                     control: ui.AppSwitch(
                       value: bioEnabled,
                       onChanged: (v) async {
@@ -3081,15 +3176,17 @@ class _HomeScreenState extends State<HomeScreen> {
                         final supported = await localAuth.isDeviceSupported();
                         if (!supported) {
                           if (mounted) {
-                            _showAiResult('Cannot use Windows Hello',
-                                l10n(context, 'settings.winhello.not_configured'));
+                            final bioName = Platform.isMacOS ? 'Touch ID' : 'Windows Hello';
+                            _showAiResult('Cannot use $bioName',
+                                l10n(context, Platform.isMacOS ? 'settings.winhello.not_configured.mac' : 'settings.winhello.not_configured'));
                           }
                           return;
                         }
                         try {
+                          final bioName = Platform.isMacOS ? 'Touch ID' : 'Windows Hello';
                           final reason = v
-                              ? 'Verify to enable Windows Hello'
-                              : 'Verify to disable Windows Hello';
+                              ? 'Verify to enable $bioName'
+                              : 'Verify to disable $bioName';
                           final ok = await localAuth.authenticate(
                             localizedReason: reason,
                             options: const AuthenticationOptions(

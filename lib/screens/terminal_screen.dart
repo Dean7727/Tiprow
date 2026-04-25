@@ -25,6 +25,7 @@ import '../models/user.dart';
 import '../services/localization_service.dart';
 import '../services/ai_service.dart';
 import '../services/db_service.dart';
+import '../services/app_settings.dart';
 import '../services/database_service.dart';
 import '../services/encryption_service.dart';
 import '../services/api_key_service.dart';
@@ -3143,11 +3144,14 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
     }
 
+    // 主題 / 字型 / 自訂主題 / 背景圖 → 從 AppSettings (DB) 拉,刪 DB 後
+    // 一次重置到 defaults,不會殘留舊 SharedPreferences 的設定。
+    final s = AppSettings.instance;
     setState(() {
-      _copyOnSelect = prefs.getBool('copy_on_select') ?? true;
-      _currentTheme = prefs.getString('theme') ?? 'Dracula';
-      _currentFont = prefs.getString('font') ?? 'Consolas';
-      _fontSize = prefs.getDouble('font_size') ?? 14.0;
+      _copyOnSelect = s.copyOnSelect;
+      _currentTheme = s.terminalTheme;
+      _currentFont = s.fontFamily;
+      _fontSize = s.fontSize;
       _screenshotSavePath = prefs.getString('screenshot_path') ?? '';
       _aiPermissionLevel = savedPermissionLevel ?? 'full';
       _aiAgentMode = savedAgentMode ?? 'work';
@@ -3158,45 +3162,25 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _aiMaxConsecutiveThink = prefs.getInt('ai_max_consecutive_think') ?? 5;
       _aiPersistentMode = prefs.getBool('ai_persistent_mode') ?? false;
 
-      // 載入自訂主題設定
-      _useCustomTheme = prefs.getBool('use_custom_theme') ?? false;
-      final bgColor = prefs.getInt('custom_background');
-      final fgColor = prefs.getInt('custom_foreground');
-      final sidebarColor = prefs.getInt('custom_sidebar');
-      final toolbarColor = prefs.getInt('custom_toolbar');
-      final menuBarColor = prefs.getInt('custom_menubar');
-      final dialogColor = prefs.getInt('custom_dialog');
-      final inputColor = prefs.getInt('custom_input');
-      final borderColor = prefs.getInt('custom_border');
-      final accentColor = prefs.getInt('custom_accent');
-      final aipanelColor = prefs.getInt('custom_aipanel');
-      if (bgColor != null) _customBackground = Color(bgColor);
-      if (fgColor != null) _customForeground = Color(fgColor);
-      if (sidebarColor != null) _customSidebar = Color(sidebarColor);
-      if (toolbarColor != null) _customToolbar = Color(toolbarColor);
-      if (menuBarColor != null) _customMenuBar = Color(menuBarColor);
-      if (dialogColor != null) _customDialog = Color(dialogColor);
-      if (inputColor != null) _customInput = Color(inputColor);
-      if (borderColor != null) _customBorder = Color(borderColor);
-      if (accentColor != null) _customAccent = Color(accentColor);
-      if (aipanelColor != null) _customAIPanel = Color(aipanelColor);
-
-      // 載入背景圖片
-      final loadedBgImage = prefs.getString('custom_bg_image');
-      final loadedSidebarImage = prefs.getString('custom_sidebar_image');
-      final loadedAIPanelImage = prefs.getString('custom_aipanel_image');
-      _customBackgroundImage = (loadedBgImage != null && loadedBgImage.isNotEmpty) ? loadedBgImage : null;
-      _customSidebarImage = (loadedSidebarImage != null && loadedSidebarImage.isNotEmpty) ? loadedSidebarImage : null;
-      _customAIPanelImage = (loadedAIPanelImage != null && loadedAIPanelImage.isNotEmpty) ? loadedAIPanelImage : null;
-      _customBackgroundOpacity = prefs.getDouble('custom_bg_opacity') ?? 0.3;
-
-      debugPrint('[Settings] Loaded custom_bg_image: $_customBackgroundImage');
-      debugPrint('[Settings] Loaded custom_sidebar_image: $_customSidebarImage');
-      debugPrint('[Settings] Loaded custom_aipanel_image: $_customAIPanelImage');
+      // 自訂主題設定 (從 AppSettings)
+      _useCustomTheme = s.useCustomTheme;
+      _customBackground = s.customBackground;
+      _customForeground = s.customForeground;
+      _customSidebar = s.customSidebar;
+      _customToolbar = s.customToolbar;
+      _customMenuBar = s.customMenuBar;
+      _customDialog = s.customDialog;
+      _customInput = s.customInput;
+      _customBorder = s.customBorder;
+      _customAccent = s.customAccent;
+      _customAIPanel = s.customAIPanel;
+      _customBackgroundImage = s.customBackgroundImage;
+      _customSidebarImage = s.customSidebarImage;
+      _customAIPanelImage = s.customAIPanelImage;
+      _customBackgroundOpacity = s.customBackgroundOpacity;
 
       debugPrint('[Settings] Applied AI permission level: $_aiPermissionLevel');
-      debugPrint('[Settings] Token usage: input=${_tokenUsage.inputTokensUsed}, output=${_tokenUsage.outputTokensUsed}');
-      debugPrint('[Settings] Custom theme: $_useCustomTheme');
+      debugPrint('[Settings] Custom theme: $_useCustomTheme bg=$_customBackgroundImage');
     });
 
     // 載入 Git 助手視窗大小
@@ -14344,98 +14328,42 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   void _saveSettings() async {
-    // Save to local storage
+    // 主題 / 字型 / 自訂主題 → AppSettings (DB-backed, reactive).
+    //   `db.resetAll()` 後一次清乾淨;不再雙寫 SharedPreferences。
+    //   AI / token / screenshot 等與主題無關的舊欄位仍走 prefs。
     try {
+      final s = AppSettings.instance;
+      await s.setFontSize(_fontSize);
+      await s.setFontFamily(_currentFont);
+      await s.setTerminalTheme(_currentTheme);
+      await s.setCopyOnSelect(_copyOnSelect);
+      await s.setUseCustomTheme(_useCustomTheme);
+
+      await s.setCustomColor(CustomColorSlot.background, _customBackground);
+      await s.setCustomColor(CustomColorSlot.foreground, _customForeground);
+      await s.setCustomColor(CustomColorSlot.sidebar, _customSidebar);
+      await s.setCustomColor(CustomColorSlot.toolbar, _customToolbar);
+      await s.setCustomColor(CustomColorSlot.menuBar, _customMenuBar);
+      await s.setCustomColor(CustomColorSlot.dialog, _customDialog);
+      await s.setCustomColor(CustomColorSlot.input, _customInput);
+      await s.setCustomColor(CustomColorSlot.border, _customBorder);
+      await s.setCustomColor(CustomColorSlot.accent, _customAccent);
+      await s.setCustomColor(CustomColorSlot.aiPanel, _customAIPanel);
+
+      await s.setCustomBackgroundImage(_customBackgroundImage);
+      await s.setCustomSidebarImage(_customSidebarImage);
+      await s.setCustomAIPanelImage(_customAIPanelImage);
+      await s.setCustomBackgroundOpacity(_customBackgroundOpacity);
+
+      // 非主題:暫留 prefs (AI / screenshot 路徑) — 後續再分批遷移。
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble('font_size', _fontSize);
-      await prefs.setString('font', _currentFont);
-      await prefs.setString('theme', _currentTheme);
-      await prefs.setBool('copy_on_select', _copyOnSelect);
       if (_screenshotSavePath.isNotEmpty) {
         await prefs.setString('screenshot_path', _screenshotSavePath);
       }
-
-      // 儲存 AI Agent 設定
       await prefs.setString('ai_agent_mode', _aiAgentMode);
       await prefs.setString('ai_permission_level', _aiPermissionLevel);
-
-      // 儲存自訂主題設定
-      await prefs.setBool('use_custom_theme', _useCustomTheme);
-
-      // 顏色設定 - 有值則儲存，無值則移除
-      if (_customBackground != null) {
-        await prefs.setInt('custom_background', _customBackground!.value);
-      } else {
-        await prefs.remove('custom_background');
-      }
-      if (_customForeground != null) {
-        await prefs.setInt('custom_foreground', _customForeground!.value);
-      } else {
-        await prefs.remove('custom_foreground');
-      }
-      if (_customSidebar != null) {
-        await prefs.setInt('custom_sidebar', _customSidebar!.value);
-      } else {
-        await prefs.remove('custom_sidebar');
-      }
-      if (_customToolbar != null) {
-        await prefs.setInt('custom_toolbar', _customToolbar!.value);
-      } else {
-        await prefs.remove('custom_toolbar');
-      }
-      if (_customMenuBar != null) {
-        await prefs.setInt('custom_menubar', _customMenuBar!.value);
-      } else {
-        await prefs.remove('custom_menubar');
-      }
-      if (_customDialog != null) {
-        await prefs.setInt('custom_dialog', _customDialog!.value);
-      } else {
-        await prefs.remove('custom_dialog');
-      }
-      if (_customInput != null) {
-        await prefs.setInt('custom_input', _customInput!.value);
-      } else {
-        await prefs.remove('custom_input');
-      }
-      if (_customBorder != null) {
-        await prefs.setInt('custom_border', _customBorder!.value);
-      } else {
-        await prefs.remove('custom_border');
-      }
-      if (_customAccent != null) {
-        await prefs.setInt('custom_accent', _customAccent!.value);
-      } else {
-        await prefs.remove('custom_accent');
-      }
-      if (_customAIPanel != null) {
-        await prefs.setInt('custom_aipanel', _customAIPanel!.value);
-      } else {
-        await prefs.remove('custom_aipanel');
-      }
-
-      // 背景圖片設定 - 有值則儲存，無值則移除
-      if (_customBackgroundImage != null && _customBackgroundImage!.isNotEmpty) {
-        await prefs.setString('custom_bg_image', _customBackgroundImage!);
-        debugPrint('[Settings] Saved custom_bg_image: $_customBackgroundImage');
-      } else {
-        await prefs.remove('custom_bg_image');
-      }
-      if (_customSidebarImage != null && _customSidebarImage!.isNotEmpty) {
-        await prefs.setString('custom_sidebar_image', _customSidebarImage!);
-        debugPrint('[Settings] Saved custom_sidebar_image: $_customSidebarImage');
-      } else {
-        await prefs.remove('custom_sidebar_image');
-      }
-      if (_customAIPanelImage != null && _customAIPanelImage!.isNotEmpty) {
-        await prefs.setString('custom_aipanel_image', _customAIPanelImage!);
-        debugPrint('[Settings] Saved custom_aipanel_image: $_customAIPanelImage');
-      } else {
-        await prefs.remove('custom_aipanel_image');
-      }
-      await prefs.setDouble('custom_bg_opacity', _customBackgroundOpacity);
     } catch (e) {
-      // Ignore save errors
+      debugPrint('[Settings] save failed: $e');
     }
 
     // Save to backend (雲端同步)
@@ -18695,7 +18623,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _saveSSHKey(Map<String, dynamic> keyData) async {
-    // 1. 保存到本地
+    // 1. 保存到 SharedPreferences
     final prefs = await SharedPreferences.getInstance();
     final keysJson = prefs.getString('ssh_keys');
     List<Map<String, dynamic>> keys = [];
@@ -18708,10 +18636,28 @@ class _TerminalScreenState extends State<TerminalScreen> {
     keys.add(keyData);
     await prefs.setString('ssh_keys', jsonEncode(keys));
 
-    // 個人版：不上傳到 server
+    // 2. 同時保存到 SQLite
+    try {
+      final dbData = {
+        'name': keyData['name'] ?? '',
+        'public_key': keyData['publicKey'] ?? '',
+        'private_key': keyData['privateKey'] ?? '',
+        'passphrase': keyData['passphrase'] ?? '',
+        'key_type': keyData['type'] ?? 'rsa',
+      };
+      await DbService().insertSSHKey(dbData);
+    } catch (e) {
+      debugPrint('[SSH] Failed to save key to SQLite: $e');
+    }
   }
 
   /// 根據金鑰 ID 或名稱載入 SSH 金鑰資料
+  ///
+  /// `keyId` 可能是 DB 的整數 id (新版,從 `extra_config.ssh_key_id` 來),
+  /// 也可能是金鑰名稱 (舊版 SharedPreferences 流程)。三段查詢優先順序:
+  ///   1. SharedPreferences (含 passphrase / privateKeyPath, 與舊版相容)
+  ///   2. DbService 用整數 id 比對 (新版主要路徑 — 刪除 DB 重新加金鑰會走這條)
+  ///   3. DbService 用 name 比對 (兜底, id 過期時)
   Future<Map<String, dynamic>?> _loadSSHKeyById(String keyId) async {
     // 1. Search SharedPreferences first (has passphrase and privateKeyPath)
     try {
@@ -18739,20 +18685,41 @@ class _TerminalScreenState extends State<TerminalScreen> {
       }
     } catch (_) {}
 
-    // 2. Fallback: search DbService by name
+    // 2. DbService — 先比對整數 id (這是新版 _AddConnectionDialog 寫進
+    //    extra_config.ssh_key_id 的值), 找不到再退回 name 比對。
+    //    舊版只比 name, 結果刪掉 DB 再新增金鑰時 keyId="5" 對不上 name="my-key",
+    //    連線就失敗。
     try {
       final dbKeys = await DbService().getSSHKeys();
-      for (final k in dbKeys) {
-        if ((k['name'] ?? '') == keyId) {
-          return {
-            'name': k['name'] ?? '',
-            'privateKey': k['private_key'] ?? '',
-            'publicKey': k['public_key'] ?? '',
-            'passphrase': k['passphrase'] ?? '',
-            'hasPassphrase': (k['passphrase'] ?? '').toString().isNotEmpty,
-            'key_type': k['key_type'] ?? 'rsa',
-          };
+      final keyIdInt = int.tryParse(keyId);
+      Map<String, dynamic>? hit;
+      if (keyIdInt != null) {
+        for (final k in dbKeys) {
+          if (k['id'] == keyIdInt) { hit = k; break; }
         }
+      }
+      hit ??= dbKeys.cast<Map<String, dynamic>?>().firstWhere(
+        (k) => k != null && (k['name'] ?? '') == keyId,
+        orElse: () => null,
+      );
+      if (hit != null) {
+        final name = (hit['name'] ?? '').toString();
+        final sshDir = Platform.isWindows
+            ? '${Platform.environment['USERPROFILE']}\\.ssh'
+            : '${Platform.environment['HOME']}/.ssh';
+        return {
+          'id': hit['id'],
+          'name': name,
+          // Derive a guess at a local path so the connect logic can still
+          // try disk first; harmless if the file doesn't exist (fallback
+          // to PEM content from DB).
+          'privateKeyPath': name.isNotEmpty ? '$sshDir/$name' : null,
+          'privateKey': hit['private_key'] ?? '',
+          'publicKey': hit['public_key'] ?? '',
+          'passphrase': hit['passphrase'] ?? '',
+          'hasPassphrase': (hit['passphrase'] ?? '').toString().isNotEmpty,
+          'key_type': hit['key_type'] ?? 'rsa',
+        };
       }
     } catch (_) {}
 
@@ -18848,6 +18815,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
         // 2. 從本地儲存刪除
         keys.removeAt(index);
         await prefs.setString('ssh_keys', jsonEncode(keys));
+
+        // 3. 從 DB 刪除 (用 id 或 name 配對 — 新版 UI 寫進 DB 才有 id)
+        try {
+          final keyName = (keyData['name'] ?? '').toString();
+          final keyDbId = keyData['db_id'] is int ? keyData['db_id'] as int : null;
+          final dbKeys = await DbService().getSSHKeys();
+          for (final row in dbKeys) {
+            final match = (keyDbId != null && row['id'] == keyDbId) ||
+                (keyName.isNotEmpty && (row['name'] ?? '') == keyName);
+            if (match) await DbService().deleteSSHKey(row['id'] as int);
+          }
+        } catch (e) {
+          debugPrint('[SSH] Failed to delete key from DB: $e');
+        }
         print('[SSH] Deleted key at index $index');
       }
     }
@@ -18869,6 +18850,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
         final List<dynamic> keys = jsonDecode(keysJson);
         keys.removeWhere((k) => k['name'] == keyData['name']);
         await prefs.setString('ssh_keys', jsonEncode(keys));
+      }
+      // 同步刪除 DB 內的相同名稱金鑰 — 否則「刪除完還是連得上」
+      try {
+        final keyName = (keyData['name'] ?? '').toString();
+        if (keyName.isNotEmpty) {
+          final dbKeys = await DbService().getSSHKeys();
+          for (final row in dbKeys) {
+            if ((row['name'] ?? '') == keyName) {
+              await DbService().deleteSSHKey(row['id'] as int);
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[SSH] Failed to delete key from DB: $e');
       }
       _showOverlayToast('SSH 金鑰已刪除', Icons.check_circle);
     } catch (e) {
@@ -19095,8 +19090,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   'name': keyName,
                   'type': keyType,
                   'hasPassphrase': passphrase.isNotEmpty,
-                  'passphrase': passphrase.isNotEmpty ? passphrase : null,  // 儲存 passphrase
+                  'passphrase': passphrase.isNotEmpty ? passphrase : null,
                   'publicKey': pubKey,
+                  'privateKey': privateKeyController.text.trim(),  // Also store content directly
                   'privateKeyPath': keyPath,
                   'createdAt': DateTime.now().toIso8601String(),
                   'imported': true,
@@ -23274,54 +23270,49 @@ del "%~f0"
             }
 
             if (pemContent != null) {
-                // 先嘗試使用已儲存的 passphrase
                 String? storedPassphrase = keyData['passphrase'] as String?;
-                String? passphrase = storedPassphrase;
+                if (storedPassphrase != null && storedPassphrase.isEmpty) storedPassphrase = null;
 
-                // 如果沒有儲存的 passphrase 但金鑰需要密碼，才詢問用戶
-                if (hasPassphrase && storedPassphrase == null) {
-                  _terminal.write('[需要輸入密碼...]\r\n');
-                  passphrase = await _showPassphraseDialog(keyData['name'] as String? ?? 'SSH Key');
-                  if (passphrase == null) {
-                    socket.close();
-                    _terminal.write('\r\n[已取消]\r\n');
-                    return;
-                  }
-                }
-
-                // 嘗試載入金鑰
+                // Strategy: try without passphrase first, then with stored, then ask user.
                 bool keyLoaded = false;
                 bool needToSavePassphrase = false;
+                String? usedPassphrase;
+
+                // 1. Try without passphrase (handles unencrypted keys even if hasPassphrase is wrong)
                 try {
-                  final keyPairs = SSHKeyPair.fromPem(pemContent, passphrase);
+                  final keyPairs = SSHKeyPair.fromPem(pemContent, null);
                   identities.addAll(keyPairs);
                   keyLoaded = true;
-                  if (passphrase != null && storedPassphrase == null) {
-                    needToSavePassphrase = true;
+                } catch (_) {}
+
+                // 2. If that failed and we have a stored passphrase, try with it
+                if (!keyLoaded && storedPassphrase != null) {
+                  try {
+                    final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
+                    identities.addAll(keyPairs);
+                    keyLoaded = true;
+                    usedPassphrase = storedPassphrase;
+                  } catch (_) {}
+                }
+
+                // 3. If still failed, ask user for passphrase
+                if (!keyLoaded) {
+                  _terminal.write('[金鑰需要密碼...]\r\n');
+                  final userPassphrase = await _showPassphraseDialog(keyData['name'] as String? ?? 'SSH Key');
+                  if (userPassphrase == null) {
+                    socket.close();
+                    _terminal.write('\r\n[已取消]\r\n');
+                    _isConnecting = false;
+                    return;
                   }
-                } catch (e) {
-                  if (e.toString().contains('passphrase') || e.toString().contains('encrypted')) {
-                    _terminal.write('[金鑰需要密碼...]\r\n');
-                    passphrase = await _showPassphraseDialog(keyData['name'] as String? ?? 'SSH Key');
-                    if (passphrase == null) {
-                      socket.close();
-                      _terminal.write('[已取消]\r\n');
-                      _isConnecting = false;
-                      return;
-                    }
-                    try {
-                      final keyPairs = SSHKeyPair.fromPem(pemContent, passphrase);
-                      identities.addAll(keyPairs);
-                      keyLoaded = true;
-                      needToSavePassphrase = true;
-                    } catch (e2) {
-                      _terminal.write('[密碼錯誤或金鑰無效: $e2]\r\n');
-                      socket.close();
-                      _isConnecting = false;
-                      return;
-                    }
-                  } else {
-                    _terminal.write('[金鑰載入失敗: $e]\r\n');
+                  try {
+                    final keyPairs = SSHKeyPair.fromPem(pemContent, userPassphrase);
+                    identities.addAll(keyPairs);
+                    keyLoaded = true;
+                    usedPassphrase = userPassphrase;
+                    needToSavePassphrase = true;
+                  } catch (e) {
+                    _terminal.write('[密碼錯誤或金鑰無效: $e]\r\n');
                     if (e.toString().contains('Unsupported cipher')) {
                       _terminal.write('[請使用 ssh-keygen -p -o -f <金鑰路徑> 轉換金鑰格式]\r\n');
                     }
@@ -23331,8 +23322,8 @@ del "%~f0"
                   }
                 }
 
-                if (needToSavePassphrase && passphrase != null) {
-                  await _savePassphraseToKey(keyData['name'] as String, passphrase);
+                if (needToSavePassphrase && usedPassphrase != null) {
+                  await _savePassphraseToKey(keyData['name'] as String, usedPassphrase);
                 }
 
                 if (!keyLoaded) {
@@ -25771,14 +25762,21 @@ del "%~f0"
         if (match.isNotEmpty) {
           final row = match.first;
           final pk = (row['private_key'] ?? '').toString();
-          debugPrint('[SSH] matched key id=$sshKeyId name="${row['name']}" '
-              'pemLen=${pk.length} pemHead="${pk.length > 40 ? pk.substring(0, 40) : pk}" '
+          final kName = (row['name'] ?? '').toString();
+          // Derive local key file path from name
+          final sshDir = Platform.isWindows
+              ? '${Platform.environment['USERPROFILE']}\\.ssh'
+              : '${Platform.environment['HOME']}/.ssh';
+          final derivedKeyPath = '$sshDir/$kName';
+          debugPrint('[SSH] matched key id=$sshKeyId name="$kName" '
+              'pemLen=${pk.length} derivedPath=$derivedKeyPath '
               'hasPassphrase=${(row['passphrase'] ?? '').toString().isNotEmpty} '
               'keyType=${row['key_type']}');
           allKeys.add({
             'id': row['id'],
-            'name': row['name'] ?? '',
+            'name': kName,
             'privateKey': pk,
+            'privateKeyPath': derivedKeyPath,
             'publicKey': row['public_key'] ?? '',
             'passphrase': row['passphrase'] ?? '',
             'hasPassphrase': (row['passphrase'] ?? '').toString().isNotEmpty,
@@ -25792,16 +25790,21 @@ del "%~f0"
             if (nameMatch.isNotEmpty) {
               final row = nameMatch.first;
               final pk = (row['private_key'] ?? '').toString();
+              final kName = (row['name'] ?? '').toString();
+              final sshDir2 = Platform.isWindows
+                  ? '${Platform.environment['USERPROFILE']}\\.ssh'
+                  : '${Platform.environment['HOME']}/.ssh';
               allKeys.add({
                 'id': row['id'],
-                'name': row['name'] ?? '',
+                'name': kName,
                 'privateKey': pk,
+                'privateKeyPath': '$sshDir2/$kName',
                 'publicKey': row['public_key'] ?? '',
                 'passphrase': row['passphrase'] ?? '',
                 'hasPassphrase': (row['passphrase'] ?? '').toString().isNotEmpty,
                 'key_type': row['key_type'] ?? 'rsa',
               });
-              tab.terminal.write('[金鑰 ID 已過期，改用同名金鑰「${row['name']}」]\r\n');
+              tab.terminal.write('[金鑰 ID 已過期，改用同名金鑰「$kName」]\r\n');
             } else {
               allKeys = await _loadAllSSHKeys();
               tab.terminal.write('[找不到金鑰 ID=$sshKeyId 或名稱「$sshKeyName」，改用所有金鑰]\r\n');
@@ -25872,28 +25875,95 @@ del "%~f0"
             continue;
           }
 
-          // 嘗試以儲存的 passphrase 載入
+          // 嘗試載入金鑰
           bool loaded = false;
-          try {
-            final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
-            identities.addAll(keyPairs);
-            loadedKeyNames.add(keyName);
-            loaded = true;
-            debugPrint('[SSH] key "$keyName" loaded (pairs=${keyPairs.length})');
-          } catch (e) {
-            final msg = e.toString();
-            debugPrint('[SSH] key "$keyName" fromPem failed: $msg');
-            // 若是 passphrase 問題，彈出對話框讓使用者輸入
-            final isPassphraseError = e is SSHKeyDecryptError ||
-                msg.contains('passphrase') ||
-                msg.contains('encrypted') ||
-                msg.contains('Invalid passphrase') ||
-                msg.contains('Private key is encrypted');
-            if (isPassphraseError && mounted) {
+          final isLegacyEncrypted = pemContent.contains('DES-EDE3-CBC');
+
+          if (isLegacyEncrypted) {
+            // ── Legacy DES-EDE3-CBC encrypted key ──
+            // dartssh2 cannot decrypt this format, use _decryptLegacyPem first.
+            tab.terminal.write('[偵測到 DES-EDE3-CBC 加密金鑰: $keyName]\r\n');
+            String? pass = storedPassphrase;
+            if (pass == null || pass.isEmpty) {
+              tab.terminal.write('[無儲存的密碼，請輸入...]\r\n');
+              pass = await _showPassphraseDialog(keyName);
+            } else {
+              tab.terminal.write('[使用已儲存的密碼解密中...]\r\n');
+            }
+            if (pass == null) {
+              tab.terminal.write('[已取消，跳過 $keyName]\r\n');
+              lastKeyError = 'DES-EDE3-CBC passphrase cancelled';
+              lastKeyErrorName = keyName;
+            } else {
+              final decryptedPem = _decryptLegacyPem(pemContent, pass);
+              if (decryptedPem != null) {
+                tab.terminal.write('[DES-EDE3-CBC 解密成功，載入金鑰...]\r\n');
+                try {
+                  final keyPairs = SSHKeyPair.fromPem(decryptedPem);
+                  identities.addAll(keyPairs);
+                  loadedKeyNames.add(keyName);
+                  loaded = true;
+                  tab.terminal.write('[金鑰 $keyName 載入成功 (${keyPairs.length} pair)]\r\n');
+                  debugPrint('[SSH] key "$keyName" loaded via legacy decrypt');
+                  // Save decrypted PEM so next time no decrypt needed
+                  try {
+                    final rowId = keyData['id'];
+                    if (rowId is int) {
+                      await DbService().updateSSHKey(rowId, {
+                        'private_key': decryptedPem,
+                        'passphrase': '',
+                      });
+                    }
+                    // Also update the file on disk
+                    final keyPath = privateKeyPath;
+                    if (keyPath != null) {
+                      await File(keyPath).writeAsString(decryptedPem);
+                    }
+                  } catch (_) {}
+                  // Save passphrase for future use
+                  if (storedPassphrase == null || storedPassphrase.isEmpty) {
+                    try {
+                      await _savePassphraseToKey(keyName, pass);
+                    } catch (_) {}
+                  }
+                } catch (e2) {
+                  tab.terminal.write('[跳過 $keyName: 解密後仍失敗 ($e2)]\r\n');
+                  lastKeyError = e2.toString();
+                  lastKeyErrorName = keyName;
+                }
+              } else {
+                tab.terminal.write('[跳過 $keyName: 無法解密舊格式 (密碼錯誤?)]\r\n');
+                lastKeyError = 'DES-EDE3-CBC decrypt failed';
+                lastKeyErrorName = keyName;
+              }
+            }
+          } else {
+            // ── Modern key format ──
+            // 1. Try without passphrase (unencrypted keys)
+            try {
+              final keyPairs = SSHKeyPair.fromPem(pemContent, null);
+              identities.addAll(keyPairs);
+              loadedKeyNames.add(keyName);
+              loaded = true;
+              debugPrint('[SSH] key "$keyName" loaded without passphrase');
+            } catch (_) {}
+
+            // 2. Try with stored passphrase
+            if (!loaded && storedPassphrase != null && storedPassphrase.isNotEmpty) {
+              try {
+                final keyPairs = SSHKeyPair.fromPem(pemContent, storedPassphrase);
+                identities.addAll(keyPairs);
+                loadedKeyNames.add(keyName);
+                loaded = true;
+                debugPrint('[SSH] key "$keyName" loaded with stored passphrase');
+              } catch (_) {}
+            }
+
+            // 3. Ask user
+            if (!loaded && mounted) {
               tab.terminal.write('[金鑰 $keyName 需要密碼，請輸入...]\r\n');
               final pass = await _showPassphraseDialog(keyName);
               if (pass == null) {
-                tab.terminal.write('[已取消輸入密碼]\r\n');
                 lastKeyError = 'passphrase required (cancelled)';
                 lastKeyErrorName = keyName;
               } else {
@@ -25902,78 +25972,23 @@ del "%~f0"
                   identities.addAll(keyPairs);
                   loadedKeyNames.add(keyName);
                   loaded = true;
-                  debugPrint('[SSH] key "$keyName" loaded after passphrase prompt');
-                  // 若 DB 原本沒存過 passphrase，保存以便下次使用
-                  if (!hasPassphrase || storedPassphrase == null) {
-                    try {
-                      await _savePassphraseToKey(keyName, pass);
-                      // 也寫回 DB（getSSHKeys() 會在下次讀到）
-                      final rowId = keyData['id'];
-                      if (rowId is int) {
-                        // 重新加密存入 — 複用 insertSSHKey 的加密邏輯不直接可用，
-                        // 這裡借用 updateSSHKey 直接寫 raw，_decryptSensitive 會相容明文。
-                        await DbService().updateSSHKey(rowId, {'passphrase': pass});
-                      }
-                      tab.terminal.write('[已記住金鑰密碼]\r\n');
-                    } catch (saveErr) {
-                      debugPrint('[SSH] save passphrase failed: $saveErr');
+                  try {
+                    await _savePassphraseToKey(keyName, pass);
+                    final rowId = keyData['id'];
+                    if (rowId is int) {
+                      await DbService().updateSSHKey(rowId, {'passphrase': pass});
                     }
-                  }
+                    tab.terminal.write('[已記住金鑰密碼]\r\n');
+                  } catch (_) {}
                 } catch (e2) {
                   tab.terminal.write('[跳過 $keyName: 密碼錯誤 ($e2)]\r\n');
                   lastKeyError = 'wrong passphrase: $e2';
                   lastKeyErrorName = keyName;
-                  debugPrint('[SSH] key "$keyName" second fromPem failed: $e2');
                 }
               }
-            } else if (msg.contains('DES-EDE3-CBC') && mounted) {
-              // Legacy OpenSSL RSA PEM — dartssh2 can't decrypt DES-EDE3-CBC.
-              // Decrypt ourselves with pointycastle and re-submit as plain PEM.
-              String? pass = storedPassphrase;
-              if (pass == null) {
-                tab.terminal.write('[金鑰 $keyName 為舊版 RSA 格式，需要密碼解密]\r\n');
-                pass = await _showPassphraseDialog(keyName);
-              }
-              if (pass == null) {
-                tab.terminal.write('[已取消，跳過 $keyName]\r\n');
-                lastKeyError = 'DES-EDE3-CBC passphrase cancelled';
-                lastKeyErrorName = keyName;
-              } else {
-                final decryptedPem = _decryptLegacyPem(pemContent, pass);
-                if (decryptedPem != null) {
-                  try {
-                    final keyPairs = SSHKeyPair.fromPem(decryptedPem);
-                    identities.addAll(keyPairs);
-                    loadedKeyNames.add(keyName);
-                    loaded = true;
-                    // Save decrypted PEM to DB; clear passphrase so next load
-                    // doesn't try to decrypt an already-plain-text key.
-                    try {
-                      final rowId = keyData['id'];
-                      if (rowId is int) {
-                        await DbService().updateSSHKey(rowId, {
-                          'private_key': decryptedPem,
-                          'passphrase': '',
-                        });
-                      }
-                    } catch (_) {}
-                  } catch (e2) {
-                    tab.terminal.write('[跳過 $keyName: 解密後仍失敗 ($e2)]\r\n');
-                    lastKeyError = e2.toString();
-                    lastKeyErrorName = keyName;
-                  }
-                } else {
-                  tab.terminal.write('[跳過 $keyName: 無法解密舊格式 (密碼錯誤?)]\r\n');
-                  lastKeyError = 'DES-EDE3-CBC decrypt failed';
-                  lastKeyErrorName = keyName;
-                }
-              }
-            } else {
-              tab.terminal.write('[跳過 $keyName: 解析失敗 ($msg)]\r\n');
-              lastKeyError = msg;
-              lastKeyErrorName = keyName;
             }
           }
+
           if (!loaded) continue;
         } catch (e) {
           tab.terminal.write('[金鑰載入例外: $e]\r\n');

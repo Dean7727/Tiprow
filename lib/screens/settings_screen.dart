@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user.dart';
 import '../services/localization_service.dart';
 import '../services/update_service.dart';
 import '../services/api_key_service.dart';
 import '../services/security_service.dart';
+import '../services/app_settings.dart';
 import '../widgets/ui/app_ui.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -52,21 +52,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
+    // AppSettings is loaded once in main(); just sync the local UI fields
+    // off it. Reading from DB on every settings page open is unnecessary.
+    final s = AppSettings.instance;
     setState(() {
-      _fontSize = prefs.getDouble('font_size') ?? 14.0;
-      _fontFamily = prefs.getString('font_family') ?? 'Fira Code';
-      _copyOnSelect = prefs.getBool('copy_on_select') ?? true;
-      _shellPath = prefs.getString('shell_path') ?? 'powershell.exe';
+      _fontSize = s.fontSize;
+      _fontFamily = s.fontFamily;
+      _copyOnSelect = s.copyOnSelect;
+      _shellPath = s.shellPath;
     });
   }
 
   Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('font_size', _fontSize);
-    await prefs.setString('font_family', _fontFamily);
-    await prefs.setBool('copy_on_select', _copyOnSelect);
-    await prefs.setString('shell_path', _shellPath);
+    // Push to AppSettings → DB. Notifier rebuilds anyone reading these
+    // settings (terminal, home screen) without an app restart.
+    final s = AppSettings.instance;
+    await s.setFontSize(_fontSize);
+    await s.setFontFamily(_fontFamily);
+    await s.setCopyOnSelect(_copyOnSelect);
+    await s.setShellPath(_shellPath);
   }
 
   Future<void> _loadApi() async {

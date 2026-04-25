@@ -942,71 +942,114 @@ class CommandBar extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const SizedBox(width: 16),
-            // Brand mark
-            Container(
-              width: 22,
-              height: 22,
-              decoration: BoxDecoration(
-                color: t.surfaceElevated,
-                borderRadius: BorderRadius.circular(AppTheme.radiusSm),
-                border: Border.all(color: t.border),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                '>_',
-                style: t.mono(
-                  size: 10,
-                  weight: FontWeight.w700,
-                  color: t.accent,
+            if (isMac) ...[
+              // macOS: leave space for traffic lights, then search, then brand on right
+              const SizedBox(width: 78),
+              Expanded(
+                child: Center(
+                  child: _FauxSearchInput(
+                    onTap: onSearchOpen,
+                    shortcut: shortcut,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              'tiprow',
-              style: t.display(size: 13, weight: FontWeight.w700),
-            ),
-            const SizedBox(width: 6),
-            const StatusPill(label: 'PERSONAL', kind: StatusKind.accent),
-            const SizedBox(width: 20),
-            // Center search faux-input — fluid width
-            Expanded(
-              child: Center(
-                child: _FauxSearchInput(
-                  onTap: onSearchOpen,
-                  shortcut: shortcut,
+              const SizedBox(width: 8),
+              _CommandBarIconBtn(
+                icon: isDark ? Icons.dark_mode_outlined : Icons.light_mode_outlined,
+                tooltip: 'Toggle theme',
+                onTap: onThemeToggle,
+              ),
+              const SizedBox(width: 8),
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: t.surfaceElevated,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                  border: Border.all(color: t.border),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  '>_',
+                  style: t.mono(
+                    size: 10,
+                    weight: FontWeight.w700,
+                    color: t.accent,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            // Theme toggle
-            _CommandBarIconBtn(
-              icon: isDark ? Icons.dark_mode_outlined : Icons.light_mode_outlined,
-              tooltip: 'Toggle theme',
-              onTap: onThemeToggle,
-            ),
-            const SizedBox(width: 4),
-            // Window controls
-            _CmdWinBtn(
-              icon: Icons.remove_rounded,
-              onTap: () => windowManager.minimize(),
-            ),
-            _CmdWinBtn(
-              icon: Icons.crop_square_rounded,
-              onTap: () async {
-                if (await windowManager.isMaximized()) {
-                  windowManager.unmaximize();
-                } else {
-                  windowManager.maximize();
-                }
-              },
-            ),
-            _CmdWinBtn(
-              icon: Icons.close_rounded,
-              danger: true,
-              onTap: () => windowManager.close(),
-            ),
+              const SizedBox(width: 6),
+              Text(
+                'tiprow',
+                style: t.display(size: 13, weight: FontWeight.w700),
+              ),
+              const SizedBox(width: 6),
+              const StatusPill(label: 'PERSONAL', kind: StatusKind.accent),
+              const SizedBox(width: 12),
+            ] else ...[
+              // Windows/Linux: brand on left, search center, window controls right
+              const SizedBox(width: 16),
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: t.surfaceElevated,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                  border: Border.all(color: t.border),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  '>_',
+                  style: t.mono(
+                    size: 10,
+                    weight: FontWeight.w700,
+                    color: t.accent,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'tiprow',
+                style: t.display(size: 13, weight: FontWeight.w700),
+              ),
+              const SizedBox(width: 6),
+              const StatusPill(label: 'PERSONAL', kind: StatusKind.accent),
+              const SizedBox(width: 20),
+              Expanded(
+                child: Center(
+                  child: _FauxSearchInput(
+                    onTap: onSearchOpen,
+                    shortcut: shortcut,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _CommandBarIconBtn(
+                icon: isDark ? Icons.dark_mode_outlined : Icons.light_mode_outlined,
+                tooltip: 'Toggle theme',
+                onTap: onThemeToggle,
+              ),
+              const SizedBox(width: 4),
+              _CmdWinBtn(
+                icon: Icons.remove_rounded,
+                onTap: () => windowManager.minimize(),
+              ),
+              _CmdWinBtn(
+                icon: Icons.crop_square_rounded,
+                onTap: () async {
+                  if (await windowManager.isMaximized()) {
+                    windowManager.unmaximize();
+                  } else {
+                    windowManager.maximize();
+                  }
+                },
+              ),
+              _CmdWinBtn(
+                icon: Icons.close_rounded,
+                danger: true,
+                onTap: () => windowManager.close(),
+              ),
+            ],
           ],
         ),
       ),

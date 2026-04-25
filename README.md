@@ -1,11 +1,12 @@
 <div align="center">
   <img src="assets/logo.png" width="72" alt="Tiprow logo" />
   <h1>Tiprow Personal</h1>
-  <p>專為 Windows 打造的開源 SSH 終端機與 SQL 瀏覽器 — 使用 Flutter 開發。</p>
+  <p>跨平台的開源 SSH 終端機與 SQL 瀏覽器 — 使用 Flutter 開發,支援 Windows 與 macOS。</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT" /></a>
-    <img src="https://img.shields.io/badge/platform-Windows-0078d4.svg" alt="Windows" />
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078d4.svg" alt="Windows | macOS" />
     <img src="https://img.shields.io/badge/Flutter-%3E%3D3.10-54C5F8.svg" alt="Flutter" />
+    <img src="https://img.shields.io/badge/version-1.0.2-orange.svg" alt="v1.0.2" />
   </p>
 </div>
 
@@ -44,10 +45,10 @@
 | **SQL 瀏覽器** | 支援 MySQL 與 PostgreSQL · 資料庫樹狀結構 · 查詢編輯器 · 行內儲存格編輯 · 可調整欄位寬度 |
 | **SSH 隧道 (Tunneling)** | 透過 SSH 跳板機連接資料庫，具備自動連接埠轉發功能 |
 | **AI 助手** | 整合 Ollama (本地) · OpenAI · Anthropic Claude — 內建行內聊天面板 |
-| **安全性** | 支援 Windows Hello 生物辨識 · PIN 碼鎖定 · 加密儲存本地憑據 |
+| **安全性** | 支援 Windows Hello / Touch ID 生物辨識 · PIN 碼鎖定 · 加密儲存本地憑據 |
 | **多國語言** | 英文 · 繁體中文 · 日本語 |
 
-**平台支援：** Windows 10 / 11 (主要平台)。Web 版本可編譯但未經主動測試。
+**平台支援：** Windows 10 / 11 與 macOS 12+ (Apple Silicon / Intel)。Web 版本可編譯但未經主動測試。
 
 ---
 
@@ -73,9 +74,19 @@
 
 ## 安裝說明
 
+### Windows
+
 從 [Releases](../../releases) 頁面下載最新的 `.msix` 安裝程式並執行。
 
 > 第一次安裝時 Windows 可能會顯示 SmartScreen 警告 — 請點擊 **詳細資訊 → 仍要執行**。這是因為安裝包尚未通過 EV 證書簽署。
+
+### macOS
+
+從 [Releases](../../releases) 頁面下載最新的 `Tiprow-Personal-macOS-v1.0.2.dmg`,雙擊掛載後將 **Tiprow Personal** 拖曳到 **Applications** 即可。
+
+> macOS 12 (Monterey) 以上,Apple Silicon 與 Intel 都支援。
+>
+> 第一次開啟時可能出現 "**無法打開,因為它來自未識別的開發者**" — 請到 **系統設定 → 隱私權與安全性**,在底部看到 Tiprow 的提示後點 **仍要打開**;或在 Terminal 跑 `xattr -dr com.apple.quarantine /Applications/Tiprow\ Personal.app` 解除隔離旗標。
 
 ---
 
@@ -188,15 +199,12 @@
 
 產生的私鑰會寫入以下兩個位置：
 
-| 位置 | 路徑 | 內容 |
+| 平台 | 金鑰檔案 | SQLite 資料庫 |
 |---|---|---|
-| **金鑰檔案** | `%USERPROFILE%\Documents\Tiprow\ssh\<keyname>` | 磁碟上的 PEM 私鑰檔案 |
-| **金鑰檔案 (公鑰)** | `%USERPROFILE%\Documents\Tiprow\ssh\<keyname>.pub` | 磁碟上的公鑰檔案 |
-| **資料庫** | `%APPDATA%\...\tiprow_personal.db` | 加密的私鑰內容 (備份) |
+| **Windows** | `%USERPROFILE%\Documents\Tiprow\ssh\<keyname>` | `%APPDATA%\com.techgeniuslabs.tiprow.personal\tiprow_personal.db` |
+| **macOS** | `~/.ssh/<keyname>` | `~/Library/Containers/com.techgeniuslabs.tiprow.personal/Data/Library/Application Support/com.techgeniuslabs.tiprow.personal/tiprow_personal.db` (沙盒關閉時為 `~/Library/Application Support/com.techgeniuslabs.tiprow.personal/`) |
 
-SQLite 資料庫完整路徑：`C:\Users\<使用者>\AppData\Roaming\com.techgeniuslabs.tiprow.personal\tiprow_personal.db`
-
-敏感欄位（`private_key`, `passphrase`, `password`）使用 `ENC1:` 前綴儲存，並透過與應用程式安裝綁定的 XOR 加密保護。**請勿將資料庫檔案複製到其他機器** — 加密值將無法正確解密。
+敏感欄位（`private_key`, `passphrase`, `password`）使用 `ENC1:` 前綴儲存,透過 XOR 加密保護。**請勿將資料庫檔案複製到其他機器** — 加密值將無法正確解密。
 
 ---
 
@@ -226,8 +234,8 @@ SQLite 資料庫完整路徑：`C:\Users\<使用者>\AppData\Roaming\com.techgen
 | 設定項 | 說明 |
 |---|---|
 | Language | 英文 / 繁體中文 / 日本語 |
-| Theme | 深色 (預設) / 淺色 |
-| Biometric lock | 啟動時要求 Windows Hello 驗證 |
+| Theme | 深色 / 淺色 / 跟隨系統 (新增 system mode) |
+| Biometric lock | 啟動時要求 Windows Hello (Win) / Touch ID (macOS) 驗證 |
 | PIN lock | 生物辨識的替代方案 — 數字 PIN 碼 |
 | AI Provider | Ollama / OpenAI / Claude — 金鑰與模型選擇 |
 | Custom system prompt | 覆蓋預設的 AI 助手性格設定 |
@@ -236,11 +244,21 @@ SQLite 資料庫完整路徑：`C:\Users\<使用者>\AppData\Roaming\com.techgen
 
 ## 資料與檔案位置
 
+### Windows
+
 | 項目 | 路徑 |
 |---|---|
-| 連線與 SSH 金鑰資料庫 | `%APPDATA%\com.techgeniuslabs.tiprow.personal\tiprow_personal.db` |
+| 連線、SSH 金鑰、UI 偏好 (主題、語言、字型) | `%APPDATA%\com.techgeniuslabs.tiprow.personal\tiprow_personal.db` |
 | SSH 私鑰檔案 | `%USERPROFILE%\Documents\Tiprow\ssh\` |
-| 偏好設定 (主題、語言、AI) | 透過 `SharedPreferences` 儲存在 Windows Registry |
+
+### macOS
+
+| 項目 | 路徑 |
+|---|---|
+| 連線、SSH 金鑰、UI 偏好 | `~/Library/Application Support/com.techgeniuslabs.tiprow.personal/tiprow_personal.db` |
+| SSH 私鑰檔案 | `~/.ssh/` |
+
+> v1.0.2 起所有應用程式設定 (主題、深淺色、字型、自訂顏色、背景圖、shell 路徑、SFTP 路徑、終端配色) 一律寫入 SQLite — 刪掉資料庫即可整組重置。
 
 ---
 
@@ -249,28 +267,41 @@ SQLite 資料庫完整路徑：`C:\Users\<使用者>\AppData\Roaming\com.techgen
 ### 前置作業
 
 - Flutter SDK ≥ 3.10
-- Windows 10 / 11
-- Visual Studio 2022 — 包含 **使用 C++ 的桌面開發** 工作負載
+- **Windows**: Windows 10 / 11 + Visual Studio 2022 (含 **使用 C++ 的桌面開發** 工作負載)
+- **macOS**: macOS 12+ + Xcode 15+ + CocoaPods (`brew install cocoapods`)
 
 ### 開發環境執行
 
 ```bash
-git clone https://github.com/your-org/tiprow-personal.git
-cd tiprow-personal
+git clone https://github.com/Dean7727/Tiprow.git
+cd Tiprow
 flutter pub get
+
+# Windows
 flutter run -d windows
+
+# macOS
+flutter run -d macos
 ```
 
 ### 發行版本建置 (Release)
 
 ```bash
+# Windows
 flutter build windows --release
-```
-
-### 產生 MSIX 安裝程式
-
-```bash
 dart run msix:create
+
+# macOS
+flutter build macos --release --no-tree-shake-icons
+brew install create-dmg     # 第一次需安裝
+create-dmg \
+  --volname "Tiprow Personal v1.0.2" \
+  --window-size 600 400 --icon-size 100 \
+  --icon "tiprow_personal.app" 175 190 \
+  --hide-extension "tiprow_personal.app" \
+  --app-drop-link 425 190 \
+  installer/Tiprow-Personal-macOS-v1.0.2.dmg \
+  build/macos/Build/Products/Release/tiprow_personal.app
 ```
 
 ---
